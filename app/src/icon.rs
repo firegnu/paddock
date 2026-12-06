@@ -1,14 +1,13 @@
-//! The app icon: a horse's head facing right, yellow through pink to violet with a rounded blue
-//! mane, on a bright indigo to deep blue violet rounded square in the macOS icon grid. Drawn from
-//! the P5-58 design (`docs/设计稿/P5-58-应用图标/Final.dc.html`), its ground from P5-72
-//! (`docs/设计稿/P5-72-图标彩色底/`), kept as SVG in `icon/` and rendered with resvg.
-//! `examples/bundle.rs` writes it into `paddock.app`; the About window shows it too.
+//! The app icon: a black stirrup on a white rounded square in the macOS icon grid, no colour, after
+//! rein's horseshoe. Drawn from the P5-203 design (`docs/设计稿/P5-203-黑白器物图标/Main.dc.html`,
+//! option C), kept as SVG in `icon/` and rendered with resvg. `examples/bundle.rs` writes it into
+//! `paddock.app`; the About window shows it too.
 use resvg::{tiny_skia, usvg};
 
 /// The whole icon, in a 1024-unit square.
 const FULL: &str = include_str!("icon/paddock.svg");
-/// The same horse without the blush, glare, rim light and shadow on the face, and with a bigger
-/// eye: those only smudge at this size.
+/// The stirrup's silhouette alone, a little heavier: the leather slot, the groove and the nails on
+/// the tread are under a pixel at this size and only smudge.
 const SIMPLE: &str = include_str!("icon/paddock-small.svg");
 /// At this size and below the simpler drawing is used.
 const SMALL: u32 = 32;
@@ -53,32 +52,39 @@ mod tests {
         (x * size / 1024, y * size / 1024)
     }
 
+    fn is_white([r, g, b, a]: [u8; 4]) -> bool {
+        a == 255 && r > 0xf0 && g > 0xf0 && b > 0xf0
+    }
+
+    fn is_black([r, g, b, a]: [u8; 4]) -> bool {
+        a == 255 && r < 0x30 && g < 0x30 && b < 0x30
+    }
+
     #[test]
-    fn the_horse_sits_on_an_indigo_rounded_square() {
+    fn a_black_stirrup_sits_on_a_white_rounded_square() {
         let size = 1024;
         let rgba = icon(size);
         assert_eq!(rgba.len(), (size * size * 4) as usize);
+        let px = |x, y| pixel(&rgba, size, x, y);
         // Outside the square and in its rounded corner: transparent.
-        assert_eq!(pixel(&rgba, size, 10, 10)[3], 0);
-        assert_eq!(pixel(&rgba, size, 110, 110)[3], 0);
-        // Inside near the top edge: the ground, opaque and a bright indigo, not near black.
-        let [r, g, b, a] = pixel(&rgba, size, 512, 140);
-        assert_eq!(a, 255);
-        assert!(b > 0xc0 && b > r + 0x50 && b > g + 0x50, "{r} {g} {b}");
-        // Lower down it is a deep blue violet, darker than the mane in front of it.
-        let [r, g, b, _] = pixel(&rgba, size, 800, 860);
-        assert!(b > 0x60 && b < 0xa0 && r < b && g < b, "low {r} {g} {b}");
-        // Even the glow at the upper left stays dimmer than the face (see the next tests).
-        let [r, g, b, _] = pixel(&rgba, size, 300, 180);
-        assert!(r as u32 + g as u32 + b as u32 <= 520, "glow {r} {g} {b}");
-        // The muzzle is warm pink, the bottom of the mane blue.
-        let [r, g, b, _] = pixel(&rgba, size, 780, 600);
-        assert!(r > 0xd0 && r > b && g < r, "muzzle {r} {g} {b}");
-        let [r, _, b, _] = pixel(&rgba, size, 320, 800);
-        assert!(b > 0x90 && b > r, "mane {r} {b}");
-        // The eye is dark.
-        let [r, g, b, _] = pixel(&rgba, size, 588, 440);
-        assert!(r < 0x40 && g < 0x40 && b < 0x60, "eye {r} {g} {b}");
+        assert_eq!(px(10, 10)[3], 0);
+        assert_eq!(px(110, 110)[3], 0);
+        // The ground is plain white: at the top, inside the stirrup and beside it.
+        for (x, y) in [(512, 140), (512, 520), (180, 512), (512, 860)] {
+            assert!(is_white(px(x, y)), "ground at {x},{y}: {:?}", px(x, y));
+        }
+        // The iron is black: the loop at the top, both arms, the tread.
+        for (x, y) in [(512, 265), (310, 650), (714, 650), (512, 750)] {
+            assert!(is_black(px(x, y)), "iron at {x},{y}: {:?}", px(x, y));
+        }
+        // The slot for the leather and a nail on the tread are cut through to white.
+        assert!(is_white(px(512, 299)), "slot {:?}", px(512, 299));
+        assert!(is_white(px(512, 724)), "nail {:?}", px(512, 724));
+        // No colour anywhere.
+        assert!(
+            rgba.chunks(4).all(|p| p[0] == p[1] && p[1] == p[2]),
+            "a pixel with colour"
+        );
     }
 
     #[test]
@@ -88,27 +94,22 @@ mod tests {
             assert!(icon(size) != render(FULL, size), "{size}");
         }
         assert!(icon(64) == render(FULL, 64));
-        // The simpler drawing's eye is bigger, so it still shows at 32.
-        let (x, y) = at(32, 590, 420);
-        let [r, g, _, a] = pixel(&icon(32), 32, x, y);
-        assert!(a == 255 && r < 0x60 && g < 0x60, "eye {r} {g}");
+        // The simpler tread has no nails: it stays solid black at 32.
+        let (x, y) = at(32, 512, 724);
+        assert!(is_black(pixel(&icon(32), 32, x, y)), "tread at 32");
     }
 
     #[test]
-    fn every_icon_size_has_the_horse() {
+    fn every_icon_size_has_the_stirrup() {
         for size in [16, 32, 64, 128, 256, 512, 1024] {
             let rgba = icon(size);
             let opaque = rgba.chunks(4).filter(|p| p[3] == 255).count();
             assert!(opaque > (size * size / 3) as usize, "{size}: {opaque}");
-            // The face and mane are brighter than any of the ground.
-            let bright = rgba
+            let dark = rgba
                 .chunks(4)
-                .filter(|p| p[3] == 255 && p[..3].iter().map(|&c| c as u32).sum::<u32>() > 520)
+                .filter(|p| p[3] == 255 && p[..3].iter().map(|&c| c as u32).sum::<u32>() < 0x90)
                 .count();
-            assert!(
-                bright > (size * size / 8) as usize,
-                "{size}: {bright} bright"
-            );
+            assert!(dark > (size * size / 16) as usize, "{size}: {dark} dark");
         }
     }
 }
