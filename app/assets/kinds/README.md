@@ -18,7 +18,7 @@ repository.
 | `amp.svg` | Original drawing for paddock, not the official mark. | Part of paddock. |
 | `agy.svg` | Original drawing for paddock, not the official mark. | Part of paddock. |
 | `kimi.svg` | Original drawing for paddock, not the official mark. | Part of paddock. |
-| `canter.svg` | Original drawing for paddock: a pony's head, the eye left open. | Part of paddock. |
+| `canter.svg` | canter's horseshoe as rein's sidebar draws it (`HorseshoeMark`), drawn by rein/main for the user on 2026-12-06; the nail holes left open. | The user's own drawing, part of paddock. |
 
 `claude.svg`, `codex.svg`, `amp.svg`, `agy.svg` and `kimi.svg` are original drawings for paddock,
 not the official marks; Claude and Codex are trademarks of Anthropic and OpenAI, Amp of its
@@ -26,7 +26,7 @@ makers, Antigravity of Google, Kimi of Moonshot AI. They borrow only the kinds' 
 spark, a terminal prompt, an amplifier's level bars, a chevron lifting off the ground, a crescent
 moon and a star), not the shapes of any of their logos.
 
-`canter.svg` is a pony's head drawn for paddock; canter, the user's own agent, has no logo, and the
-only picture it has is a pixel pony in its welcome header.
+`canter.svg` is the horseshoe that stands for canter, the user's own agent, in rein, the user's own
+app; the user had rein/main draw it (a black horseshoe on white) and chose it for paddock too.
 
 These icons must be reviewed again before paddock is distributed.
