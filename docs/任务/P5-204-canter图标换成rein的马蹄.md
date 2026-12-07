@@ -41,3 +41,6 @@
 - 验证了什么：两张都用 `rsvg-convert` 渲染成 256 px 看过（剪影钉孔镂空、没出画布；彩色版和 rein Dock 图标一致）。`cargo test --all-targets` 1123 个通过，`cargo clippy --all-targets -- -D warnings`、`cargo fmt --check`、`git diff --check` 通过。界面上的样子留给用户重开 paddock 看。
 - 拿主意的地方：剪影按 rein 侧栏标志的放大 1.12 倍，不按 Dock 图标的 0.64 倍，小尺寸下更显眼，和别家剪影大小相近。
 - 没做的事：没有截图验看。本机有彩色版，这台机器上看不到仓库的剪影。
+
+## 用户验收
+- 12-07 主控开了一个空闲的 `paddock/test-canter` 给用户看图标（带 `--yolo` 被主控这边的自动权限检查拦下，改用默认设置开）；用户重开 paddock 后：「重开了，图标变了，可以，合并吧」。看完 `corral stop` 了它。
