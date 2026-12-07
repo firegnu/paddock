@@ -32,3 +32,15 @@
 ## 怎么算做完
 - 用户在 paddock 里看到 canter 的图标是马蹄。
 - `kind_icon` 的测试照旧通过；合并前照项目规矩跑全套检查。
+
+## 用户确认
+- 12-07 主控给出上面的做法，并问马蹄进公开的 paddock 仓库行不行（rein 是私有仓库）；用户：「可以」。
+
+## 完成记录
+- 做了什么：仓库剪影 `app/assets/kinds/canter.svg` 换成 rein `HorseshoeMark` 那只马蹄：马蹄路径照 rein 的 `horseshoe.svg`，钉孔按 `HorseshoeMark` 的尺寸（5.2×3.6，圆角 0.6）和各自角度算出坐标并进同一条路径，`fill-rule="evenodd"` 镂空，整体前倾 14°、放大 1.12 倍，没有槽线；钉孔坐标用 awk 从 rein 的八组位置和角度算出，不手抄。用户本机 `~/.config/paddock/icons/canter.svg` 换成满格白底加 rein `horseshoe.svg` 原样（含白槽线、白钉孔，0.64 倍），`SOURCES.txt` 那一行改成来源 rein；原来的绿底小马移到废纸篓 `canter-pony-P5-198.svg`。README 的 canter 一行和那段说明、DESIGN P5-195 的图标一条改成马蹄，写明出处和之前的经过。品牌色没动。
+- 验证了什么：两张都用 `rsvg-convert` 渲染成 256 px 看过（剪影钉孔镂空、没出画布；彩色版和 rein Dock 图标一致）。`cargo test --all-targets` 1123 个通过，`cargo clippy --all-targets -- -D warnings`、`cargo fmt --check`、`git diff --check` 通过。界面上的样子留给用户重开 paddock 看。
+- 拿主意的地方：剪影按 rein 侧栏标志的放大 1.12 倍，不按 Dock 图标的 0.64 倍，小尺寸下更显眼，和别家剪影大小相近。
+- 没做的事：没有截图验看。本机有彩色版，这台机器上看不到仓库的剪影。
+
+## 用户验收
+- 12-07 主控开了一个空闲的 `paddock/test-canter` 给用户看图标（带 `--yolo` 被主控这边的自动权限检查拦下，改用默认设置开）；用户重开 paddock 后：「重开了，图标变了，可以，合并吧」。看完 `corral stop` 了它。
