@@ -2259,8 +2259,8 @@ impl Sidebar {
                 .absorb_replies_with(&self.replies, |panel, spell, reply| {
                     voice.reader.received(machine, panel, spell, reply, now);
                 });
-            if self.remote.is_none() && voice.poll(&self.corral, &self.listing.panel) {
-                cx.refresh_windows();
+            if self.remote.is_none() {
+                changed |= voice.poll(&self.corral, &self.listing.panel);
             }
         } else {
             changed |= self.listing.absorb_replies(&self.replies);

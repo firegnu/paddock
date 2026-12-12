@@ -24,15 +24,27 @@ define_class!(
     unsafe impl AVSpeechSynthesizerDelegate for SpeechEnd {
         #[unsafe(method(speechSynthesizer:didFinishSpeechUtterance:))]
         fn finished(&self, _: &AVSpeechSynthesizer, utterance: &AVSpeechUtterance) {
-            // Identity only, never dereferenced. Ignore late callbacks for earlier speech.
-            let _ = self.ivars().compare_exchange(
-                ptr::from_ref(utterance).cast_mut(), ptr::null_mut(), Relaxed, Relaxed,
-            );
+            self.complete(utterance);
+        }
+
+        #[unsafe(method(speechSynthesizer:didCancelSpeechUtterance:))]
+        fn cancelled(&self, _: &AVSpeechSynthesizer, utterance: &AVSpeechUtterance) {
+            self.complete(utterance);
         }
     }
 );
 
 impl SpeechEnd {
+    fn complete(&self, utterance: &AVSpeechUtterance) {
+        // Identity only, never dereferenced. Ignore late callbacks for earlier speech.
+        let _ = self.ivars().compare_exchange(
+            ptr::from_ref(utterance).cast_mut(),
+            ptr::null_mut(),
+            Relaxed,
+            Relaxed,
+        );
+    }
+
     pub fn observe(synth: &AVSpeechSynthesizer) -> Retained<Self> {
         let this = Self::alloc().set_ivars(AtomicPtr::default());
         // SAFETY: NSObject's init. Mac retains the delegate beside the synthesizer.
@@ -51,4 +63,13 @@ impl SpeechEnd {
     pub fn done(&self) -> bool {
         self.ivars().load(Relaxed).is_null()
     }
+}
+
+#[test]
+fn delegate_handles_both_natural_completion_and_cancellation() {
+    let this = SpeechEnd::alloc().set_ivars(AtomicPtr::default());
+    // SAFETY: initialize just the delegate, without creating a synthesizer.
+    let delegate: Retained<SpeechEnd> = unsafe { msg_send![super(this), init] };
+    assert!(delegate.respondsToSelector(objc2::sel!(speechSynthesizer:didFinishSpeechUtterance:)));
+    assert!(delegate.respondsToSelector(objc2::sel!(speechSynthesizer:didCancelSpeechUtterance:)));
 }

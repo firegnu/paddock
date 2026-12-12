@@ -269,7 +269,9 @@ impl Reader {
         {
             *state = Seen::Taken;
             if hub {
-                self.say(reply.text.clone());
+                if !reply.text.trim().is_empty() {
+                    self.say(reply.text.clone());
+                }
                 return;
             }
             self.queue.push_back(Line::Reply {

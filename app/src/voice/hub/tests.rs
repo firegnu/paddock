@@ -29,23 +29,17 @@ case "$1" in
     test "$2" = paddock/other
     if test -f busy; then
       rm busy
-      echo '{"instance":"one","labels":{"voice":"hub"},"state":"working"}'
-    elif test -f steer; then
-      echo '{"labels":{"voice":"hub"},"state":"working","capabilities":{"steer":1}}'
+      echo '{"instance":"one","labels":{"voice":"hub"},"state":"working","capabilities":{"steer":1}}'
     else echo '{"labels":{"voice":"hub"},"state":"idle"}'; fi ;;
   send)
+    test "$#" = 3
     if test -f refused; then
       code=$(cat refused)
       rm refused
-      if test "$code" = unsupported_steer; then
-        test "$4" = --steer
-        rm steer
-      fi
       echo "{\"ok\":false,\"error\":\"$code\"}"
       exit 7
     fi
-    test "$#" = 3 || test "$#" = 4
-    printf '%s|%s|%s\n' "$2" "$3" "${4-}" >> sent
+    printf '%s|%s\n' "$2" "$3" >> sent
     echo '{"ok":true}' ;;
   *) exit 1 ;;
 esac
@@ -57,15 +51,25 @@ esac
         }
     }
 
-    fn send(&self, text: Option<&str>) -> Vec<&'static str> {
+    fn worker(&self) -> (Worker, mpsc::Receiver<&'static str>) {
         let (tx, rx) = mpsc::channel();
-        deliver(
-            &self.client,
-            &self.dir.join("voice"),
-            text,
-            &AtomicBool::new(false),
-            &tx,
-        );
+        (
+            Worker {
+                client: self.client.clone(),
+                dir: self.dir.join("voice"),
+                cancel: Arc::new(AtomicBool::new(false)),
+                notices: tx,
+            },
+            rx,
+        )
+    }
+
+    fn send(&self, text: Option<&str>) -> Vec<&'static str> {
+        let (worker, rx) = self.worker();
+        match text {
+            Some(text) => worker.batch(std::iter::once(text.to_owned()), &mut |_| {}),
+            None => worker.open(),
+        }
         rx.try_iter().collect()
     }
 
@@ -116,50 +120,65 @@ fn starts_only_if_missing_and_restarts_after_an_external_stop() {
     let stamp = SystemTime::UNIX_EPOCH;
     fs::File::open(&rules).unwrap().set_modified(stamp).unwrap();
     assert!(f.send(None).is_empty());
-    f.mark("steer");
-    assert!(f.send(None).is_empty());
     assert_eq!(f.read("started"), expected);
     f.mark("missing");
     assert!(f.send(Some("原话")).is_empty());
     assert_eq!(f.read("started"), expected.repeat(2));
     assert_eq!(fs::metadata(&rules).unwrap().modified().unwrap(), stamp);
     fs::write(&rules, "old").unwrap();
-    f.mark("missing");
     assert!(f.send(None).is_empty());
     assert_eq!(fs::read_to_string(&rules).unwrap(), canonical);
-    assert_eq!(f.read("sent"), "paddock/other|原话|--steer\n");
+    assert_eq!(f.read("started"), expected.repeat(2));
+    assert_eq!(f.read("sent"), "paddock/other|原话\n");
 }
 
 #[test]
-fn waits_for_idle_or_steers_and_preserves_the_exact_argument() {
+fn always_waits_for_idle_and_preserves_the_exact_argument() {
     let f = Fake::new("delivery");
     f.mark("busy");
     assert!(f.send(Some(" 有空吗？ ' $x ")).is_empty());
     assert_eq!(f.read("calls").matches("status").count(), 2);
-    f.mark("steer");
     assert!(f.send(Some("然后。")).is_empty());
     assert_eq!(
         f.read("sent"),
-        "paddock/other| 有空吗？ ' $x |\npaddock/other|然后。|--steer\n"
+        "paddock/other| 有空吗？ ' $x \npaddock/other|然后。\n"
     );
     assert!(f.read("started").is_empty());
 }
 
 #[test]
-fn an_unsupported_steer_waits_for_idle_and_sends_normally() {
-    let f = Fake::new("unsupported");
-    f.mark("steer");
-    fs::write(f.dir.join("refused"), "unsupported_steer").unwrap();
-    assert!(f.send(Some("等一等")).iter().any(|s| s.contains("空下来")));
-    assert_eq!(f.read("sent"), "paddock/other|等一等|\n");
+fn rules_require_a_fresh_confirmation_from_the_user_and_no_force() {
+    for rule in [
+        "别的 agent",
+        "不算用户确认",
+        "告诉用户",
+        "不加 `--force`",
+        "隔了很久",
+        "说了别的",
+        "重新问",
+    ] {
+        assert!(RULES.contains(rule), "{rule}");
+    }
 }
 
 #[test]
-fn retries_not_idle_but_does_not_override_a_person_or_a_pause() {
+fn a_draft_is_announced_once_and_not_resent() {
+    let f = Fake::new("draft");
+    fs::write(f.dir.join("refused"), "draft_not_submitted").unwrap();
+    assert_eq!(
+        f.send(Some("原话")),
+        ["这句话留在大主控输入框里，会跟下一句一起送出"]
+    );
+    assert_eq!(f.read("calls").matches("send").count(), 1);
+    assert!(f.read("sent").is_empty());
+}
+
+#[test]
+fn retries_not_idle_but_does_not_override_a_pause_or_resend_uncertain_text() {
     let f = Fake::new("refused");
     for (code, reason) in [
         ("not_idle", "空下来"),
-        ("human_active", "输入"),
+        ("not_delivered", "无法确认"),
         ("paused", "暂停"),
     ] {
         fs::write(f.dir.join("refused"), code).unwrap();
@@ -167,5 +186,37 @@ fn retries_not_idle_but_does_not_override_a_person_or_a_pause() {
         assert_eq!(notices.len(), 1);
         assert!(notices[0].contains(reason));
     }
-    assert_eq!(f.read("sent"), "paddock/other|not_idle|\n");
+    assert_eq!(f.read("sent"), "paddock/other|not_idle\n");
+}
+
+#[test]
+fn retries_after_recent_input_in_order_and_warns_only_once_per_batch() {
+    let f = Fake::new("human");
+    let (worker, rx) = f.worker();
+    let refuse = || fs::write(f.dir.join("refused"), "human_active").unwrap();
+    let mut delays = Vec::new();
+    refuse();
+    let lines = ["第一句", "第二句"].into_iter().map(|line| {
+        if line == "第二句" {
+            refuse();
+        }
+        line.to_owned()
+    });
+    worker.batch(lines, &mut |delay| delays.push(delay));
+    assert_eq!(delays, [Duration::from_secs(30); 2]);
+    assert_eq!(
+        rx.try_iter().collect::<Vec<_>>(),
+        ["刚才有人操作了大主控，等三十秒再送。"]
+    );
+    assert_eq!(
+        f.read("sent"),
+        "paddock/other|第一句\npaddock/other|第二句\n"
+    );
+    refuse();
+    worker.batch(std::iter::once("新一批".to_owned()), &mut |delay| {
+        assert_eq!(delay, Duration::from_secs(30));
+        worker.cancel.store(true, Ordering::Relaxed);
+    });
+    assert_eq!(rx.try_iter().count(), 1);
+    assert!(!f.read("sent").contains("新一批"));
 }

@@ -17,6 +17,8 @@ use std::{
 const NAME: &str = "paddock/voice";
 const RULES: &str = include_str!("../../assets/voice/AGENTS.md");
 const TIMEOUT: Duration = Duration::from_secs(15);
+const HUMAN_RETRY: Duration = Duration::from_secs(30);
+const CHECK_AGAIN: Duration = Duration::from_millis(500);
 const PAUSED: &str = "大主控已暂停，这句话没送出。";
 const UNAVAILABLE: &str = "无法确认大主控的状态，请看屏幕。";
 
@@ -37,14 +39,24 @@ impl Hub {
         let (lines, next) = mpsc::channel::<String>();
         let (say, notices) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
-        let quitting = cancel.clone();
+        let worker = Worker {
+            client,
+            dir,
+            cancel: cancel.clone(),
+            notices: say,
+        };
         thread::spawn(move || {
-            deliver(&client, &dir, None, &quitting, &say);
-            for line in next {
-                if quitting.load(Ordering::Relaxed) {
-                    break;
+            let mut wait = |mut delay: Duration| {
+                // Voice can be turned off during the human-input grace period.
+                while !delay.is_zero() && !worker.cancel.load(Ordering::Relaxed) {
+                    let step = delay.min(CHECK_AGAIN);
+                    thread::sleep(step);
+                    delay -= step;
                 }
-                deliver(&client, &dir, Some(&line), &quitting, &say);
+            };
+            worker.open();
+            while let Ok(first) = next.recv() {
+                worker.batch(std::iter::once(first).chain(next.try_iter()), &mut wait);
             }
         });
         Self {
@@ -105,105 +117,149 @@ fn locate(client: &Client, cancel: &AtomicBool) -> anyhow::Result<Option<Agent>>
     Ok(hub.cloned())
 }
 
-fn deliver(
-    client: &Client,
-    dir: &Path,
-    text: Option<&str>,
-    cancel: &AtomicBool,
-    notices: &mpsc::Sender<&'static str>,
-) {
-    if let Err(message) = try_deliver(client, dir, text, cancel, notices) {
-        let _ = notices.send(message);
-    }
+struct Worker {
+    client: Client,
+    dir: PathBuf,
+    cancel: Arc<AtomicBool>,
+    notices: mpsc::Sender<&'static str>,
 }
 
-fn try_deliver(
-    client: &Client,
-    dir: &Path,
-    text: Option<&str>,
-    cancel: &AtomicBool,
-    notices: &mpsc::Sender<&'static str>,
-) -> Result<(), &'static str> {
-    let mut started = false;
-    let mut wait_for_idle = false;
-    while !cancel.load(Ordering::Relaxed) {
-        let Some(hub) = locate(client, cancel).map_err(|_| UNAVAILABLE)? else {
-            if started {
-                return Err(UNAVAILABLE);
-            }
-            write_rules(dir).map_err(|_| "无法写入大主控的工作目录。")?;
-            if cancel.load(Ordering::Relaxed) {
-                break;
-            }
-            client
-                .json(
-                    &[
-                        "start",
-                        NAME,
-                        "--cwd",
-                        dir.to_str().ok_or(UNAVAILABLE)?,
-                        "--label",
-                        "voice=hub",
-                        "--",
-                        "canter",
-                        "--yolo",
-                    ],
-                    TIMEOUT,
-                    cancel,
-                )
-                .map_err(|_| "大主控没有启动成功，请看屏幕。")?;
-            if text.is_none() {
-                break;
-            }
-            started = true;
-            continue;
-        };
-        let Some(text) = text else { break };
-        if !hub.starting {
-            let status = client
-                .json(&["status", &hub.name], TIMEOUT, cancel)
-                .map_err(|_| UNAVAILABLE)?;
-            let agent: Agent = serde_json::from_value(status).map_err(|_| UNAVAILABLE)?;
-            if !is_hub(&agent)
-                || matches!((&hub.instance, &agent.instance), (Some(a), Some(b)) if a != b)
+impl Worker {
+    fn open(&self) {
+        // Even a running hub should find the latest instructions on its next launch.
+        if let Err(message) = self.sync_rules().and_then(|_| {
+            if locate(&self.client, &self.cancel)
+                .map_err(|_| UNAVAILABLE)?
+                .is_none()
             {
-                return Err(UNAVAILABLE);
+                self.start()?;
             }
-            if agent.paused {
-                return Err(PAUSED);
-            }
-            if cancel.load(Ordering::Relaxed) {
+            Ok(())
+        }) {
+            let _ = self.notices.send(message);
+        }
+    }
+
+    fn sync_rules(&self) -> Result<(), &'static str> {
+        write_rules(&self.dir).map_err(|_| "无法写入大主控的工作目录。")
+    }
+
+    fn start(&self) -> Result<(), &'static str> {
+        if self.cancel.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        let dir = self.dir.to_str().ok_or(UNAVAILABLE)?;
+        self.client
+            .json(
+                &[
+                    "start",
+                    NAME,
+                    "--cwd",
+                    dir,
+                    "--label",
+                    "voice=hub",
+                    "--",
+                    "canter",
+                    "--yolo",
+                ],
+                TIMEOUT,
+                &self.cancel,
+            )
+            .map_err(|_| "大主控没有启动成功，请看屏幕。")?;
+        Ok(())
+    }
+
+    fn idle(&self, hub: &Agent) -> Result<bool, &'static str> {
+        if hub.starting {
+            return Ok(false);
+        }
+        let status = self
+            .client
+            .json(&["status", &hub.name], TIMEOUT, &self.cancel)
+            .map_err(|_| UNAVAILABLE)?;
+        let agent: Agent = serde_json::from_value(status).map_err(|_| UNAVAILABLE)?;
+        if !is_hub(&agent)
+            || matches!((&hub.instance, &agent.instance), (Some(a), Some(b)) if a != b)
+        {
+            return Err(UNAVAILABLE);
+        }
+        if agent.paused {
+            return Err(PAUSED);
+        }
+        match agent.state.as_deref() {
+            Some("idle") => Ok(true),
+            Some("working" | "starting") => Ok(false),
+            Some("blocked") => Err("大主控在等你处理，请看屏幕。这句话没送出。"),
+            _ => Err(UNAVAILABLE),
+        }
+    }
+
+    // Include lines that arrived during a retry, until the FIFO is empty.
+    fn batch(&self, lines: impl Iterator<Item = String>, wait: &mut impl FnMut(Duration)) {
+        let mut human_warned = false;
+        for line in lines {
+            if self.cancel.load(Ordering::Relaxed) {
                 break;
             }
-            let sent = match agent.state.as_deref() {
-                Some("idle") => Some(client.send(&hub.name, text, cancel)),
-                Some("working") if !wait_for_idle && agent.can_steer() => {
-                    Some(client.steer(&hub.name, text, cancel))
-                }
-                Some("working" | "starting") => None,
-                Some("blocked") => return Err("大主控在等你处理，请看屏幕。这句话没送出。"),
-                _ => return Err(UNAVAILABLE),
-            };
-            if let Some(result) = sent {
-                let Err(refused) = result else { break };
-                match refused.code.as_deref() {
-                    // Rejected before writing. A transport error or uncertain receipt
-                    // must never replay the user's words (including confirmations).
-                    Some("not_idle" | "state_changed" | "unsupported_steer" | "unsupported") => {
-                        if !wait_for_idle {
-                            let _ = notices.send("大主控正忙，这句话等它空下来再送。");
-                            wait_for_idle = true;
-                        }
-                    }
-                    Some("human_active") => return Err("有人正在大主控窗口输入，这句话没送出。"),
-                    Some("paused") => return Err(PAUSED),
-                    _ => return Err("无法确认大主控收到这句话，请看屏幕。"),
-                }
+            if let Err(message) = self.deliver(&line, &mut human_warned, wait) {
+                let _ = self.notices.send(message);
             }
         }
-        thread::sleep(Duration::from_millis(500));
     }
-    Ok(())
+
+    fn deliver(
+        &self,
+        text: &str,
+        human_warned: &mut bool,
+        wait: &mut impl FnMut(Duration),
+    ) -> Result<(), &'static str> {
+        let mut started = false;
+        let mut busy_warned = false;
+        while !self.cancel.load(Ordering::Relaxed) {
+            let Some(hub) = locate(&self.client, &self.cancel).map_err(|_| UNAVAILABLE)? else {
+                if started {
+                    return Err(UNAVAILABLE);
+                }
+                self.sync_rules()?;
+                self.start()?;
+                started = true;
+                continue;
+            };
+            if !self.idle(&hub)? {
+                wait(CHECK_AGAIN);
+                continue;
+            }
+            if self.cancel.load(Ordering::Relaxed) {
+                break;
+            }
+            let Err(refused) = self.client.send(&hub.name, text, &self.cancel) else {
+                break;
+            };
+            // Retry only explicit refusals before writing. Never replay an uncertain send.
+            match refused.code.as_deref() {
+                Some("not_idle" | "state_changed") => {
+                    if !busy_warned {
+                        let _ = self.notices.send("大主控正忙，这句话等它空下来再送。");
+                        busy_warned = true;
+                    }
+                    wait(CHECK_AGAIN);
+                }
+                Some("human_active") => {
+                    if !*human_warned {
+                        let _ = self.notices.send("刚才有人操作了大主控，等三十秒再送。");
+                        *human_warned = true;
+                    }
+                    wait(HUMAN_RETRY);
+                }
+                Some("draft_not_submitted") => {
+                    return Err("这句话留在大主控输入框里，会跟下一句一起送出");
+                }
+                Some("paused") => return Err(PAUSED),
+                _ => return Err("无法确认大主控收到这句话，请看屏幕。"),
+            }
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]

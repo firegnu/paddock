@@ -1,5 +1,5 @@
-//! The main thread owns the engine and task. Callbacks can only supply data to this
-//! particular request, never open a microphone or restart a cancelled session.
+//! The main thread owns the audio engine. Its tap feeds one recognition request
+//! at a time, or none during playback. Only the main thread can reopen the mic.
 use super::{Heard, Input, Phrase};
 use block2::RcBlock;
 use objc2::{AnyThread, rc::Retained, runtime::Bool};
@@ -43,41 +43,48 @@ enum State {
 impl Dictation {
     pub fn level(&self) -> u8 {
         match &self.state {
-            State::Listening(recording) => recording.level.load(Relaxed),
+            State::Listening(recording) => recording.tap.level.load(Relaxed),
             _ => 0,
         }
     }
 }
 
 impl Input for Dictation {
-    fn poll(&mut self) -> Option<Heard> {
+    fn poll(&mut self, now: Instant) -> Option<Heard> {
         match &mut self.state {
             State::Disabled => return None,
             State::Waiting(done) if done.try_recv().is_err() => return None,
             State::Listening(recording) => {
-                let mut finished = false;
-                let now = Instant::now();
-                for update in recording.results.try_iter() {
+                // A change of input can also interrupt the task using the old format.
+                // SAFETY: only the owner queries the running engine.
+                let reopen =
+                    !unsafe { recording.engine.isRunning() } || recording.device != input_device();
+                let mut finished = reopen || recording.active.is_none();
+                for update in recording
+                    .active
+                    .iter()
+                    .flat_map(|task| task.results.try_iter())
+                {
                     match update {
                         Update::Text(text, last) => {
                             self.phrase.update(text, now);
                             finished |= last;
                         }
                         Update::Restart => finished = true,
+                        Update::Failed(_) if reopen => (),
                         Update::Failed(message) => {
                             self.state = State::Disabled;
                             return Some(Heard::Notice(message));
                         }
                     }
                 }
-                // A change of input device can stop the engine. Reopen with the new format.
-                // SAFETY: only the owner queries the running engine.
-                finished |= !unsafe { recording.engine.isRunning() };
-                let text = self.phrase.take(now, finished);
-                if finished || text.is_some() {
+                let heard = self.phrase.heard(now, finished);
+                if reopen {
                     self.state = State::Start;
+                } else if finished || matches!(heard, Some(Heard::Words(_))) {
+                    recording.listen(&self.repositories);
                 }
-                return text.map(Heard::Words);
+                return heard;
             }
             _ => {}
         }
@@ -88,10 +95,16 @@ impl Input for Dictation {
                 return Some(Heard::Notice(message));
             }
         }
-        None
+        self.phrase.heard(now, false)
     }
 
     fn pause(&mut self) {
+        if let State::Listening(recording) = &mut self.state {
+            recording.suspend();
+        }
+    }
+
+    fn close(&mut self) {
         self.phrase = Phrase::default();
         if matches!(self.state, State::Listening(_)) {
             self.state = State::Start;
@@ -177,14 +190,85 @@ fn disabled_dictation_and_missing_speech_data_have_different_remedies() {
     );
 }
 
+fn input_device() -> Option<Retained<NSString>> {
+    // SAFETY: called after authorization with the system audio media type.
+    unsafe { Some(AVCaptureDevice::defaultDeviceWithMediaType(AVMediaTypeAudio?)?.uniqueID()) }
+}
+
+struct Recognition {
+    task: Retained<SFSpeechRecognitionTask>,
+    results: mpsc::Receiver<Update>,
+}
+
+struct TapRequest(Retained<SFSpeechAudioBufferRecognitionRequest>);
+
+// SAFETY: only a fully configured live-audio request crosses into the tap.
+// The audio thread can only append PCM buffers under the tap mutex. The main
+// thread takes the request back under that mutex before endAudio and release.
+// The recognizer, task and engine stay on the main thread.
+unsafe impl Send for TapRequest {}
+
+/// The tap never waits for the main thread. Removing a request waits for any
+/// in-flight append, so endAudio cannot race the last buffer.
+struct Tap<R> {
+    request: Mutex<Option<R>>,
+    level: AtomicU8,
+}
+
+impl<R> Tap<R> {
+    fn new() -> Self {
+        Self {
+            request: Mutex::new(None),
+            level: AtomicU8::new(0),
+        }
+    }
+
+    fn replace(&self, request: Option<R>) -> Option<R> {
+        let mut slot = self.request.lock().unwrap();
+        self.level.store(0, Relaxed);
+        std::mem::replace(&mut *slot, request)
+    }
+
+    fn append(&self, append: impl FnOnce(&R) -> u8) {
+        if let Ok(slot) = self.request.try_lock()
+            && let Some(request) = slot.as_ref()
+        {
+            self.level.store(append(request), Relaxed);
+        }
+    }
+}
+
+#[test]
+fn the_same_tap_feeds_only_the_current_request_and_nothing_during_playback() {
+    let tap = Tap::new();
+    tap.replace(Some(1));
+    tap.append(|request| {
+        assert_eq!(*request, 1);
+        7
+    });
+    assert_eq!(tap.level.load(Relaxed), 7);
+    assert_eq!(tap.replace(Some(2)), Some(1));
+    tap.append(|request| {
+        assert_eq!(*request, 2);
+        6
+    });
+    assert_eq!(tap.replace(None), Some(2));
+    tap.append(|_| panic!("playback reached recognition"));
+    assert_eq!(tap.level.load(Relaxed), 0);
+    tap.replace(Some(3));
+    tap.append(|request| {
+        assert_eq!(*request, 3);
+        4
+    });
+    assert_eq!(tap.level.load(Relaxed), 4);
+}
+
 struct Recording {
     engine: Retained<AVAudioEngine>,
-    _recognizer: Retained<SFSpeechRecognizer>,
-    request: Retained<SFSpeechAudioBufferRecognitionRequest>,
-    task: Retained<SFSpeechRecognitionTask>,
-    accepting: Arc<Mutex<bool>>,
-    level: Arc<AtomicU8>,
-    results: mpsc::Receiver<Update>,
+    device: Option<Retained<NSString>>,
+    recognizer: Retained<SFSpeechRecognizer>,
+    tap: Arc<Tap<TapRequest>>,
+    active: Option<Recognition>,
 }
 
 impl Recording {
@@ -205,6 +289,54 @@ impl Recording {
             if !recognizer.supportsOnDeviceRecognition() {
                 return Err("这台 Mac 暂时不支持在本机识别普通话，已停止听写。");
             }
+            let device = input_device();
+            let engine = AVAudioEngine::new();
+            let input = engine.inputNode();
+            let format = input.inputFormatForBus(0);
+            if format.channelCount() == 0 || format.sampleRate() <= 0.0 {
+                return Err(NO_INPUT);
+            }
+            let tap = Arc::new(Tap::<TapRequest>::new());
+            let callback = {
+                let tap = tap.clone();
+                RcBlock::new(
+                    move |buffer: NonNull<AVAudioPCMBuffer>, _: NonNull<AVAudioTime>| {
+                        tap.append(|TapRequest(request)| {
+                            let buffer = buffer.as_ref();
+                            request.appendAudioPCMBuffer(buffer);
+                            input_level(buffer)
+                        });
+                    },
+                )
+            };
+            // Bus zero of a fresh engine, using the device's own format (including Bluetooth).
+            let frames = (format.sampleRate() / 10.0).ceil() as u32;
+            input.installTapOnBus_bufferSize_format_block(
+                0,
+                frames,
+                None,
+                RcBlock::as_ptr(&callback),
+            );
+            let mut recording = Self {
+                engine,
+                device,
+                recognizer,
+                tap,
+                active: None,
+            };
+            recording.listen(repositories);
+            recording
+                .engine
+                .startAndReturnError()
+                .map_err(|_| NO_INPUT)?;
+            Ok(recording)
+        }
+    }
+
+    fn listen(&mut self, repositories: &[String]) {
+        // SAFETY: this recognizer and each new request belong to this recording.
+        // Each task has a private channel. Retired tasks cannot supply new text.
+        unsafe {
             let request = SFSpeechAudioBufferRecognitionRequest::new();
             request.setRequiresOnDeviceRecognition(true);
             request.setShouldReportPartialResults(true);
@@ -214,13 +346,6 @@ impl Recording {
                 .map(|name| NSString::from_str(name))
                 .collect();
             request.setContextualStrings(&NSArray::from_retained_slice(&hints));
-
-            let engine = AVAudioEngine::new();
-            let input = engine.inputNode();
-            let format = input.inputFormatForBus(0);
-            if format.channelCount() == 0 || format.sampleRate() <= 0.0 {
-                return Err(NO_INPUT);
-            }
 
             let (send, results) = mpsc::channel();
             let callback = RcBlock::new(
@@ -236,43 +361,23 @@ impl Recording {
                     }
                 },
             );
-            let task = recognizer.recognitionTaskWithRequest_resultHandler(&request, &callback);
-            let accepting = Arc::new(Mutex::new(true));
-            let level = Arc::new(AtomicU8::new(0));
-            let tap = {
-                let level = level.clone();
-                let request = request.clone();
-                let accepting = accepting.clone();
-                RcBlock::new(
-                    move |buffer: NonNull<AVAudioPCMBuffer>, _: NonNull<AVAudioTime>| {
-                        // The tap owns its request and never waits for the main thread. Keep the
-                        // gate through append so endAudio cannot race the last buffer.
-                        if let Ok(open) = accepting.try_lock()
-                            && *open
-                        {
-                            level.store(input_level(buffer.as_ref()), Relaxed);
-                            request.appendAudioPCMBuffer(buffer.as_ref());
-                        }
-                    },
-                )
-            };
-            // Bus zero of a fresh engine, using the device's own format (including Bluetooth).
-            let frames = (format.sampleRate() / 10.0).ceil() as u32;
-            input.installTapOnBus_bufferSize_format_block(0, frames, None, RcBlock::as_ptr(&tap));
-            let recording = Self {
-                engine,
-                _recognizer: recognizer,
-                request,
-                task,
-                accepting,
-                level,
-                results,
-            };
-            recording
-                .engine
-                .startAndReturnError()
-                .map_err(|_| NO_INPUT)?;
-            Ok(recording)
+            self.suspend();
+            let task = self
+                .recognizer
+                .recognitionTaskWithRequest_resultHandler(&request, &callback);
+            self.active = Some(Recognition { task, results });
+            self.tap.replace(Some(TapRequest(request)));
+        }
+    }
+
+    fn suspend(&mut self) {
+        if let Some(active) = self.active.take() {
+            let TapRequest(request) = self.tap.replace(None).unwrap();
+            // SAFETY: the tap no longer holds the request and no append is in flight.
+            unsafe {
+                request.endAudio();
+                active.task.cancel();
+            }
         }
     }
 }
@@ -299,14 +404,11 @@ fn input_level(buffer: &AVAudioPCMBuffer) -> u8 {
 
 impl Drop for Recording {
     fn drop(&mut self) {
-        *self.accepting.lock().unwrap() = false;
-        // SAFETY: this instance installed exactly one tap. Stop input before ending the
-        // request, including on start failure. Late results have no reader in the next session.
+        self.suspend();
+        // SAFETY: this instance installed exactly one tap, even on start failure.
         unsafe {
             self.engine.stop();
             self.engine.inputNode().removeTapOnBus(0);
-            self.request.endAudio();
-            self.task.cancel();
         }
     }
 }

@@ -129,6 +129,24 @@ fn a_hub_started_after_enabling_can_reply_before_its_first_poll() {
 }
 
 #[test]
+fn blank_hub_replies_do_not_start_speech() {
+    for text in ["", " \n\t　"] {
+        let mut reader = Reader::default();
+        let mut speaker = Fake::default();
+        let mut panel = Panel::default();
+        panel.absorb(vec![hub_agent("working", 1.)], None, 1.);
+        let agents = vec![hub_agent("idle", 2.)];
+        reader.listed(None, &panel, &agents, 2.);
+        panel.absorb(agents, None, 2.);
+        let spell = panel.replies_to_read(2.).pop().unwrap();
+        reader.received(None, &panel, &spell, Some(&text.to_owned().into()), 2.);
+        reader.poll(&mut speaker, "");
+        assert!(speaker.heard.is_empty());
+        assert!(reader.summary.is_none());
+    }
+}
+
+#[test]
 fn hub_reply_is_read_verbatim_once_without_a_summary() {
     let mut reader = Reader::default();
     let mut speaker = Fake::default();

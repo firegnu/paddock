@@ -96,16 +96,33 @@ impl Reading {
         if let Some(text) = self.audio.poll(&mut self.reader, &self.command) {
             hub.send(text);
         }
-        let mut level = self.audio.input.level();
-        if level > 0 && crate::reduce_motion::on() {
-            level = 10;
-        }
-        std::mem::replace(&mut self.level, level) != level
+        let level = self.audio.input.level();
+        update_level(
+            &mut self.level,
+            level,
+            level > 0 && crate::reduce_motion::on(),
+        )
     }
 
     fn stop(&mut self) {
         self.reader.stop(&mut self.audio);
     }
+}
+
+fn update_level(previous: &mut u8, level: u8, reduced: bool) -> bool {
+    let level = if reduced && level > 0 { 10 } else { level };
+    std::mem::replace(previous, level) != level
+}
+
+#[test]
+fn notify_sidebar_only_when_the_ear_changes() {
+    let mut level = 0;
+    assert!(!update_level(&mut level, 0, false));
+    assert!(update_level(&mut level, 3, false));
+    assert!(!update_level(&mut level, 3, false));
+    assert!(update_level(&mut level, 4, true));
+    assert!(!update_level(&mut level, 8, true));
+    assert!(update_level(&mut level, 0, true));
 }
 
 pub(crate) fn muted(cx: &App) -> Option<bool> {
@@ -134,16 +151,39 @@ pub(crate) fn toggle_mute(cx: &mut App) {
     };
     let path = &voice.mute_path;
     let muted = !voice.audio.muted();
-    let result = if muted {
-        fs::File::create_new(path).map(|_| ())
-    } else {
-        fs::remove_file(path)
-    };
-    if let Err(error) = result {
+    if let Err(error) = save_mute(path, muted) {
         eprintln!("Could not change microphone mute: {error}");
         return;
     }
     set_muted(muted, cx);
+}
+
+fn save_mute(path: &std::path::Path, muted: bool) -> std::io::Result<()> {
+    use std::io::ErrorKind;
+    let (result, already_set) = if muted {
+        (
+            fs::File::create_new(path).map(|_| ()),
+            ErrorKind::AlreadyExists,
+        )
+    } else {
+        (fs::remove_file(path), ErrorKind::NotFound)
+    };
+    match result {
+        Err(error) if error.kind() == already_set => Ok(()),
+        other => other,
+    }
+}
+
+#[test]
+fn another_window_can_have_already_applied_the_same_mute() {
+    let path = std::env::temp_dir().join(format!("paddock-mute-{}", std::process::id()));
+    save_mute(&path, true).unwrap();
+    let again = save_mute(&path, true);
+    assert!(path.exists());
+    save_mute(&path, false).unwrap();
+    again.unwrap();
+    save_mute(&path, false).unwrap();
+    assert!(!path.exists());
 }
 
 fn enabled(cx: &App) -> bool {

@@ -32,20 +32,25 @@ impl SavedSwitch {
 }
 
 pub(crate) enum Heard {
+    Pending,
     Words(String),
     Notice(&'static str),
 }
 
 pub(crate) trait Input {
-    fn poll(&mut self) -> Option<Heard>;
+    fn poll(&mut self, now: Instant) -> Option<Heard>;
+    /// Suspend recognition during playback, keeping the audio route alive.
     fn pause(&mut self);
+    /// Release the microphone on mute and when Voice goes away.
+    fn close(&mut self);
 }
 
 const AFTER_SPEECH: Duration = Duration::from_secs(1);
+const START_TIMEOUT: Duration = Duration::from_secs(10);
 
 enum Speech {
     Idle,
-    Starting,
+    Starting(Instant),
     Playing,
     QuietUntil(Instant),
 }
@@ -69,7 +74,7 @@ impl<S: Speaker, I: Input> Audio<S, I> {
 
     pub fn mute(&mut self, muted: bool) {
         if muted {
-            self.input.pause();
+            self.input.close();
         }
         self.muted = muted;
     }
@@ -90,8 +95,12 @@ impl<S: Speaker, I: Input> Audio<S, I> {
         }
         match self.speech {
             // A false reading before the synthesizer starts is not the end of speech.
-            Speech::Starting if !self.speaker.finished() => return None,
-            Speech::Starting | Speech::Playing => {
+            Speech::Starting(start)
+                if !self.speaker.finished() && now.duration_since(start) < START_TIMEOUT =>
+            {
+                return None;
+            }
+            Speech::Starting(_) | Speech::Playing => {
                 self.speech = Speech::QuietUntil(now + AFTER_SPEECH)
             }
             Speech::QuietUntil(until) if now >= until => self.speech = Speech::Idle,
@@ -99,7 +108,9 @@ impl<S: Speaker, I: Input> Audio<S, I> {
         }
         // The room may still echo. Only hold back input, not the next queued reply.
         let line = if !self.muted && matches!(self.speech, Speech::Idle) {
-            match self.input.poll() {
+            match self.input.poll(now) {
+                // Let the user finish before a queued reply suspends recognition.
+                Some(Heard::Pending) => return None,
                 Some(Heard::Words(words)) => Some(words),
                 Some(Heard::Notice(message)) => {
                     reader.say(message);
@@ -118,19 +129,19 @@ impl<S: Speaker, I: Input> Audio<S, I> {
 // The voice switch drops the whole reader, including any unfinished transcription.
 impl<S, I: Input> Drop for Audio<S, I> {
     fn drop(&mut self) {
-        self.input.pause();
+        self.input.close();
     }
 }
 
 impl<S: Speaker, I: Input> Speaker for Audio<S, I> {
     fn speak(&mut self, text: &str) {
         self.input.pause();
-        self.speech = Speech::Starting;
+        self.speech = Speech::Starting(Instant::now());
         self.speaker.speak(text);
     }
 
     fn speaking(&self) -> bool {
-        matches!(self.speech, Speech::Starting | Speech::Playing)
+        matches!(self.speech, Speech::Starting(_) | Speech::Playing)
     }
 
     fn stop(&mut self) {
@@ -155,6 +166,14 @@ struct Phrase {
 }
 
 impl Phrase {
+    fn heard(&mut self, now: Instant, finished: bool) -> Option<Heard> {
+        match self.take(now, finished) {
+            Some(text) => Some(Heard::Words(text)),
+            None if self.changed.is_some() => Some(Heard::Pending),
+            None => None,
+        }
+    }
+
     fn update(&mut self, text: String, now: Instant) {
         // Each interim result replaces the whole transcript, sometimes with identical text.
         if !text.trim().is_empty() && self.text[self.previous..] != text {
@@ -287,17 +306,29 @@ mod tests {
 
     struct Mic {
         listening: Rc<Cell<bool>>,
+        engine: Rc<Cell<bool>>,
+        phrase: Phrase,
         next: Option<String>,
     }
 
     impl Input for Mic {
-        fn poll(&mut self) -> Option<Heard> {
+        fn poll(&mut self, now: Instant) -> Option<Heard> {
+            self.engine.set(true);
             self.listening.set(true);
-            self.next.take().map(Heard::Words)
+            self.next
+                .take()
+                .map(Heard::Words)
+                .or_else(|| self.phrase.heard(now, false))
         }
 
         fn pause(&mut self) {
             self.listening.set(false);
+        }
+
+        fn close(&mut self) {
+            self.pause();
+            self.engine.set(false);
+            self.phrase = Phrase::default();
         }
     }
 
@@ -337,10 +368,77 @@ mod tests {
             },
             Mic {
                 listening: listening.clone(),
+                engine: Rc::default(),
+                phrase: Phrase::default(),
                 next: None,
             },
         );
         (audio, listening)
+    }
+
+    #[test]
+    fn queued_speech_waits_for_partial_words_and_the_full_pause() {
+        for (words, seconds) in [("对。", 1), ("继续", 3)] {
+            let (mut audio, listening) = setup();
+            let mut reader = Reader::default();
+            let start = Instant::now();
+            let end = start + Duration::from_secs(seconds);
+            audio.input.phrase.update(words.into(), start);
+            reader.say("新的回复");
+            assert_eq!(
+                audio.poll_at(&mut reader, "", end - Duration::from_millis(1)),
+                None
+            );
+            assert!(listening.get());
+            assert!(!audio.speaking());
+            assert_eq!(audio.poll_at(&mut reader, "", end).as_deref(), Some(words));
+            assert_eq!(audio.speaker.speaking.as_deref(), Some("新的回复"));
+        }
+    }
+
+    #[test]
+    fn speech_suspends_recognition_but_only_mute_or_off_releases_the_engine() {
+        let (mut audio, listening) = setup();
+        let engine = audio.input.engine.clone();
+        let mut reader = Reader::default();
+        let start = Instant::now();
+        audio.poll_at(&mut reader, "", start);
+        assert!(engine.get() && listening.get());
+        audio.speak("请确认");
+        audio.poll_at(&mut reader, "", start);
+        assert!(engine.get() && !listening.get());
+        audio.speaker.speaking = None;
+        audio.poll_at(&mut reader, "", start);
+        audio.poll_at(&mut reader, "", start + Duration::from_millis(999));
+        assert!(engine.get() && !listening.get());
+        audio.poll_at(&mut reader, "", start + Duration::from_secs(1));
+        assert!(engine.get() && listening.get());
+        audio.speak("还有一条");
+        audio.mute(true);
+        assert!(!engine.get() && !listening.get());
+        audio.mute(false);
+        reader.stop(&mut audio);
+        audio.poll_at(&mut reader, "", start + Duration::from_secs(2));
+        audio.poll_at(&mut reader, "", start + Duration::from_secs(3));
+        assert!(engine.get());
+        drop(audio);
+        assert!(!engine.get());
+    }
+
+    #[test]
+    fn missing_speech_callbacks_time_out_then_allow_the_echo_to_fade() {
+        let (mut audio, listening) = setup();
+        let mut reader = Reader::default();
+        audio.speak("没有回调");
+        audio.speaker.speaking = None;
+        let start = Instant::now();
+        audio.poll_at(&mut reader, "", start + Duration::from_secs(9));
+        assert!(audio.speaking());
+        audio.poll_at(&mut reader, "", start + Duration::from_secs(10));
+        assert!(!audio.speaking());
+        assert!(!listening.get());
+        audio.poll_at(&mut reader, "", start + Duration::from_secs(11));
+        assert!(listening.get());
     }
 
     #[test]
