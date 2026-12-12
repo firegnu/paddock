@@ -60,7 +60,7 @@ pub(crate) fn reading(cx: &mut App) -> Option<&mut Reading> {
         reading.stop();
         if Config::load(&config::default_path()).is_ok_and(|config| !config.read_replies_aloud) {
             cx.set_global(Voice(None));
-            cx.refresh_windows();
+            menu::set_voice(false, cx);
             return None;
         }
     }
@@ -75,25 +75,8 @@ pub(crate) fn reading(cx: &mut App) -> Option<&mut Reading> {
 }
 
 pub fn install(config: &Config, cx: &mut App) {
-    let command = config.voice_summary_command.clone();
-    cx.set_global(Voice(if config.read_replies_aloud {
-        Reading::start(&command)
-    } else {
-        None
-    }));
-    cx.on_action(move |_: &menu::ReadRepliesAloud, cx| {
-        let voice = cx.global_mut::<Voice>();
-        if let Err(error) = save(voice.0.is_none()) {
-            eprintln!("Could not save Read Replies Aloud: {error:#}");
-        }
-        if let Some(mut reading) = voice.0.take() {
-            reading.stop();
-            reading.playback.stop();
-        } else {
-            voice.0 = Reading::start(&command);
-        }
-        cx.refresh_windows();
-    });
+    cx.set_global(Voice(None));
+    apply(config, cx);
     cx.on_action(|_: &menu::StopSpeaking, cx| {
         if let Some(reading) = &mut cx.global_mut::<Voice>().0 {
             if reading.playback.held() {
@@ -105,15 +88,18 @@ pub fn install(config: &Config, cx: &mut App) {
     });
 }
 
-fn save(enabled: bool) -> anyhow::Result<()> {
-    let path = config::default_path();
-    let text = crate::settings_view::read(&path)?.unwrap_or_default();
-    let mut document = text.parse::<toml_edit::DocumentMut>()?;
-    crate::settings::apply(&mut document, "read_replies_aloud", Some(enabled.into()))?;
-    let text = document.to_string();
-    Config::parse(&text)?;
-    crate::settings_view::write(&path, &text)?;
-    Ok(())
+/// At startup and after Settings has successfully saved. Other edits leave playback alone.
+pub(crate) fn apply(config: &Config, cx: &mut App) {
+    if config.read_replies_aloud == enabled(cx) {
+        return;
+    }
+    if config.read_replies_aloud {
+        cx.set_global(Voice(Reading::start(&config.voice_summary_command)));
+    } else if let Some(mut reading) = cx.global_mut::<Voice>().0.take() {
+        reading.stop();
+        reading.playback.stop();
+    }
+    menu::set_voice(enabled(cx), cx);
 }
 
 /// Created on the first utterance. GPUI owns and calls it only on the main thread.

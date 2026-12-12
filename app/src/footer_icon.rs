@@ -109,6 +109,8 @@ pub enum Icon {
     Dispatch,
     /// A speech bubble, its tail at the bottom left: Settings' Chat (DESIGN §13 P5-147).
     Chat,
+    /// A sound wave: Settings' Voice (P5-205a).
+    Voice,
 }
 
 /// How far an icon's parts are from where they rest, for its hover motion (`motion.rs`), in the
@@ -784,6 +786,20 @@ fn shapes(icon: Icon, pose: Pose, bounds: Bounds<Pixels>, scale: f32) -> Vec<Pat
             tail.line_to(at(3.5, 12.5));
             tail.line_to(at(7.25, 9.75));
             vec![bubble, tail]
+        }
+        Icon::Voice => {
+            let mut wave = stroke();
+            for (x, height) in [
+                (1.5, 1.5),
+                (4.25, 4.0),
+                (7.0, 5.5),
+                (9.75, 3.0),
+                (12.5, 1.5),
+            ] {
+                wave.move_to(at(x, 7.0 - height));
+                wave.line_to(at(x, 7.0 + height));
+            }
+            vec![wave]
         }
     }
 }

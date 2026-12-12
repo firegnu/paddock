@@ -34,12 +34,14 @@ pub enum Page {
     Dispatch,
     /// Read-only: ranch's chat bot pony, connected or not and its channels (DESIGN §13 P5-147).
     Chat,
+    /// The voice assistant's master switch (P5-205a).
+    Voice,
     /// Read-only: what paddock runs and how its reads and saves went.
     Diagnostics,
 }
 
 impl Page {
-    pub const ALL: [Page; 9] = [
+    pub const ALL: [Page; 10] = [
         Page::General,
         Page::Appearance,
         Page::Agents,
@@ -48,6 +50,7 @@ impl Page {
         Page::Sandbox,
         Page::Dispatch,
         Page::Chat,
+        Page::Voice,
         Page::Diagnostics,
     ];
 
@@ -61,6 +64,7 @@ impl Page {
             Page::Sandbox => "Sandbox",
             Page::Dispatch => "Dispatch",
             Page::Chat => "Chat",
+            Page::Voice => "Voice",
             Page::Diagnostics => "Diagnostics",
         }
     }
@@ -76,6 +80,7 @@ impl Page {
             Page::Sandbox => Icon::Lock,
             Page::Dispatch => Icon::Dispatch,
             Page::Chat => Icon::Chat,
+            Page::Voice => Icon::Voice,
             Page::Diagnostics => Icon::Pulse,
         }
     }
@@ -305,6 +310,13 @@ pub fn fields() -> Vec<Field> {
         Kind::Text,
         true,
     ));
+    list.push(field(
+        "read_replies_aloud",
+        "Voice",
+        Page::Voice,
+        Kind::Bool,
+        false,
+    ));
     list
 }
 
@@ -323,6 +335,7 @@ fn shown(config: &Config, key: &str) -> String {
         "line_height" => number(f64::from(config.line_height)),
         "theme" => config.theme.clone().unwrap_or_else(|| "dune".into()),
         "corral" => config.corral.clone(),
+        "read_replies_aloud" => config.read_replies_aloud.to_string(),
         "open_files_with" => config.open_files_with.clone(),
         "blink_cursor" => config.blink_cursor.to_string(),
         "animate_cursor" => config.animate_cursor.to_string(),
@@ -939,7 +952,7 @@ fn value(field: &Field, text: &str) -> Result<Value> {
 
 /// Sets one key in the document, keeping its place and its comment; `None` removes it. A
 /// `colors.` key goes into the `[colors]` table, which is created when needed.
-pub(crate) fn apply(document: &mut DocumentMut, key: &str, value: Option<Value>) -> Result<()> {
+fn apply(document: &mut DocumentMut, key: &str, value: Option<Value>) -> Result<()> {
     let (table, key): (&mut dyn toml_edit::TableLike, &str) = match key.split_once('.') {
         Some((table, key)) => {
             let item = match document.as_table_mut().entry(table) {
@@ -1226,6 +1239,30 @@ mod tests {
     }
 
     #[test]
+    fn voice_switch_saves_immediately_without_changing_the_summary_command() {
+        let file = "voice_summary_command = 'summarize' # custom\n";
+        let mut draft = Draft::new(Some(file.into())).unwrap();
+        assert_eq!(draft.value("read_replies_aloud"), "false");
+        let voice: Vec<_> = draft
+            .fields()
+            .iter()
+            .filter(|f| f.page.label() == "Voice")
+            .collect();
+        assert_eq!(voice.len(), 1);
+        assert_eq!(voice[0].key, "read_replies_aloud");
+        assert_eq!(voice[0].kind, Kind::Bool);
+        for on in [true, false] {
+            draft.set("read_replies_aloud", &on.to_string());
+            let (text, restart) = written(&draft);
+            assert!(restart.is_empty());
+            assert!(text.contains(file));
+            assert_eq!(Config::parse(&text).unwrap().read_replies_aloud, on);
+            draft = Draft::new(Some(text)).unwrap();
+            assert_eq!(draft.value("read_replies_aloud"), on.to_string());
+        }
+    }
+
+    #[test]
     fn copy_on_select_is_off_by_default_and_can_be_saved() {
         let mut draft = Draft::new(Some(FILE.into())).unwrap();
         assert_eq!(draft.value("copy_on_select"), "false");
@@ -1288,6 +1325,7 @@ mod tests {
                 "Sandbox",
                 "Dispatch",
                 "Chat",
+                "Voice",
                 "Diagnostics"
             ]
         );

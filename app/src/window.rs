@@ -1349,7 +1349,7 @@ pub struct PaddockWindow {
     tabs: ScrollHandle,
     /// The pet in the tab strip's spare room, unless turned off.
     pet: Option<Entity<PetView>>,
-    /// The View menu as last set and the Agent menu's Read Replies Aloud tick.
+    /// The View menu as last set and whether Agent includes Stop Speaking.
     menu_state: Option<(bool, bool, bool, bool, bool)>,
     /// The pet as configured: shown, and which.
     pet_setting: (bool, crate::pet::Pet),
@@ -3573,10 +3573,33 @@ impl PaddockWindow {
         cx.notify();
     }
 
-    /// What Settings saved that takes effect at once: colours, sidebar width, the pet, the
+    /// Keep the menu up to date even when Settings covers the main window.
+    fn update_menus(&mut self, cx: &gpui::App) {
+        let (fold, by_name) = self.sidebar.read(cx).view_state();
+        let state = (
+            fold,
+            by_name,
+            self.collapsed,
+            self.right.open,
+            crate::voice_ui::enabled(cx),
+        );
+        if self.menu_state != Some(state) {
+            if self.menu_state.is_some_and(|old| old.4 != state.4)
+                && let Some(palette) = &mut self.palette
+            {
+                palette.commands = search::commands(&menu::commands());
+            }
+            self.menu_state = Some(state);
+            cx.set_menus(menu::menus(fold, by_name, self.collapsed, self.right.open));
+        }
+    }
+
+    /// What Settings saved that takes effect at once: colours, sidebar width, the pet, voice, the
     /// interface font and the terminal font, which open terminals take up as if resized. The rest
     /// (refresh interval, corral command) waits for a restart.
     pub fn apply(&mut self, config: &Config, cx: &mut Context<Self>) {
+        crate::voice_ui::apply(config, cx);
+        self.update_menus(cx);
         let ui = UiFont::from_config(config);
         if UiFont::get(cx) != ui {
             cx.set_global(ui);
@@ -7777,20 +7800,7 @@ impl Render for PaddockWindow {
             window.request_animation_frame();
         }
         self.move_on(window, cx);
-        // The View menu follows the sidebar.
-        let (fold, by_name) = self.sidebar.read(cx).view_state();
-        let read_aloud = crate::voice_ui::enabled(cx);
-        let view_state = (fold, by_name, self.collapsed, self.right.open, read_aloud);
-        if self.menu_state != Some(view_state) {
-            self.menu_state = Some(view_state);
-            cx.set_menus(menu::menus_with_voice(
-                fold,
-                by_name,
-                self.collapsed,
-                self.right.open,
-                read_aloud,
-            ));
-        }
+        self.update_menus(cx);
         // The menu button stays lit while its menu is open.
         let menu_open = self.popup == Some(Popup::Actions);
         self.sidebar

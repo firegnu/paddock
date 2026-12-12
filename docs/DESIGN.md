@@ -992,7 +992,7 @@ paddock 与 Saddle 在代码上完全分开：用到的 Saddle 代码迁入 padd
   - 32 及以下用简化版：只留剪影，去掉槽、槽线和钉，两臂和踏板略加粗。
   - 实现照旧：两份 SVG（`app/src/icon/paddock.svg`、`paddock-small.svg`），resvg 画成像素，`bundle.rs` 的 `AppIcon.icns` 和 About 跟着变；不改别处的图标，侧栏不加标志。
 - **语音助手念主控的回复（P5-205a）**（用户 12-12：“所有的主控出来的结果，可以通过语音播放出来。”“自动念、念摘要”“暂时只在Mac上用，摘要用canter默认模型，提交任务吧。”）：
-  - Agent 菜单的 Read Replies Aloud（⌥⌘R）带勾，默认关，开关记在 `config.toml` 的 `read_replies_aloud`。关着时不起语音任务。Stop Speaking（⌥⌘S）立即停下，取消摘要、清队列，后来的新回复照常念。关掉也停。
+  - 总开关在 Settings › Voice（用户 12-12 改定），排在 Chat 和 Diagnostics 之间，命令面板也列这一页。沿用 `config.toml` 的 `read_replies_aloud`，默认关，保存立即生效。关着时不打开锁文件、不起语音任务。只有打开时 Agent 菜单和命令面板才有 Stop Speaking（⌥⌘S），立即停下，取消摘要、清队列，后来的新回复照常念。关掉也停，快捷键随之失效。
   - 只看收件箱那批 `role=controller`。沿用标未读时的新回复判定，正在看的主控也念，开关打开前就有的回复不补念。等这一段的正文读到，按到达顺序一条条念“<仓库> 主控：<摘要>”。进入收件箱的等待状态就念“<仓库> 主控在等你批准，要到屏幕上处理”，不把之前的回复再送摘要。各窗口共用一条队列，按机器、agent 全名、实例和这一段的开始时间去重，远程带机器名。
   - 摘要默认在专用空目录里跑 `canter exec --tag purpose=paddock-voice <固定提示词>`，用 canter 默认模型。原文只走 stdin，会交给 canter 当前的模型服务，canter 照常留会话、计用量。提示词要求一两句中文口语，跳过代码、路径、命令，保留编号、仓库名，问题和选项原样念，选项太多请看屏幕。`voice_summary_command` 可手写整条替代命令（按引号分参数，不经 shell），同样从 stdin 读、向 stdout 写。失败、没装或超过 30 秒只念“<仓库> 主控有新回复”。
   - 朗读用 macOS 本机的中文语音（`objc2-avf-audio` 的 `AVSpeechSynthesizer`），与摘要命令分开。这一件不接麦克风，不替用户批准或送话。
