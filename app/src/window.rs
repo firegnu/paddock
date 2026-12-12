@@ -1349,8 +1349,8 @@ pub struct PaddockWindow {
     tabs: ScrollHandle,
     /// The pet in the tab strip's spare room, unless turned off.
     pet: Option<Entity<PetView>>,
-    /// The View menu as last set: folded, sorted by name, sidebar collapsed, right sidebar open.
-    menu_state: Option<(bool, bool, bool, bool)>,
+    /// The View menu as last set and the Agent menu's Read Replies Aloud tick.
+    menu_state: Option<(bool, bool, bool, bool, bool)>,
     /// The pet as configured: shown, and which.
     pet_setting: (bool, crate::pet::Pet),
     /// What a file ⌘-clicked in a terminal opens with (`open_files_with`; P5-143b).
@@ -7779,10 +7779,17 @@ impl Render for PaddockWindow {
         self.move_on(window, cx);
         // The View menu follows the sidebar.
         let (fold, by_name) = self.sidebar.read(cx).view_state();
-        let view_state = (fold, by_name, self.collapsed, self.right.open);
+        let read_aloud = crate::voice_ui::enabled(cx);
+        let view_state = (fold, by_name, self.collapsed, self.right.open, read_aloud);
         if self.menu_state != Some(view_state) {
             self.menu_state = Some(view_state);
-            cx.set_menus(menu::menus(fold, by_name, self.collapsed, self.right.open));
+            cx.set_menus(menu::menus_with_voice(
+                fold,
+                by_name,
+                self.collapsed,
+                self.right.open,
+                read_aloud,
+            ));
         }
         // The menu button stays lit while its menu is open.
         let menu_open = self.popup == Some(Popup::Actions);

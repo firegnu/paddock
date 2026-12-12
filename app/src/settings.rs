@@ -939,7 +939,7 @@ fn value(field: &Field, text: &str) -> Result<Value> {
 
 /// Sets one key in the document, keeping its place and its comment; `None` removes it. A
 /// `colors.` key goes into the `[colors]` table, which is created when needed.
-fn apply(document: &mut DocumentMut, key: &str, value: Option<Value>) -> Result<()> {
+pub(crate) fn apply(document: &mut DocumentMut, key: &str, value: Option<Value>) -> Result<()> {
     let (table, key): (&mut dyn toml_edit::TableLike, &str) = match key.split_once('.') {
         Some((table, key)) => {
             let item = match document.as_table_mut().entry(table) {

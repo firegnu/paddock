@@ -266,7 +266,14 @@ fn main() -> Result<()> {
         cx.on_action(|_: &menu::NewAgent, cx| {
             cx.defer(|cx| windows::open_new_agent(paddock::new_agent::Place::Current, cx))
         });
-        cx.set_menus(menu::menus(false, false, false, false));
+        paddock::voice_ui::install(&config, cx);
+        cx.set_menus(menu::menus_with_voice(
+            false,
+            false,
+            false,
+            false,
+            config.read_replies_aloud,
+        ));
         let main = cx
             .open_window(
                 WindowOptions {

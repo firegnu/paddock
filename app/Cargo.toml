@@ -80,6 +80,11 @@ objc2-app-kit = { version = "=0.3.2", default-features = false, features = [
     "NSWindow",
     "NSWorkspace",
 ] }
+# Local speech synthesis for controller replies (P5-205a).
+objc2-avf-audio = { version = "=0.3.2", default-features = false, features = [
+    "std",
+    "AVSpeechSynthesis",
+] }
 # The right sidebar's Browser (`browser.rs`, DESIGN P5-28): the system's WKWebView over GPUI's
 # view, and the Foundation types it takes, at the versions the AppKit bindings above lock; and
 # the file manager, for moving a Kanban draft to the Trash (`kanban_view.rs`, DESIGN P5-86).

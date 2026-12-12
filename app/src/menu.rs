@@ -55,6 +55,8 @@ actions!(
         CreateAgent,
         /// Open or close the Inbox, the bell's panel (the Attention list before P5-87).
         ShowAttention,
+        ReadRepliesAloud,
+        StopSpeaking,
         /// Open or close the command palette: agents, tabs, Settings pages and commands by typing.
         Search,
         /// Open or close the command palette at the commands (`>`).
@@ -128,6 +130,8 @@ pub fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("cmd-w", CloseWindow, Some(crate::about::CONTEXT)),
         KeyBinding::new("cmd-shift-n", NewAgent, None),
         KeyBinding::new("cmd-shift-a", ShowAttention, None),
+        KeyBinding::new("alt-cmd-r", ReadRepliesAloud, None),
+        KeyBinding::new("alt-cmd-s", StopSpeaking, None),
         KeyBinding::new("cmd-b", ToggleSidebar, None),
         KeyBinding::new("alt-cmd-b", ToggleRightSidebar, None),
         KeyBinding::new("cmd-p", Search, None),
@@ -196,6 +200,16 @@ pub fn finds(action: &dyn Action) -> bool {
 /// The menu bar; `fold` and `by_name` tick the View items as the sidebar has them, and
 /// `collapsed` and `right_open` say which way the two sidebar items go.
 pub fn menus(fold: bool, by_name: bool, collapsed: bool, right_open: bool) -> Vec<Menu> {
+    menus_with_voice(fold, by_name, collapsed, right_open, false)
+}
+
+pub fn menus_with_voice(
+    fold: bool,
+    by_name: bool,
+    collapsed: bool,
+    right_open: bool,
+    read_aloud: bool,
+) -> Vec<Menu> {
     vec![
         Menu::new("paddock").items([
             MenuItem::action("About paddock", About),
@@ -262,6 +276,9 @@ pub fn menus(fold: bool, by_name: bool, collapsed: bool, right_open: bool) -> Ve
             MenuItem::action("Search…", Search),
             MenuItem::action("Command Palette…", CommandPalette),
             MenuItem::action("Inbox…", ShowAttention),
+            MenuItem::separator(),
+            MenuItem::action("Read Replies Aloud", ReadRepliesAloud).checked(read_aloud),
+            MenuItem::action("Stop Speaking", StopSpeaking),
         ]),
         Menu::new("Window").items([
             MenuItem::action("Minimize", Minimize),

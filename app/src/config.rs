@@ -41,6 +41,9 @@ pub struct Config {
     pub refresh_ms: u64,
     /// The corral program; `--corral` overrides it for one run.
     pub corral: String,
+    /// Agent > Read Replies Aloud, and the command receiving each reply on stdin (P5-205a).
+    pub read_replies_aloud: bool,
+    pub voice_summary_command: String,
     /// What a file ⌘-clicked in a terminal opens with (P5-143b): empty for the app macOS picks
     /// (`open`), else a command such as `zed` or `code -g`, split at spaces and given
     /// `path:line:column`.
@@ -212,6 +215,8 @@ impl Default for Config {
             mascot: crate::pet::Pet::Clawd,
             refresh_ms: 1000,
             corral: "corral".into(),
+            read_replies_aloud: false,
+            voice_summary_command: crate::voice::DEFAULT_COMMAND.into(),
             open_files_with: String::new(),
             blink_cursor: true,
             animate_cursor: true,
