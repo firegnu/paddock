@@ -4,6 +4,7 @@ use crate::{
     voice::{
         Reader,
         listen::tests::{across_playback, fake_playback},
+        tests::Fake as FakeSpeaker,
     },
 };
 use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf, time::SystemTime};
@@ -46,6 +47,8 @@ case "$1" in
       echo '{"instance":"one","labels":{"voice":"hub"},"state":"working","capabilities":{"steer":1}}'
     elif test -f question; then
       echo '{"instance":"one","labels":{"voice":"hub"},"state":"idle","state_started":2,"turn_started":1}'
+    elif test -f fresh; then
+      echo '{"instance":"one","labels":{"voice":"hub"},"state":"idle","state_started":2}'
     else echo '{"labels":{"voice":"hub"},"state":"idle","state_started":0}'; fi ;;
   send)
     test "$#" = 3
@@ -187,11 +190,7 @@ fn idle_alone_does_not_release_a_queued_confirmation() {
     assert_eq!(polls, 2);
 }
 
-#[test]
-fn a_queued_yes_waits_for_the_question_and_its_echo_even_past_the_timeout() {
-    let f = Fake::new("spoken");
-    f.mark("question");
-    let (mut worker, _) = f.worker();
+fn pending_question(worker: &mut Worker) -> (Reader, Panel, Spell) {
     let mut reader = Reader::new(worker.enabled_at);
     worker.reply = reader.hub_reply.clone();
     let mut panel = Panel::default();
@@ -209,6 +208,15 @@ fn a_queued_yes_waits_for_the_question_and_its_echo_even_past_the_timeout() {
     reader.listed(None, &panel, std::slice::from_ref(&agent), 2.);
     panel.absorb(vec![agent], None, 2.);
     let spell = panel.replies_to_read(2.).pop().unwrap();
+    (reader, panel, spell)
+}
+
+#[test]
+fn a_queued_yes_waits_for_the_question_and_its_echo_even_past_the_timeout() {
+    let f = Fake::new("spoken");
+    f.mark("question");
+    let (mut worker, _) = f.worker();
+    let (mut reader, panel, spell) = pending_question(&mut worker);
     let question = "我跟 demo 说 '继续'，对吗？";
     let mut play = fake_playback();
     let start = Instant::now();
@@ -267,27 +275,96 @@ fn a_queued_yes_waits_for_the_question_and_its_echo_even_past_the_timeout() {
 }
 
 #[test]
-fn no_marker_until_a_hub_reply_has_actually_played() {
+fn a_new_hub_with_no_turn_receives_the_first_words_immediately_unmarked() {
     let f = Fake::new("first-words");
+    f.mark("fresh");
     let (worker, _) = f.worker();
+    worker.batch(
+        std::iter::once(transcript("对", Instant::now())),
+        &mut |_| panic!("nothing to read"),
+    );
+    assert_eq!(f.read("sent"), "paddock/other|对\n");
+}
+
+#[test]
+fn blank_or_stopped_before_receipt_releases_the_turn_immediately_but_marks_it() {
+    for stopped in [false, true] {
+        let f = Fake::new("no-text");
+        f.mark("question");
+        let (mut worker, _) = f.worker();
+        let (mut reader, panel, spell) = pending_question(&mut worker);
+        let text = if stopped {
+            reader.stop(&mut FakeSpeaker::default());
+            "迟来的问题？"
+        } else {
+            " \n　"
+        };
+        reader.received(None, &panel, &spell, Some(&text.to_owned().into()), 2.);
+        assert!(reader.queue.is_empty());
+        worker.batch(
+            std::iter::once(transcript("对", Instant::now())),
+            &mut |_| panic!("nothing left to read"),
+        );
+        assert_eq!(f.read("sent"), "paddock/other|（问题念完前听到的）对\n");
+    }
+}
+
+#[test]
+fn skipping_a_queued_or_playing_question_marks_even_words_heard_after_the_stop() {
+    for playing in [false, true] {
+        let f = Fake::new("skipped");
+        f.mark("question");
+        let (mut worker, _) = f.worker();
+        let (mut reader, panel, spell) = pending_question(&mut worker);
+        reader.received(None, &panel, &spell, Some(&"对吗？".to_owned().into()), 2.);
+        let mut speaker = FakeSpeaker::default();
+        if playing {
+            reader.poll(&mut speaker, "");
+        }
+        reader.stop(&mut speaker);
+        let start = Instant::now();
+        let end = start + Duration::from_secs(1);
+        worker.reply.idle(end);
+        let lines = [
+            transcript("对", start),
+            transcript(" 好 ", end + Duration::from_secs(1)),
+        ];
+        worker.batch(lines.into_iter(), &mut |_| panic!("already stopped"));
+        assert_eq!(
+            f.read("sent"),
+            "paddock/other|（问题念完前听到的）对\npaddock/other|（问题念完前听到的） 好 \n"
+        );
+        assert_eq!(worker.reply.0.lock().unwrap().last_end, Some(end));
+    }
+}
+
+#[test]
+fn a_turn_started_before_voice_never_waits_and_unspoken_questions_are_marked() {
     let start = Instant::now();
-    worker.batch(std::iter::once(transcript("对", start)), &mut |_| {});
-    let spell = Spell::new(&Agent::default());
-    worker.reply.queued(&spell);
-    worker.reply.stopped();
-    worker.reply.idle(start + Duration::from_secs(1));
-    worker.batch(std::iter::once(transcript(" 好 ", start)), &mut |_| {});
-    assert_eq!(f.read("sent"), "paddock/other|对\npaddock/other| 好 \n");
+    // Voice opened either after the hub became idle or midway through its turn.
+    for enabled_at in [3., 1.5] {
+        let f = Fake::new("old-question");
+        f.mark("question");
+        let (mut worker, _) = f.worker();
+        worker.enabled_at = enabled_at;
+        worker.batch(std::iter::once(transcript("对", start)), &mut |_| {
+            panic!("old turn")
+        });
+        assert_eq!(f.read("sent"), "paddock/other|（问题念完前听到的）对\n");
+    }
 }
 
 #[test]
 fn only_words_started_strictly_before_the_end_of_the_echo_are_marked() {
     let f = Fake::new("boundary");
+    f.mark("question");
     let (worker, _) = f.worker();
     let start = Instant::now();
     let end = start + Duration::from_secs(5);
     for (since, finished) in [(1., start), (2., end)] {
         let spell = Spell::new(&Agent {
+            name: "paddock/other".into(),
+            instance: Some("one".into()),
             state_started: Some(since),
             ..Agent::default()
         });
@@ -302,7 +379,7 @@ fn only_words_started_strictly_before_the_end_of_the_echo_are_marked() {
         transcript("正好", end),
         transcript(" 对。 ", end + Duration::from_millis(1)),
     ];
-    worker.batch(lines.into_iter(), &mut |_| {});
+    worker.batch(lines.into_iter(), &mut |_| panic!("already read"));
     assert_eq!(
         f.read("sent"),
         "paddock/other|（问题念完前听到的）对\npaddock/other|正好\npaddock/other| 对。 \n"
@@ -328,6 +405,12 @@ fn words_spanning_playback_keep_the_first_timestamp_and_exact_text_on_retry() {
 #[test]
 fn completion_is_specific_to_the_instance_and_the_idle_spell() {
     let progress = ReplyProgress::default();
+    let line = transcript("对", Instant::now());
+    let ready = |spell: &Spell, elapsed| {
+        progress
+            .message(&line, spell, Some(1.), 0.5, elapsed)
+            .is_some()
+    };
     let mut agent = Agent {
         name: "paddock/other".into(),
         instance: Some("one".into()),
@@ -338,44 +421,51 @@ fn completion_is_specific_to_the_instance_and_the_idle_spell() {
     progress.queued(&previous);
     progress.started(&previous);
     progress.idle(Instant::now());
-    assert!(progress.ready(&previous, Duration::ZERO));
+    assert!(ready(&previous, Duration::ZERO));
     agent.instance = Some("two".into());
-    assert!(!progress.ready(&Spell::new(&agent), Duration::ZERO));
+    assert!(!ready(&Spell::new(&agent), Duration::ZERO));
     agent.instance = Some("one".into());
     agent.state_started = Some(3.);
     let current = Spell::new(&agent);
-    assert!(!progress.ready(&current, Duration::ZERO));
+    assert!(!ready(&current, Duration::ZERO));
     progress.queued(&current);
     progress.started(&previous);
     progress.idle(Instant::now());
-    assert!(!progress.ready(&current, Duration::from_secs(20)));
+    assert!(!ready(&current, Duration::from_secs(20)));
     // Stop Speaking clears queued lines. Still wait for audio to return to idle.
     progress.stopped();
-    assert!(!progress.ready(&current, Duration::from_secs(20)));
+    assert!(!ready(&current, Duration::from_secs(20)));
     progress.idle(Instant::now());
-    assert!(progress.ready(&current, Duration::ZERO));
+    assert!(ready(&current, Duration::ZERO));
 }
 
 #[test]
 fn an_unreadable_reply_holds_delivery_for_fifteen_seconds() {
-    let f = Fake::new("unreadable");
-    f.mark("question");
-    let (worker, _) = f.worker();
-    let start = Instant::now();
-    let clock = std::cell::Cell::new(start);
-    worker
-        .deliver(
-            &transcript("对", start),
-            &mut false,
-            &mut |delay| {
-                clock.set(clock.get() + delay);
-                assert!(clock.get() <= start + Duration::from_secs(15));
-            },
-            || clock.get(),
-        )
-        .unwrap();
-    assert_eq!(clock.get() - start, Duration::from_secs(15));
-    assert_eq!(f.read("sent"), "paddock/other|对\n");
+    for listed in [false, true] {
+        let f = Fake::new("unreadable");
+        f.mark("question");
+        let (mut worker, _) = f.worker();
+        worker.enabled_at = 1.;
+        if listed {
+            let (mut reader, panel, spell) = pending_question(&mut worker);
+            reader.received(None, &panel, &spell, None, 2.);
+        }
+        let start = Instant::now();
+        let clock = std::cell::Cell::new(start);
+        worker
+            .deliver(
+                &transcript("对", start),
+                &mut false,
+                &mut |delay| {
+                    clock.set(clock.get() + delay);
+                    assert!(clock.get() <= start + Duration::from_secs(15));
+                },
+                || clock.get(),
+            )
+            .unwrap();
+        assert_eq!(clock.get() - start, Duration::from_secs(15));
+        assert_eq!(f.read("sent"), "paddock/other|（问题念完前听到的）对\n");
+    }
 }
 
 #[test]

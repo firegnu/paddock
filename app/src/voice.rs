@@ -242,6 +242,9 @@ impl Reader {
                     self.queue
                         .push_back(Line::Ready(format!("{name}在等你批准，要到屏幕上处理")));
                 } else {
+                    if hub {
+                        self.hub_reply.awaiting_text(&entry.key().1);
+                    }
                     entry.insert(Seen::AwaitingText);
                 }
             }
@@ -273,7 +276,9 @@ impl Reader {
         {
             *state = Seen::Taken;
             if hub {
-                if !reply.text.trim().is_empty() {
+                if reply.text.trim().is_empty() {
+                    self.hub_reply.blank(spell);
+                } else {
                     self.hub_reply.queued(spell);
                     self.queue
                         .push_back(Line::Hub(spell.clone(), reply.text.clone()));

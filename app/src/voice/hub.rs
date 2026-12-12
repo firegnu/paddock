@@ -33,8 +33,8 @@ pub(crate) fn is_hub(agent: &Agent) -> bool {
     agent.labels.get("voice").and_then(|v| v.as_str()) == Some("hub")
 }
 
-// Taken means the text made it into the reader's FIFO. Only the audio owner
-// knows when that particular utterance and its echo have finished.
+// Only the reader knows whether a turn actually played, was skipped,
+// or is still waiting for text. The worker sees only corral's idle state.
 #[derive(Clone, Default)]
 pub(super) struct ReplyProgress(Arc<Mutex<ReplyState>>);
 
@@ -45,13 +45,22 @@ struct ReplyState {
 }
 
 enum Phase {
+    AwaitingText,
     Queued,
     Speaking,
     Skipped,
-    Done,
+    Done { spoken: bool },
 }
 
 impl ReplyProgress {
+    pub(super) fn awaiting_text(&self, spell: &Spell) {
+        self.0.lock().unwrap().current = Some((spell.clone(), Phase::AwaitingText));
+    }
+
+    pub(super) fn blank(&self, spell: &Spell) {
+        self.0.lock().unwrap().current = Some((spell.clone(), Phase::Done { spoken: false }));
+    }
+
     pub(super) fn queued(&self, spell: &Spell) {
         self.0.lock().unwrap().current = Some((spell.clone(), Phase::Queued));
     }
@@ -65,37 +74,51 @@ impl ReplyProgress {
     }
 
     pub(super) fn stopped(&self) {
-        if let Some((_, phase @ Phase::Queued)) = self.0.lock().unwrap().current.as_mut() {
-            *phase = Phase::Skipped;
+        match self.0.lock().unwrap().current.as_mut() {
+            Some((_, phase @ Phase::AwaitingText)) => *phase = Phase::Done { spoken: false },
+            Some((_, phase @ (Phase::Queued | Phase::Speaking))) => *phase = Phase::Skipped,
+            _ => {}
         }
     }
 
     pub(super) fn idle(&self, now: Instant) {
         let mut state = self.0.lock().unwrap();
-        match state.current.as_mut() {
-            Some((_, phase @ Phase::Speaking)) => {
-                *phase = Phase::Done;
-                state.last_end = Some(now);
-            }
-            Some((_, phase @ Phase::Skipped)) => *phase = Phase::Done,
-            _ => {}
+        if let Some((_, phase @ (Phase::Speaking | Phase::Skipped))) = state.current.as_mut() {
+            *phase = Phase::Done {
+                spoken: matches!(phase, Phase::Speaking),
+            };
+            state.last_end = Some(now);
         }
     }
 
-    fn ready(&self, spell: &Spell, elapsed: Duration) -> bool {
-        match self.0.lock().unwrap().current.as_ref() {
-            Some((current, phase)) if current == spell => matches!(phase, Phase::Done),
-            _ => elapsed >= REPLY_TIMEOUT,
-        }
-    }
-
-    fn message<'a>(&self, line: &'a Transcript) -> Cow<'a, str> {
-        let last_end = self.0.lock().unwrap().last_end;
-        if last_end.is_some_and(|end| line.first < end) {
-            Cow::Owned(format!("{EARLY}{}", line.text))
-        } else {
-            Cow::Borrowed(&line.text)
-        }
+    // Decide whether to wait and whether to mark the line from the same snapshot.
+    fn message<'a>(
+        &self,
+        line: &'a Transcript,
+        spell: &Spell,
+        turn_started: Option<f64>,
+        enabled_at: f64,
+        elapsed: Duration,
+    ) -> Option<Cow<'a, str>> {
+        let state = self.0.lock().unwrap();
+        let phase = state
+            .current
+            .as_ref()
+            .and_then(|(current, phase)| (current == spell).then_some(phase));
+        let spoken = match phase {
+            Some(Phase::Done { spoken }) => *spoken,
+            _ if turn_started.is_none_or(|turn| turn < enabled_at) => false,
+            None | Some(Phase::AwaitingText) if elapsed >= REPLY_TIMEOUT => false,
+            _ => return None,
+        };
+        let unheard = turn_started.is_some() && !spoken;
+        Some(
+            if unheard || state.last_end.is_some_and(|end| line.first < end) {
+                Cow::Owned(format!("{EARLY}{}", line.text))
+            } else {
+                Cow::Borrowed(&line.text)
+            },
+        )
     }
 }
 
@@ -316,29 +339,27 @@ impl Worker {
                 wait(CHECK_AGAIN);
                 continue;
             };
-            // The reader doesn't replay replies from before Voice was enabled.
-            if idle
-                .state_started
-                .is_none_or(|since| since >= self.enabled_at)
-            {
-                let spell = Spell::new(&idle);
-                let at = now();
-                let since = match &waiting {
-                    Some((old, since)) if old == &spell => *since,
-                    _ => at,
-                };
-                if !self.reply.ready(&spell, at.duration_since(since)) {
-                    waiting = Some((spell, since));
-                    wait(CHECK_AGAIN);
-                    continue;
-                }
-            }
+            let spell = Spell::new(&idle);
+            let at = now();
+            let since = match &waiting {
+                Some((old, since)) if old == &spell => *since,
+                _ => at,
+            };
+            // Always derive the outgoing argument from the original, even on retries.
+            let Some(text) = self.reply.message(
+                line,
+                &spell,
+                idle.turn_started,
+                self.enabled_at,
+                at.duration_since(since),
+            ) else {
+                waiting = Some((spell, since));
+                wait(CHECK_AGAIN);
+                continue;
+            };
             if self.cancel.load(Ordering::Relaxed) {
                 break;
             }
-            // A question may have finished while this line was queued. Always
-            // derive the outgoing argument from the original, even on retries.
-            let text = self.reply.message(line);
             let Err(refused) = self.client.send(&hub.name, &text, &self.cancel) else {
                 break;
             };

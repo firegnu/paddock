@@ -52,7 +52,7 @@ echo '  摘要。  '
 }
 
 #[derive(Default)]
-struct Fake {
+pub(super) struct Fake {
     heard: Vec<String>,
     busy: bool,
 }
