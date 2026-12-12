@@ -2,7 +2,10 @@
 use crate::{
     config::{self, Config},
     menu,
-    voice::{Playback, Reader, Speaker},
+    voice::{
+        Playback, Reader, Speaker,
+        listen::{Audio, Dictation},
+    },
 };
 use gpui::{App, Global};
 use objc2::rc::Retained;
@@ -18,7 +21,7 @@ impl Global for Voice {}
 pub(crate) struct Reading {
     pub reader: Reader,
     command: String,
-    speaker: Mac,
+    audio: Audio<Mac, Dictation>,
     playback: Playback,
 }
 
@@ -32,17 +35,20 @@ impl Reading {
         Some(Self {
             reader: Reader::new(crate::sidebar::now()),
             command: command.to_owned(),
-            speaker: Mac(None),
+            audio: Audio {
+                speaker: Mac(None),
+                input: Dictation::default(),
+            },
             playback,
         })
     }
 
     pub fn poll(&mut self) {
-        self.reader.poll(&mut self.speaker, &self.command);
+        self.audio.poll(&mut self.reader, &self.command);
     }
 
     fn stop(&mut self) {
-        self.reader.stop(&mut self.speaker);
+        self.reader.stop(&mut self.audio);
     }
 }
 

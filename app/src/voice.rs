@@ -1,4 +1,6 @@
 //! Reading controllers' new replies (DESIGN §13 P5-205a). One reader for all windows.
+pub(crate) mod listen;
+
 use crate::{
     agents::{Panel, Spell, Status},
     corral::{Agent, Reply, Role},
