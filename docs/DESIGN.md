@@ -41,7 +41,7 @@ paddock 与 Saddle 在代码上完全分开：用到的 Saddle 代码迁入 padd
 
   | 约定 | 归属 | paddock 怎么用 |
   | --- | --- | --- |
-  | `corral` 命令（`ls`/`status`/`attach`/`start`/`stop`/`reply`/`send` 等；`send` 只有收件箱用，送的是用户自己在回复框里打的字，§13 P5-87；对干活中的 agent 加 `--steer`，§13 P5-199）及其 JSON 输出 | ranch（迁入前随 Saddle 安装） | 照公开格式调用；格式变化时 paddock 跟进 |
+  | `corral` 命令（`ls`/`status`/`attach`/`start`/`stop`/`reply`/`send` 等）及其 JSON 输出 | ranch（迁入前随 Saddle 安装） | 照公开格式调用，格式变化时 paddock 跟进。收件箱用 `send` 送用户打的字（§13 P5-87），Voice 用它把转写原文送给本机大主控（P5-205b）。干活中支持插话的 agent 用 `--steer`（P5-199） |
   | `corral integration status`、`corral integration install\|uninstall --agent <种类> [--dry-run \| --yes]`（R6）、`corral install-skills --target <位置> --yes`、`ranch dispatch install-skills [--dry-run \| --target <位置> --yes]` 及其 JSON 输出 | ranch（R4 起，约定在 ranch `docs/CONTRACT.md`） | 只有 Settings › Agents › Integrations 用（§13 P5-94）：打开那一页、点 Refresh、装完后读；装技能、装／卸插件只在用户在确认框里点了之后跑（§13 P5-98）。不认识的 `hooks` 值照原样显示，不认识的技能状态当作没事可做 |
   | 插件协议 | ranch（迁入前在 Saddle） | paddock 做自己的插件系统：进程、命令、生命周期部分沿用这份协议，界面部分 paddock 自定（下文“插件”） |
   | 遥测命令（迁入前是 `saddle telemetry …`）、Drover 的公开命令 | 遥测归 ranch；Drover 在 Saddle（第 8 步再定） | 需要时照公开命令调用 |
@@ -998,3 +998,8 @@ paddock 与 Saddle 在代码上完全分开：用到的 Saddle 代码迁入 padd
   - 朗读用 macOS 本机的中文语音（`objc2-avf-audio` 的 `AVSpeechSynthesizer`），与摘要命令分开。这一件不接麦克风，不替用户批准或送话。
   - 每个主窗口是一个进程。共用配置的进程开着语音时，在配置旁用空文件 `voice.lock` 争用一把非阻塞文件锁，只有持锁者做摘要、朗读，退出后别的进程能接手。停止或关掉时更新文件修改时间通知持锁者，不在文件里记 agent 或回复。
 - **语音助手听写小样（P5-205b 第一步）**：Settings › Voice 开着时，只有持锁的 paddock.app 申请麦克风和语音识别权限。用系统当前的输入设备，要求 macOS 在本机识别普通话，不能本机识别就停听并提示。停顿后用现有中文朗读原样复读一句。请求朗读时立即停听，系统报念完或按 ⌥⌘S 停止后再等一秒才开麦，避免外放余音被反复听写。开关关着时不录音、不识别。小样不保存录音或听写内容，不把听写送去摘要或交给 agent。
+- **语音助手对主控说话（P5-205b，取代小样复读）**：
+  - 沿用 Settings › Voice 和朗读锁。只在打开时由持锁进程听写并启动大主控，关掉停止录音、识别和送话，不停大主控。用系统当前输入，拔耳机不自动静音。Agent 菜单、⌥⌘M 和 Agents 铃铛旁的小耳朵切换静音，静音时不录音、不识别，照常念回复。配置旁的空文件 `voice.muted` 让各窗口和重启后保持静音，直到用户解除。耳朵跟随音量，减弱动效时只亮不动。
+  - 本机普通话识别加仓库名提示和自动标点。用户 12-12「可以，按标点和停顿改断句。」文字不再变化，句末标点等 1 秒，逗号、顿号或口头词等 2.5 秒，其余等 3 秒。沿用小样的朗读前停听和念完后等一秒。
+  - 大主控是本机带 `voice=hub` 标签的常驻 agent，按普通 agent 显示，不进收件箱。在 `~/.config/paddock/voice` 写入随应用带的 `AGENTS.md` 后以 `paddock/voice` 启动 `canter --yolo`，用默认模型。整句原文通过 `corral send` 给它，干活中能插话用 `--steer`，否则排队。大主控的回复原样念一次，不做摘要。
+  - 大主控直接回答情况，把要转的话按仓库合在一起确认，用户确认后由它自己发给各主控。只读和只转话靠会话规矩约束。语音转写文字会进入 canter 会话及其模型服务。paddock 不判断收件人、不代用户批准。

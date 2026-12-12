@@ -55,6 +55,7 @@ actions!(
         CreateAgent,
         /// Open or close the Inbox, the bell's panel (the Attention list before P5-87).
         ShowAttention,
+        MuteMicrophone,
         StopSpeaking,
         /// Open or close the command palette: agents, tabs, Settings pages and commands by typing.
         Search,
@@ -103,10 +104,18 @@ pub const BROWSER: &str = "PaddockBrowser";
 // a GPUI App. Keep them on the same switch as the live keymap, on the UI thread.
 thread_local! {
     static VOICE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static MUTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-fn stop_speaking() -> KeyBinding {
-    KeyBinding::new("alt-cmd-s", StopSpeaking, None)
+pub(crate) fn set_muted(muted: bool) {
+    MUTED.set(muted);
+}
+
+fn voice_bindings() -> [KeyBinding; 2] {
+    [
+        KeyBinding::new("alt-cmd-m", MuteMicrophone, None),
+        KeyBinding::new("alt-cmd-s", StopSpeaking, None),
+    ]
 }
 
 pub(crate) fn set_voice(on: bool, cx: &mut gpui::App) {
@@ -114,14 +123,17 @@ pub(crate) fn set_voice(on: bool, cx: &mut gpui::App) {
         return;
     }
     if on {
-        cx.bind_keys([stop_speaking()]);
+        cx.bind_keys(voice_bindings());
     } else {
         // GPUI removes bindings as a set. Preserve every other binding and its precedence.
         let keep: Vec<_> = cx
             .key_bindings()
             .borrow()
             .bindings()
-            .filter(|binding| !binding.action().partial_eq(&StopSpeaking))
+            .filter(|binding| {
+                !binding.action().partial_eq(&StopSpeaking)
+                    && !binding.action().partial_eq(&MuteMicrophone)
+            })
             .cloned()
             .collect();
         cx.clear_key_bindings();
@@ -195,7 +207,7 @@ pub fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("cmd-down", NextCommand, Some(TERMINAL)),
     ];
     if VOICE.get() {
-        bindings.push(stop_speaking());
+        bindings.extend(voice_bindings());
     }
     bindings
 }
@@ -241,6 +253,14 @@ pub fn menus(fold: bool, by_name: bool, collapsed: bool, right_open: bool) -> Ve
     ]);
     if VOICE.get() {
         agent.items.push(MenuItem::separator());
+        agent.items.push(MenuItem::action(
+            if MUTED.get() {
+                "Unmute Microphone"
+            } else {
+                "Mute Microphone"
+            },
+            MuteMicrophone,
+        ));
         agent
             .items
             .push(MenuItem::action("Stop Speaking", StopSpeaking));
@@ -479,7 +499,9 @@ mod tests {
     }
 
     #[gpui::test]
-    fn voice_switch_only_adds_and_removes_stop_speaking(cx: &mut gpui::TestAppContext) {
+    fn voice_switch_only_adds_and_removes_its_speech_and_mic_commands(
+        cx: &mut gpui::TestAppContext,
+    ) {
         cx.update(|cx| {
             cx.bind_keys(bindings());
             cx.bind_keys(crate::text_input::bindings());
@@ -494,6 +516,13 @@ mod tests {
             let before = actions();
             set_voice(true, cx);
             let on = commands();
+            assert_eq!(
+                on.iter()
+                    .find(|c| c.title == "Mute Microphone")
+                    .unwrap()
+                    .keys,
+                ["⌥", "⌘", "M"]
+            );
             let stop = on.iter().find(|c| c.title == "Stop Speaking").unwrap();
             assert_eq!(stop.keys, ["⌥", "⌘", "S"]);
             assert!(!on.iter().any(|c| c.title == "Read Replies Aloud"));
@@ -502,6 +531,7 @@ mod tests {
             assert_eq!(actions(), before);
             assert!(keys(&StopSpeaking).is_empty());
             assert!(!commands().iter().any(|c| c.title == "Stop Speaking"));
+            assert!(!commands().iter().any(|c| c.title == "Mute Microphone"));
         });
     }
 

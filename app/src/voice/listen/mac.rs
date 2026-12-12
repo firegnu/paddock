@@ -1,18 +1,22 @@
 //! The main thread owns the engine and task. Callbacks can only supply data to this
 //! particular request, never open a microphone or restart a cancelled session.
-use super::{Input, Phrase, SavedSwitch};
+use super::{Heard, Input, Phrase};
 use block2::RcBlock;
 use objc2::{AnyThread, rc::Retained, runtime::Bool};
 use objc2_av_foundation::{AVAuthorizationStatus, AVCaptureDevice, AVMediaTypeAudio};
 use objc2_avf_audio::{AVAudioEngine, AVAudioPCMBuffer, AVAudioTime};
-use objc2_foundation::{NSBundle, NSError, NSLocale, ns_string};
+use objc2_foundation::{NSArray, NSBundle, NSError, NSLocale, NSString, ns_string};
 use objc2_speech::{
     SFSpeechAudioBufferRecognitionRequest, SFSpeechRecognitionResult, SFSpeechRecognitionTask,
     SFSpeechRecognizer, SFSpeechRecognizerAuthorizationStatus as SpeechAccess,
 };
 use std::{
     ptr::NonNull,
-    sync::{Arc, Mutex, mpsc},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU8, Ordering::Relaxed},
+        mpsc,
+    },
     time::Instant,
 };
 
@@ -23,7 +27,8 @@ const NO_INPUT: &str = "无法打开麦克风，请检查系统声音输入，�
 #[derive(Default)]
 pub(crate) struct Dictation {
     state: State,
-    switch: SavedSwitch,
+    pub repositories: Vec<String>,
+    phrase: Phrase,
 }
 
 #[derive(Default)]
@@ -35,12 +40,17 @@ enum State {
     Disabled,
 }
 
-impl Input for Dictation {
-    fn poll(&mut self) -> Option<String> {
-        if !self.switch.enabled(&crate::config::default_path()) {
-            self.state = State::Start;
-            return None;
+impl Dictation {
+    pub fn level(&self) -> u8 {
+        match &self.state {
+            State::Listening(recording) => recording.level.load(Relaxed),
+            _ => 0,
         }
+    }
+}
+
+impl Input for Dictation {
+    fn poll(&mut self) -> Option<Heard> {
         match &mut self.state {
             State::Disabled => return None,
             State::Waiting(done) if done.try_recv().is_err() => return None,
@@ -50,45 +60,46 @@ impl Input for Dictation {
                 for update in recording.results.try_iter() {
                     match update {
                         Update::Text(text, last) => {
-                            recording.phrase.update(text, now);
+                            self.phrase.update(text, now);
                             finished |= last;
                         }
                         Update::Restart => finished = true,
                         Update::Failed(message) => {
                             self.state = State::Disabled;
-                            return Some(message.into());
+                            return Some(Heard::Notice(message));
                         }
                     }
                 }
                 // A change of input device can stop the engine. Reopen with the new format.
                 // SAFETY: only the owner queries the running engine.
                 finished |= !unsafe { recording.engine.isRunning() };
-                let text = recording.phrase.take(now, finished);
+                let text = self.phrase.take(now, finished);
                 if finished || text.is_some() {
                     self.state = State::Start;
                 }
-                return text;
+                return text.map(Heard::Words);
             }
             _ => {}
         }
-        match start() {
+        match start(&self.repositories) {
             Ok(state) => self.state = state,
             Err(message) => {
                 self.state = State::Disabled;
-                return Some(message.into());
+                return Some(Heard::Notice(message));
             }
         }
         None
     }
 
     fn pause(&mut self) {
+        self.phrase = Phrase::default();
         if matches!(self.state, State::Listening(_)) {
             self.state = State::Start;
         }
     }
 }
 
-fn start() -> Result<State, &'static str> {
+fn start(repositories: &[String]) -> Result<State, &'static str> {
     // A command-line build lacks the usage strings. macOS can terminate it on access.
     let bundle = NSBundle::mainBundle();
     if [
@@ -130,7 +141,7 @@ fn start() -> Result<State, &'static str> {
             _ => return Err("请在系统设置的隐私与安全性里允许 paddock 使用语音识别。"),
         }
     }
-    Recording::open().map(State::Listening)
+    Recording::open(repositories).map(State::Listening)
 }
 
 enum Update {
@@ -172,12 +183,12 @@ struct Recording {
     request: Retained<SFSpeechAudioBufferRecognitionRequest>,
     task: Retained<SFSpeechRecognitionTask>,
     accepting: Arc<Mutex<bool>>,
+    level: Arc<AtomicU8>,
     results: mpsc::Receiver<Update>,
-    phrase: Phrase,
 }
 
 impl Recording {
-    fn open() -> Result<Self, &'static str> {
+    fn open(repositories: &[String]) -> Result<Self, &'static str> {
         let locale = NSLocale::localeWithLocaleIdentifier(ns_string!("zh-CN"));
         // SAFETY: created only after both grants, on the main thread. Reject a fallback
         // locale or a network-only recognizer before opening the input device.
@@ -197,6 +208,12 @@ impl Recording {
             let request = SFSpeechAudioBufferRecognitionRequest::new();
             request.setRequiresOnDeviceRecognition(true);
             request.setShouldReportPartialResults(true);
+            request.setAddsPunctuation(true);
+            let hints: Vec<_> = repositories
+                .iter()
+                .map(|name| NSString::from_str(name))
+                .collect();
+            request.setContextualStrings(&NSArray::from_retained_slice(&hints));
 
             let engine = AVAudioEngine::new();
             let input = engine.inputNode();
@@ -221,7 +238,9 @@ impl Recording {
             );
             let task = recognizer.recognitionTaskWithRequest_resultHandler(&request, &callback);
             let accepting = Arc::new(Mutex::new(true));
+            let level = Arc::new(AtomicU8::new(0));
             let tap = {
+                let level = level.clone();
                 let request = request.clone();
                 let accepting = accepting.clone();
                 RcBlock::new(
@@ -231,6 +250,7 @@ impl Recording {
                         if let Ok(open) = accepting.try_lock()
                             && *open
                         {
+                            level.store(input_level(buffer.as_ref()), Relaxed);
                             request.appendAudioPCMBuffer(buffer.as_ref());
                         }
                     },
@@ -245,8 +265,8 @@ impl Recording {
                 request,
                 task,
                 accepting,
+                level,
                 results,
-                phrase: Phrase::default(),
             };
             recording
                 .engine
@@ -254,6 +274,26 @@ impl Recording {
                 .map_err(|_| NO_INPUT)?;
             Ok(recording)
         }
+    }
+}
+
+/// A small number of steps for the ear's halo. No audio leaves the tap for drawing.
+fn input_level(buffer: &AVAudioPCMBuffer) -> u8 {
+    // SAFETY: inside the tap. The first channel has frameLength samples at stride
+    // intervals, whether or not the input device interleaves its channels.
+    unsafe {
+        let frames = buffer.frameLength() as usize;
+        let Some(channel) = buffer.floatChannelData().as_ref() else {
+            return 0;
+        };
+        if frames == 0 {
+            return 0;
+        }
+        let stride = buffer.stride();
+        let energy: f32 = (0..frames)
+            .map(|i| (*channel.as_ptr().add(i * stride)).powi(2))
+            .sum();
+        ((energy / frames as f32).sqrt() * 100.).min(10.) as u8
     }
 }
 

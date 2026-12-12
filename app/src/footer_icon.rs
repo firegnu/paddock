@@ -45,6 +45,9 @@ pub enum Icon {
     Restore,
     /// A bell: the sidebar header's Attention badge.
     Bell,
+    Ear {
+        muted: bool,
+    },
     /// A magnifier: the title bar's Search and the command palette's field.
     Search,
     /// Two sliders: Settings' General page, in its sidebar and the command palette.
@@ -407,6 +410,23 @@ fn shapes(icon: Icon, pose: Pose, bounds: Bounds<Pixels>, scale: f32) -> Vec<Pat
             clapper.move_to(turned(clapper_turn, 5.75, 12.0));
             clapper.line_to(turned(clapper_turn, 8.25, 12.0));
             vec![bell, clapper]
+        }
+        Icon::Ear { muted } => {
+            let mut ear = stroke();
+            let radius = |r| point(px(r * scale), px(r * scale));
+            ear.move_to(at(3.5, 5.0));
+            ear.arc_to(radius(3.75), px(0.0), false, true, at(11.0, 5.0));
+            ear.cubic_bezier_to(at(7.5, 10.75), at(11.0, 8.5), at(7.5, 8.5));
+            ear.arc_to(radius(2.0), px(0.0), false, true, at(3.5, 10.75));
+            ear.move_to(at(8.75, 5.0));
+            ear.arc_to(radius(1.5), px(0.0), false, false, at(5.75, 5.0));
+            ear.line_to(at(5.75, 5.5));
+            ear.arc_to(radius(1.25), px(0.0), false, true, at(5.75, 8.0));
+            if muted {
+                ear.move_to(at(1.75, 1.75));
+                ear.line_to(at(12.25, 12.25));
+            }
+            vec![ear]
         }
         Icon::Search => {
             let tilt = match pose {

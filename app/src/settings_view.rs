@@ -266,7 +266,7 @@ fn note(key: &str) -> Option<&'static str> {
         "font_fallbacks" => Some("For characters the font lacks, in order"),
         "corral" => Some("--corral overrides it for one run"),
         "read_replies_aloud" => Some(
-            "Voice reads controller replies aloud and keeps the microphone on between replies. This preview transcribes Mandarin on this Mac and repeats it back to you without sending it to agents.",
+            "Voice reads replies aloud and listens between replies. This Mac transcribes Mandarin and sends the text to a canter agent and its model provider. The agent runs with --yolo and stays open when Voice is off. Click the ear to mute.",
         ),
         "open_files_with" => Some(
             "For paths ⌘-clicked in a terminal; a command like zed or code -g goes to the line",

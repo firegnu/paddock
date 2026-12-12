@@ -1349,8 +1349,8 @@ pub struct PaddockWindow {
     tabs: ScrollHandle,
     /// The pet in the tab strip's spare room, unless turned off.
     pet: Option<Entity<PetView>>,
-    /// The View menu as last set and whether Agent includes Stop Speaking.
-    menu_state: Option<(bool, bool, bool, bool, bool)>,
+    /// The View menu as last set and the Agent menu's microphone state (None with Voice off).
+    menu_state: Option<(bool, bool, bool, bool, Option<bool>)>,
     /// The pet as configured: shown, and which.
     pet_setting: (bool, crate::pet::Pet),
     /// What a file ⌘-clicked in a terminal opens with (`open_files_with`; P5-143b).
@@ -3581,7 +3581,7 @@ impl PaddockWindow {
             by_name,
             self.collapsed,
             self.right.open,
-            crate::voice_ui::enabled(cx),
+            crate::voice_ui::muted(cx),
         );
         if self.menu_state != Some(state) {
             if self.menu_state.is_some_and(|old| old.4 != state.4)

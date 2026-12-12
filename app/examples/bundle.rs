@@ -150,9 +150,9 @@ fn info_plist() -> String {
     <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSMicrophoneUsageDescription</key>
-    <string>Voice 开启时，paddock 使用麦克风听你说话，朗读时暂停，关闭 Voice 后停止。</string>
+    <string>Voice listens through the microphone while enabled. Mute the microphone or turn off Voice to stop listening.</string>
     <key>NSSpeechRecognitionUsageDescription</key>
-    <string>paddock 在这台 Mac 上把普通话转成文字，停顿后原样念给你听。</string>
+    <string>paddock transcribes Mandarin on this Mac and sends the text to your canter voice agent.</string>
     <key>NSAppTransportSecurity</key>
     <dict>
         <key>NSAllowsLocalNetworking</key><true/>
@@ -226,7 +226,7 @@ mod tests {
                 .and_then(|(_, value)| value.trim_start().strip_prefix("<string>"))
                 .and_then(|value| value.split_once("</string>"));
             assert!(
-                description.is_some_and(|(text, _)| !text.trim().is_empty()),
+                description.is_some_and(|(text, _)| !text.trim().is_empty() && text.is_ascii()),
                 "{key}"
             );
         }

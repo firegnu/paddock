@@ -1,4 +1,5 @@
 //! Reading controllers' new replies (DESIGN §13 P5-205a). One reader for all windows.
+pub(crate) mod hub;
 pub(crate) mod listen;
 
 use crate::{
@@ -116,6 +117,16 @@ impl Playback {
     }
 }
 
+impl Drop for Playback {
+    fn drop(&mut self) {
+        // A concurrent spawn may still hold a copy of this descriptor until exec.
+        // Hand off the microphone and speaker as soon as this owner is gone.
+        if self.held {
+            let _ = self.file.unlock();
+        }
+    }
+}
+
 enum Seen {
     AwaitingText,
     Taken,
@@ -143,9 +154,14 @@ pub struct Reader {
     seen: HashMap<(Option<String>, Spell), Seen>,
     queue: VecDeque<Line>,
     summary: Option<Summary>,
+    hub_starting: Option<(f64, bool)>,
 }
 
 impl Reader {
+    pub(crate) fn say(&mut self, text: impl Into<String>) {
+        self.queue.push_back(Line::Ready(text.into()));
+    }
+
     pub fn new(enabled_at: f64) -> Self {
         Self {
             enabled_at,
@@ -162,37 +178,65 @@ impl Reader {
         speaker.stop();
     }
 
-    /// While the previous snapshot is still there. No announcements for the initial list.
+    /// While the previous snapshot is still there. No controller announcements for the initial list.
     pub fn listed(&mut self, machine: Option<&str>, panel: &Panel, agents: &[Agent], now: f64) {
-        for a in agents.iter().filter(|a| a.role() == Some(Role::Controller)) {
+        if machine.is_none() {
+            if agents
+                .iter()
+                .any(|a| hub::is_hub(a) && (a.starting || a.state.as_deref() == Some("starting")))
+            {
+                let (since, warned) = self.hub_starting.get_or_insert((now, false));
+                if !*warned && now - *since >= 5. {
+                    *warned = true;
+                    self.say("大主控在等你确认信任目录，要到屏幕上处理");
+                }
+            } else {
+                self.hub_starting = None;
+            }
+        }
+        for a in agents {
+            let hub = machine.is_none() && hub::is_hub(a);
+            if !hub && a.role() != Some(Role::Controller) {
+                continue;
+            }
             // The first poll after the switch can still be catching up with earlier work.
             if a.state_started.is_some_and(|since| since < self.enabled_at) {
                 continue;
             }
-            let Some(old) = panel
+            let old = panel
                 .agents
                 .iter()
-                .find(|old| old.name == a.name && old.instance == a.instance)
-            else {
-                continue;
-            };
+                .find(|old| old.name == a.name && old.instance == a.instance);
             let Some(spell) = panel.spell(a, now) else {
                 continue;
             };
             let waiting = panel.shown(a, now) == Status::Waiting
-                && (panel.shown(old, now) != Status::Waiting
-                    || panel.spell(old, now).as_ref() != Some(&spell));
-            if !waiting && !crate::agents::new_reply(old, a) {
+                && old.is_some_and(|old| {
+                    panel.shown(old, now) != Status::Waiting
+                        || panel.spell(old, now).as_ref() != Some(&spell)
+                });
+            let new_reply = match old {
+                Some(old) => crate::agents::new_reply(old, a),
+                // A newly launched hub can finish a turn between sidebar polls.
+                None => {
+                    hub && panel.shown(a, now) == Status::Idle
+                        && a.turn_started.is_some_and(|t| t >= self.enabled_at)
+                }
+            };
+            if !waiting && !new_reply {
                 continue;
             }
             let key = (machine.map(str::to_owned), spell);
             if let std::collections::hash_map::Entry::Vacant(entry) = self.seen.entry(key) {
                 if waiting {
                     entry.insert(Seen::Taken);
-                    let name = name(machine, panel, a);
-                    self.queue.push_back(Line::Ready(format!(
-                        "{name} 主控在等你批准，要到屏幕上处理"
-                    )));
+                    let name = if hub {
+                        "大主控".to_owned()
+                    } else {
+                        format!("{} 主控", name(machine, panel, a))
+                    };
+                    self.queue
+                        .push_back(Line::Ready(format!("{name}在等你批准，要到屏幕上处理")));
                 } else {
                     entry.insert(Seen::AwaitingText);
                 }
@@ -212,7 +256,10 @@ impl Reader {
         let Some(a) = panel.agents.iter().find(|a| a.name == spell.name) else {
             return;
         };
-        if a.role() != Some(Role::Controller) || panel.spell(a, now).as_ref() != Some(spell) {
+        let hub = machine.is_none() && hub::is_hub(a);
+        if (!hub && a.role() != Some(Role::Controller))
+            || panel.spell(a, now).as_ref() != Some(spell)
+        {
             return;
         }
         let key = (machine.map(str::to_owned), spell.clone());
@@ -221,6 +268,10 @@ impl Reader {
             && reply.at.is_none_or(|at| at >= self.enabled_at)
         {
             *state = Seen::Taken;
+            if hub {
+                self.say(reply.text.clone());
+                return;
+            }
             self.queue.push_back(Line::Reply {
                 name: name(machine, panel, a),
                 text: reply.text.clone(),
