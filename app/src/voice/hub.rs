@@ -19,7 +19,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const NAME: &str = "paddock/voice";
+const NAME: &str = "voice/hub";
 const RULES: &str = include_str!("../../assets/voice/AGENTS.md");
 const TIMEOUT: Duration = Duration::from_secs(15);
 const HUMAN_RETRY: Duration = Duration::from_secs(30);

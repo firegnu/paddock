@@ -33,13 +33,13 @@ echo "$1" >> calls
 case "$1" in
   ls)
     if test -f missing; then echo '{"agents":[]}'
-    elif test -f collision; then echo '{"agents":[{"name":"paddock/voice"}]}'
+    elif test -f collision; then echo '{"agents":[{"name":"voice/hub"}]}'
     else echo '{"agents":[{"name":"paddock/other","instance":"one","labels":{"voice":"hub"}}]}'; fi ;;
   start)
     shift
     printf '%s\n' "$@" >> started
     rm missing
-    echo '{"ok":true,"name":"paddock/voice"}' ;;
+    echo '{"ok":true,"name":"voice/hub"}' ;;
   status)
     test "$2" = paddock/other
     if test -f busy; then
@@ -115,9 +115,10 @@ impl Drop for Fake {
 #[test]
 fn only_the_voice_label_identifies_a_hub() {
     let mut agent = Agent {
-        name: "paddock/voice".into(),
+        name: NAME.into(),
         ..Agent::default()
     };
+    assert_eq!(Panel::default().group(&agent), "voice");
     assert!(!is_hub(&agent));
     agent.name = "anything".into();
     agent.labels.insert("voice".into(), "hub".into());
@@ -134,7 +135,7 @@ fn starts_only_if_missing_and_restarts_after_an_external_stop() {
     f.mark("missing");
     assert!(f.send(None).is_empty());
     let expected = format!(
-        "paddock/voice\n--cwd\n{}\n--label\nvoice=hub\n--\ncanter\n--yolo\n",
+        "voice/hub\n--cwd\n{}\n--label\nvoice=hub\n--\ncanter\n--yolo\n",
         f.dir.join("voice").display()
     );
     assert_eq!(f.read("started"), expected);
