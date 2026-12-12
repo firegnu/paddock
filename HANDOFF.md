@@ -8,12 +8,12 @@
 
 ## 本机安装
 
-- 现装：`~/Applications/paddock.app` 是 P5-205b 完整版（12-12 从分支 `p5-205b-voice-talk` 提交 `e16a614` 装，交叉审查过、还没合并，等用户实测；含 P5-205a），本机 Apple Development 证书签名。`Info.plist` 多了麦克风、语音识别两条授权说明。退回 main 照下面的办法从 main 打包。
+- 现装：`~/Applications/paddock.app` 是 P5-205b 完整版（12-12 从分支 `p5-205b-voice-talk` 提交 `5786bd3` 装，交叉审查过、还没合并，等用户实测；含 P5-205a），本机 Apple Development 证书签名。`Info.plist` 多了麦克风、语音识别两条授权说明。退回 main 照下面的办法从 main 打包。
 - 重新打包安装：在 `app/` 下 `cargo build --release`，再 `cargo run --release --example bundle -- --install`（编译目录 `.target/main`）。默认选本机 Apple Development 身份，可用 `PADDOCK_SIGN_IDENTITY` 指定；退回 ad-hoc 时会提示屏幕录制授权会失效。release 很快结束时，核对产物时间晚于合并再装。
 - 退回：不留旧版。在临时 worktree 检出要退回的提交，照上面打包安装（编译目录用这个 worktree 自己的子目录）。旧版读不了新配置：P5-90 之前不认 `[[machines]]`，P5-120 之前不认预设里的 `sandbox` 字段，P5-205a 之前不认 `read_replies_aloud`、`voice_summary_command`，退回前先从 `~/.config/paddock/config.toml` 去掉。
 - paddock ctl：`~/.local/bin/paddock` 链到 app 里的程序，重新打包不用重建。技能正文改了要重跑 `paddock install-skills`（装在 `~/.claude/skills/paddock`、`~/.agents/skills/paddock`、`~/.gemini/config/skills/paddock`），开着的 agent 重开才看到。
 - 语音（P5-205a）：本机配置写着 `read_replies_aloud = true`（Settings › Voice 开着）。每条摘要跑一次 `canter exec`，在 canter 里留一个会话（标签 `purpose=paddock-voice`，canter 30 天自动清），`canter stats` 里会看到。几个 paddock 窗口进程靠 `~/.config/paddock/voice.lock` 只让一个出声。
-- 语音输入（P5-205b）：本机中文识别要先在系统设置 Keyboard › Dictation 打开听写（语言含 Chinese (Mandarin – China mainland)），没开会念“请在系统设置的键盘里打开听写”。语音大主控是 corral agent `paddock/voice`（`--label voice=hub`，`canter --yolo`，工作目录 `~/.config/paddock/voice/`，规矩 `AGENTS.md` 由 paddock 从 `app/assets/voice/AGENTS.md` 写入，大主控要重开才读到新规矩）；paddock 只开它、从不停它。静音状态是 `~/.config/paddock/voice.muted` 文件（有就是静音，跨窗口、跨重启）。
+- 语音输入（P5-205b）：本机中文识别要先在系统设置 Keyboard › Dictation 打开听写（语言含 Chinese (Mandarin – China mainland)），没开会念“请在系统设置的键盘里打开听写”。语音大主控是 corral agent `voice/hub`（`--label voice=hub`，`canter --yolo`，工作目录 `~/.config/paddock/voice/`，规矩 `AGENTS.md` 由 paddock 从 `app/assets/voice/AGENTS.md` 写入，大主控要重开才读到新规矩）；paddock 只开它、从不停它。静音状态是 `~/.config/paddock/voice.muted` 文件（有就是静音，跨窗口、跨重启）。
 - 本机配置 `~/.config/paddock/config.toml`：写着 `frame_opacity = 2`（默认已是 0，Settings 点 `Reset to 0%` 才跟默认）；有一台 `[[machines]]`（见下面 5090）。
 - paddock 从程序坞打开时用 `$SHELL -l -c` 取 PATH，不读 `~/.zshrc`：只加在 `.zshrc` 里的 PATH，paddock 和它起的 corral 都看不到。kimi 的 `~/.kimi-code/bin` 11-03 已从 `~/.zshrc` 挪到 `~/.zprofile` 末尾（P5-196，两份备份 `*.bak-20261103-171855`）；kimi 升级若又往 `.zshrc` 加这一行，删掉即可。
 - 种类真图标在 `~/.config/paddock/icons/`（来源见同目录 `SOURCES.txt`），不进仓库；没有时退回仓库里的单色剪影。其中 `canter.svg` 是 rein Dock 图标的白底黑马蹄（P5-204，rein/main 为用户画的）；之前的绿底小马在废纸篓 `canter-pony-P5-198.svg`。
