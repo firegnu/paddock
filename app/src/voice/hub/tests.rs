@@ -1,9 +1,19 @@
 use super::*;
 use crate::{
     agents::Panel,
-    voice::{Reader, listen::tests::fake_playback},
+    voice::{
+        Reader,
+        listen::tests::{across_playback, fake_playback},
+    },
 };
 use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf, time::SystemTime};
+
+fn transcript(text: &str, first: Instant) -> Transcript {
+    Transcript {
+        text: text.into(),
+        first,
+    }
+}
 
 struct Fake {
     dir: PathBuf,
@@ -75,7 +85,10 @@ esac
     fn send(&self, text: Option<&str>) -> Vec<&'static str> {
         let (worker, rx) = self.worker();
         match text {
-            Some(text) => worker.batch(std::iter::once(text.to_owned()), &mut |_| {}),
+            Some(text) => worker.batch(
+                std::iter::once(transcript(text, Instant::now())),
+                &mut |_| {},
+            ),
             None => worker.open(),
         }
         rx.try_iter().collect()
@@ -161,12 +174,15 @@ fn idle_alone_does_not_release_a_queued_confirmation() {
     f.mark("question");
     let (worker, _) = f.worker();
     let mut polls = 0;
-    worker.batch(std::iter::once("对".into()), &mut |_| {
-        polls += 1;
-        if polls == 2 {
-            worker.cancel.store(true, Ordering::Relaxed);
-        }
-    });
+    worker.batch(
+        std::iter::once(transcript("对", Instant::now())),
+        &mut |_| {
+            polls += 1;
+            if polls == 2 {
+                worker.cancel.store(true, Ordering::Relaxed);
+            }
+        },
+    );
     assert!(f.read("sent").is_empty());
     assert_eq!(polls, 2);
 }
@@ -200,7 +216,7 @@ fn a_queued_yes_waits_for_the_question_and_its_echo_even_past_the_timeout() {
     let mut step = 0;
     worker
         .deliver(
-            "对",
+            &transcript("对", start),
             &mut false,
             &mut |_| {
                 assert!(f.read("sent").is_empty());
@@ -247,7 +263,66 @@ fn a_queued_yes_waits_for_the_question_and_its_echo_even_past_the_timeout() {
         .unwrap();
     assert_eq!(step, 4);
     assert_eq!(f.read("calls").matches("status").count(), 5);
-    assert_eq!(f.read("sent"), "paddock/other|对\n");
+    assert_eq!(f.read("sent"), "paddock/other|（问题念完前听到的）对\n");
+}
+
+#[test]
+fn no_marker_until_a_hub_reply_has_actually_played() {
+    let f = Fake::new("first-words");
+    let (worker, _) = f.worker();
+    let start = Instant::now();
+    worker.batch(std::iter::once(transcript("对", start)), &mut |_| {});
+    let spell = Spell::new(&Agent::default());
+    worker.reply.queued(&spell);
+    worker.reply.stopped();
+    worker.reply.idle(start + Duration::from_secs(1));
+    worker.batch(std::iter::once(transcript(" 好 ", start)), &mut |_| {});
+    assert_eq!(f.read("sent"), "paddock/other|对\npaddock/other| 好 \n");
+}
+
+#[test]
+fn only_words_started_strictly_before_the_end_of_the_echo_are_marked() {
+    let f = Fake::new("boundary");
+    let (worker, _) = f.worker();
+    let start = Instant::now();
+    let end = start + Duration::from_secs(5);
+    for (since, finished) in [(1., start), (2., end)] {
+        let spell = Spell::new(&Agent {
+            state_started: Some(since),
+            ..Agent::default()
+        });
+        worker.reply.queued(&spell);
+        worker.reply.started(&spell);
+        worker.reply.idle(finished);
+    }
+    // Later idle ticks must not move the boundary.
+    worker.reply.idle(end + Duration::from_secs(2));
+    let lines = [
+        transcript("对", end - Duration::from_millis(1)),
+        transcript("正好", end),
+        transcript(" 对。 ", end + Duration::from_millis(1)),
+    ];
+    worker.batch(lines.into_iter(), &mut |_| {});
+    assert_eq!(
+        f.read("sent"),
+        "paddock/other|（问题念完前听到的）对\npaddock/other|正好\npaddock/other| 对。 \n"
+    );
+}
+
+#[test]
+fn words_spanning_playback_keep_the_first_timestamp_and_exact_text_on_retry() {
+    let f = Fake::new("spanning");
+    let (mut worker, _) = f.worker();
+    let mut reader = Reader::new(worker.enabled_at);
+    worker.reply = reader.hub_reply.clone();
+    let line = across_playback(&mut reader, Instant::now());
+    fs::write(f.dir.join("refused"), "not_idle").unwrap();
+    worker.batch(std::iter::once(line), &mut |_| {});
+    assert_eq!(f.read("calls").matches("send").count(), 2);
+    assert_eq!(
+        f.read("sent"),
+        "paddock/other|（问题念完前听到的） 对，再等等。 \n"
+    );
 }
 
 #[test]
@@ -262,7 +337,7 @@ fn completion_is_specific_to_the_instance_and_the_idle_spell() {
     let previous = Spell::new(&agent);
     progress.queued(&previous);
     progress.started(&previous);
-    progress.idle();
+    progress.idle(Instant::now());
     assert!(progress.ready(&previous, Duration::ZERO));
     agent.instance = Some("two".into());
     assert!(!progress.ready(&Spell::new(&agent), Duration::ZERO));
@@ -272,12 +347,12 @@ fn completion_is_specific_to_the_instance_and_the_idle_spell() {
     assert!(!progress.ready(&current, Duration::ZERO));
     progress.queued(&current);
     progress.started(&previous);
-    progress.idle();
+    progress.idle(Instant::now());
     assert!(!progress.ready(&current, Duration::from_secs(20)));
     // Stop Speaking clears queued lines. Still wait for audio to return to idle.
     progress.stopped();
     assert!(!progress.ready(&current, Duration::from_secs(20)));
-    progress.idle();
+    progress.idle(Instant::now());
     assert!(progress.ready(&current, Duration::ZERO));
 }
 
@@ -290,7 +365,7 @@ fn an_unreadable_reply_holds_delivery_for_fifteen_seconds() {
     let clock = std::cell::Cell::new(start);
     worker
         .deliver(
-            "对",
+            &transcript("对", start),
             &mut false,
             &mut |delay| {
                 clock.set(clock.get() + delay);
@@ -312,6 +387,8 @@ fn rules_require_a_fresh_confirmation_from_the_user_and_no_force() {
         "不加 `--force`",
         "隔了很久",
         "说了别的",
+        "（问题念完前听到的）",
+        "绝不算对你上一个问题的确认",
         "重新问",
     ] {
         assert!(RULES.contains(rule), "{rule}");
@@ -357,7 +434,7 @@ fn retries_after_recent_input_in_order_and_warns_only_once_per_batch() {
         if line == "第二句" {
             refuse();
         }
-        line.to_owned()
+        transcript(line, Instant::now())
     });
     worker.batch(lines, &mut |delay| delays.push(delay));
     assert_eq!(delays, [Duration::from_secs(30); 2]);
@@ -370,10 +447,13 @@ fn retries_after_recent_input_in_order_and_warns_only_once_per_batch() {
         "paddock/other|第一句\npaddock/other|第二句\n"
     );
     refuse();
-    worker.batch(std::iter::once("新一批".to_owned()), &mut |delay| {
-        assert_eq!(delay, Duration::from_secs(30));
-        worker.cancel.store(true, Ordering::Relaxed);
-    });
+    worker.batch(
+        std::iter::once(transcript("新一批", Instant::now())),
+        &mut |delay| {
+            assert_eq!(delay, Duration::from_secs(30));
+            worker.cancel.store(true, Ordering::Relaxed);
+        },
+    );
     assert_eq!(rx.try_iter().count(), 1);
     assert!(!f.read("sent").contains("新一批"));
 }

@@ -31,9 +31,15 @@ impl SavedSwitch {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Transcript {
+    pub text: String,
+    pub first: Instant,
+}
+
 pub(crate) enum Heard {
     Pending,
-    Words(String),
+    Words(Transcript),
     Notice(&'static str),
 }
 
@@ -83,11 +89,11 @@ impl<S: Speaker, I: Input> Audio<S, I> {
         self.muted
     }
 
-    pub fn poll(&mut self, reader: &mut Reader, command: &str) -> Option<String> {
+    pub fn poll(&mut self, reader: &mut Reader, command: &str) -> Option<Transcript> {
         self.poll_at(reader, command, Instant::now())
     }
 
-    fn poll_at(&mut self, reader: &mut Reader, command: &str, now: Instant) -> Option<String> {
+    fn poll_at(&mut self, reader: &mut Reader, command: &str, now: Instant) -> Option<Transcript> {
         if self.speaker.speaking() {
             // A late start after our timeout may already have reached the live mic.
             self.input.pause(matches!(self.speech, Speech::Idle));
@@ -108,7 +114,7 @@ impl<S: Speaker, I: Input> Audio<S, I> {
             _ => {}
         }
         if matches!(self.speech, Speech::Idle) {
-            reader.hub_reply.idle();
+            reader.hub_reply.idle(now);
         }
         // The room may still echo. Only hold back input, not the next queued reply.
         let line = if !self.muted && matches!(self.speech, Speech::Idle) {
@@ -184,17 +190,12 @@ impl Phrase {
     }
 
     fn heard(&mut self, now: Instant, finished: bool) -> Option<Heard> {
-        if !self.text.is_empty() {
-            self.changed.get_or_insert(now);
-        }
+        // take resets the phrase, including the time of the first partial result.
+        let first = self.first?;
+        self.changed.get_or_insert(now);
         match self.take(now, finished) {
-            Some(text) => Some(Heard::Words(text)),
-            None if self
-                .first
-                .is_some_and(|first| now.duration_since(first) < MAX_READING_DELAY) =>
-            {
-                Some(Heard::Pending)
-            }
+            Some(text) => Some(Heard::Words(Transcript { text, first })),
+            None if now.duration_since(first) < MAX_READING_DELAY => Some(Heard::Pending),
             None => None,
         }
     }
@@ -343,7 +344,7 @@ pub(super) mod tests {
             self.listening.set(true);
             self.next
                 .take()
-                .map(Heard::Words)
+                .map(|text| Heard::Words(Transcript { text, first: now }))
                 .or_else(|| self.phrase.heard(now, false))
         }
 
@@ -415,6 +416,24 @@ pub(super) mod tests {
         }
     }
 
+    pub(in crate::voice) fn across_playback(reader: &mut Reader, first: Instant) -> Transcript {
+        let (mut audio, _) = setup();
+        let at = |seconds| first + Duration::from_secs(seconds);
+        let spell = crate::agents::Spell::new(&crate::corral::Agent::default());
+        reader.hub_reply.queued(&spell);
+        reader.queue.push_back(Line::Hub(spell, "对吗？".into()));
+        audio.input.phrase.update(" 对".into(), first);
+        audio.input.phrase.update(" 对，".into(), at(14));
+        assert_eq!(audio.poll_at(reader, "", at(15)), None);
+        assert_eq!(audio.speaker.speaking.as_deref(), Some("对吗？"));
+        audio.poll_at(reader, "", at(16));
+        audio.speaker.speaking = None;
+        audio.poll_at(reader, "", at(19));
+        assert_eq!(audio.poll_at(reader, "", at(20)), None);
+        audio.input.phrase.update("再等等。 ".into(), at(21));
+        audio.poll_at(reader, "", at(22)).unwrap()
+    }
+
     #[test]
     fn queued_speech_waits_for_partial_words_and_the_full_pause() {
         for (words, seconds) in [("对。", 1), ("继续", 3)] {
@@ -430,7 +449,9 @@ pub(super) mod tests {
             );
             assert!(listening.get());
             assert!(!audio.speaking());
-            assert_eq!(audio.poll_at(&mut reader, "", end).as_deref(), Some(words));
+            let line = audio.poll_at(&mut reader, "", end).unwrap();
+            assert_eq!(line.text, words);
+            assert_eq!(line.first, start);
             assert_eq!(audio.speaker.speaking.as_deref(), Some("新的回复"));
         }
     }
@@ -459,10 +480,9 @@ pub(super) mod tests {
         assert_eq!(audio.poll_at(&mut reader, "", at(21)), None);
         assert!(listening.get());
         audio.input.phrase.update("步。".into(), at(22));
-        assert_eq!(
-            audio.poll_at(&mut reader, "", at(23)).as_deref(),
-            Some("到第15步。")
-        );
+        let line = audio.poll_at(&mut reader, "", at(23)).unwrap();
+        assert_eq!(line.text, "到第15步。");
+        assert_eq!(line.first, start);
     }
 
     #[test]
@@ -482,10 +502,9 @@ pub(super) mod tests {
         audio.poll_at(&mut reader, "", at(13));
         assert_eq!(audio.poll_at(&mut reader, "", at(14)), None);
         audio.input.phrase.update("继续。".into(), at(15));
-        assert_eq!(
-            audio.poll_at(&mut reader, "", at(16)).as_deref(),
-            Some("继续。")
-        );
+        let line = audio.poll_at(&mut reader, "", at(16)).unwrap();
+        assert_eq!(line.text, "继续。");
+        assert_eq!(line.first, at(15));
     }
 
     #[test]
@@ -636,7 +655,7 @@ pub(super) mod tests {
         let mut reader = Reader::default();
         for line in [" 第一句。", "第二句！"] {
             audio.input.next = Some(line.into());
-            assert_eq!(audio.poll(&mut reader, "").as_deref(), Some(line));
+            assert_eq!(audio.poll(&mut reader, "").unwrap().text, line);
             assert!(!audio.speaking());
             assert!(reader.summary.is_none());
         }

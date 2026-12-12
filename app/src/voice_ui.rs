@@ -97,8 +97,8 @@ impl Reading {
         for message in hub.notices.try_iter() {
             self.reader.say(message);
         }
-        if let Some(text) = self.audio.poll(&mut self.reader, &self.command) {
-            hub.send(text);
+        if let Some(line) = self.audio.poll(&mut self.reader, &self.command) {
+            hub.send(line);
         }
         let level = self.audio.input.level();
         update_level(

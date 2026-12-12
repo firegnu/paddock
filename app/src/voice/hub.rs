@@ -1,9 +1,11 @@
 //! The local voice hub owns all routing. Only the playback lock holder talks to it.
+use super::listen::Transcript;
 use crate::{
     agents::Spell,
     corral::{Agent, Client},
 };
 use std::{
+    borrow::Cow,
     fs,
     io::Write,
     os::unix::fs::{DirBuilderExt, OpenOptionsExt},
@@ -23,6 +25,7 @@ const TIMEOUT: Duration = Duration::from_secs(15);
 const HUMAN_RETRY: Duration = Duration::from_secs(30);
 const CHECK_AGAIN: Duration = Duration::from_millis(500);
 const REPLY_TIMEOUT: Duration = Duration::from_secs(15);
+const EARLY: &str = "（问题念完前听到的）";
 const PAUSED: &str = "大主控已暂停，这句话没送出。";
 const UNAVAILABLE: &str = "无法确认大主控的状态，请看屏幕。";
 
@@ -33,21 +36,28 @@ pub(crate) fn is_hub(agent: &Agent) -> bool {
 // Taken means the text made it into the reader's FIFO. Only the audio owner
 // knows when that particular utterance and its echo have finished.
 #[derive(Clone, Default)]
-pub(super) struct ReplyProgress(Arc<Mutex<Option<(Spell, Phase)>>>);
+pub(super) struct ReplyProgress(Arc<Mutex<ReplyState>>);
+
+#[derive(Default)]
+struct ReplyState {
+    current: Option<(Spell, Phase)>,
+    last_end: Option<Instant>,
+}
 
 enum Phase {
     Queued,
     Speaking,
+    Skipped,
     Done,
 }
 
 impl ReplyProgress {
     pub(super) fn queued(&self, spell: &Spell) {
-        *self.0.lock().unwrap() = Some((spell.clone(), Phase::Queued));
+        self.0.lock().unwrap().current = Some((spell.clone(), Phase::Queued));
     }
 
     pub(super) fn started(&self, spell: &Spell) {
-        if let Some((current, phase)) = self.0.lock().unwrap().as_mut()
+        if let Some((current, phase)) = self.0.lock().unwrap().current.as_mut()
             && current == spell
         {
             *phase = Phase::Speaking;
@@ -55,28 +65,43 @@ impl ReplyProgress {
     }
 
     pub(super) fn stopped(&self) {
-        if let Some((_, phase @ Phase::Queued)) = self.0.lock().unwrap().as_mut() {
-            *phase = Phase::Speaking;
+        if let Some((_, phase @ Phase::Queued)) = self.0.lock().unwrap().current.as_mut() {
+            *phase = Phase::Skipped;
         }
     }
 
-    pub(super) fn idle(&self) {
-        if let Some((_, phase @ Phase::Speaking)) = self.0.lock().unwrap().as_mut() {
-            *phase = Phase::Done;
+    pub(super) fn idle(&self, now: Instant) {
+        let mut state = self.0.lock().unwrap();
+        match state.current.as_mut() {
+            Some((_, phase @ Phase::Speaking)) => {
+                *phase = Phase::Done;
+                state.last_end = Some(now);
+            }
+            Some((_, phase @ Phase::Skipped)) => *phase = Phase::Done,
+            _ => {}
         }
     }
 
     fn ready(&self, spell: &Spell, elapsed: Duration) -> bool {
-        match self.0.lock().unwrap().as_ref() {
+        match self.0.lock().unwrap().current.as_ref() {
             Some((current, phase)) if current == spell => matches!(phase, Phase::Done),
             _ => elapsed >= REPLY_TIMEOUT,
+        }
+    }
+
+    fn message<'a>(&self, line: &'a Transcript) -> Cow<'a, str> {
+        let last_end = self.0.lock().unwrap().last_end;
+        if last_end.is_some_and(|end| line.first < end) {
+            Cow::Owned(format!("{EARLY}{}", line.text))
+        } else {
+            Cow::Borrowed(&line.text)
         }
     }
 }
 
 /// One FIFO and one worker, so a later confirmation cannot pass an earlier instruction.
 pub(crate) struct Hub {
-    lines: mpsc::Sender<String>,
+    lines: mpsc::Sender<Transcript>,
     pub notices: mpsc::Receiver<&'static str>,
     cancel: Arc<AtomicBool>,
 }
@@ -84,7 +109,7 @@ pub(crate) struct Hub {
 impl Hub {
     pub fn open(program: &str, dir: PathBuf, reader: &super::Reader) -> Self {
         let client = Client::local(program);
-        let (lines, next) = mpsc::channel::<String>();
+        let (lines, next) = mpsc::channel();
         let (say, notices) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
         let worker = Worker {
@@ -116,7 +141,7 @@ impl Hub {
         }
     }
 
-    pub fn send(&self, line: String) {
+    pub fn send(&self, line: Transcript) {
         let _ = self.lines.send(line);
     }
 }
@@ -254,7 +279,7 @@ impl Worker {
     }
 
     // Include lines that arrived during a retry, until the FIFO is empty.
-    fn batch(&self, lines: impl Iterator<Item = String>, wait: &mut impl FnMut(Duration)) {
+    fn batch(&self, lines: impl Iterator<Item = Transcript>, wait: &mut impl FnMut(Duration)) {
         let mut human_warned = false;
         for line in lines {
             if self.cancel.load(Ordering::Relaxed) {
@@ -268,7 +293,7 @@ impl Worker {
 
     fn deliver(
         &self,
-        text: &str,
+        line: &Transcript,
         human_warned: &mut bool,
         wait: &mut impl FnMut(Duration),
         now: impl Fn() -> Instant,
@@ -311,7 +336,10 @@ impl Worker {
             if self.cancel.load(Ordering::Relaxed) {
                 break;
             }
-            let Err(refused) = self.client.send(&hub.name, text, &self.cancel) else {
+            // A question may have finished while this line was queued. Always
+            // derive the outgoing argument from the original, even on retries.
+            let text = self.reply.message(line);
+            let Err(refused) = self.client.send(&hub.name, &text, &self.cancel) else {
                 break;
             };
             // Retry only explicit refusals before writing. Never replay an uncertain send.
