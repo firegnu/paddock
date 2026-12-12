@@ -88,7 +88,11 @@ impl Reading {
             self.hints(None, panel, &panel.agents);
         }
         let hub = self.hub.get_or_insert_with(|| {
-            Hub::open(corral, config::default_path().with_file_name("voice"))
+            Hub::open(
+                corral,
+                config::default_path().with_file_name("voice"),
+                &self.reader,
+            )
         });
         for message in hub.notices.try_iter() {
             self.reader.say(message);

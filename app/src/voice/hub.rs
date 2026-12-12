@@ -1,17 +1,20 @@
 //! The local voice hub owns all routing. Only the playback lock holder talks to it.
-use crate::corral::{Agent, Client};
+use crate::{
+    agents::Spell,
+    corral::{Agent, Client},
+};
 use std::{
     fs,
     io::Write,
     os::unix::fs::{DirBuilderExt, OpenOptionsExt},
     path::{Path, PathBuf},
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 const NAME: &str = "paddock/voice";
@@ -19,11 +22,56 @@ const RULES: &str = include_str!("../../assets/voice/AGENTS.md");
 const TIMEOUT: Duration = Duration::from_secs(15);
 const HUMAN_RETRY: Duration = Duration::from_secs(30);
 const CHECK_AGAIN: Duration = Duration::from_millis(500);
+const REPLY_TIMEOUT: Duration = Duration::from_secs(15);
 const PAUSED: &str = "大主控已暂停，这句话没送出。";
 const UNAVAILABLE: &str = "无法确认大主控的状态，请看屏幕。";
 
 pub(crate) fn is_hub(agent: &Agent) -> bool {
     agent.labels.get("voice").and_then(|v| v.as_str()) == Some("hub")
+}
+
+// Taken means the text made it into the reader's FIFO. Only the audio owner
+// knows when that particular utterance and its echo have finished.
+#[derive(Clone, Default)]
+pub(super) struct ReplyProgress(Arc<Mutex<Option<(Spell, Phase)>>>);
+
+enum Phase {
+    Queued,
+    Speaking,
+    Done,
+}
+
+impl ReplyProgress {
+    pub(super) fn queued(&self, spell: &Spell) {
+        *self.0.lock().unwrap() = Some((spell.clone(), Phase::Queued));
+    }
+
+    pub(super) fn started(&self, spell: &Spell) {
+        if let Some((current, phase)) = self.0.lock().unwrap().as_mut()
+            && current == spell
+        {
+            *phase = Phase::Speaking;
+        }
+    }
+
+    pub(super) fn stopped(&self) {
+        if let Some((_, phase @ Phase::Queued)) = self.0.lock().unwrap().as_mut() {
+            *phase = Phase::Speaking;
+        }
+    }
+
+    pub(super) fn idle(&self) {
+        if let Some((_, phase @ Phase::Speaking)) = self.0.lock().unwrap().as_mut() {
+            *phase = Phase::Done;
+        }
+    }
+
+    fn ready(&self, spell: &Spell, elapsed: Duration) -> bool {
+        match self.0.lock().unwrap().as_ref() {
+            Some((current, phase)) if current == spell => matches!(phase, Phase::Done),
+            _ => elapsed >= REPLY_TIMEOUT,
+        }
+    }
 }
 
 /// One FIFO and one worker, so a later confirmation cannot pass an earlier instruction.
@@ -34,7 +82,7 @@ pub(crate) struct Hub {
 }
 
 impl Hub {
-    pub fn open(program: &str, dir: PathBuf) -> Self {
+    pub fn open(program: &str, dir: PathBuf, reader: &super::Reader) -> Self {
         let client = Client::local(program);
         let (lines, next) = mpsc::channel::<String>();
         let (say, notices) = mpsc::channel();
@@ -44,6 +92,8 @@ impl Hub {
             dir,
             cancel: cancel.clone(),
             notices: say,
+            reply: reader.hub_reply.clone(),
+            enabled_at: reader.enabled_at,
         };
         thread::spawn(move || {
             let mut wait = |mut delay: Duration| {
@@ -122,6 +172,8 @@ struct Worker {
     dir: PathBuf,
     cancel: Arc<AtomicBool>,
     notices: mpsc::Sender<&'static str>,
+    reply: ReplyProgress,
+    enabled_at: f64,
 }
 
 impl Worker {
@@ -169,15 +221,15 @@ impl Worker {
         Ok(())
     }
 
-    fn idle(&self, hub: &Agent) -> Result<bool, &'static str> {
+    fn idle(&self, hub: &Agent) -> Result<Option<Agent>, &'static str> {
         if hub.starting {
-            return Ok(false);
+            return Ok(None);
         }
         let status = self
             .client
             .json(&["status", &hub.name], TIMEOUT, &self.cancel)
             .map_err(|_| UNAVAILABLE)?;
-        let agent: Agent = serde_json::from_value(status).map_err(|_| UNAVAILABLE)?;
+        let mut agent: Agent = serde_json::from_value(status).map_err(|_| UNAVAILABLE)?;
         if !is_hub(&agent)
             || matches!((&hub.instance, &agent.instance), (Some(a), Some(b)) if a != b)
         {
@@ -187,8 +239,15 @@ impl Worker {
             return Err(PAUSED);
         }
         match agent.state.as_deref() {
-            Some("idle") => Ok(true),
-            Some("working" | "starting") => Ok(false),
+            Some("idle") => {
+                // Match the sidebar's merge of ls and status when either omits fields.
+                agent.name.clone_from(&hub.name);
+                if agent.instance.is_none() {
+                    agent.instance.clone_from(&hub.instance);
+                }
+                Ok(Some(agent))
+            }
+            Some("working" | "starting") => Ok(None),
             Some("blocked") => Err("大主控在等你处理，请看屏幕。这句话没送出。"),
             _ => Err(UNAVAILABLE),
         }
@@ -201,7 +260,7 @@ impl Worker {
             if self.cancel.load(Ordering::Relaxed) {
                 break;
             }
-            if let Err(message) = self.deliver(&line, &mut human_warned, wait) {
+            if let Err(message) = self.deliver(&line, &mut human_warned, wait, Instant::now) {
                 let _ = self.notices.send(message);
             }
         }
@@ -212,9 +271,11 @@ impl Worker {
         text: &str,
         human_warned: &mut bool,
         wait: &mut impl FnMut(Duration),
+        now: impl Fn() -> Instant,
     ) -> Result<(), &'static str> {
         let mut started = false;
         let mut busy_warned = false;
+        let mut waiting: Option<(Spell, Instant)> = None;
         while !self.cancel.load(Ordering::Relaxed) {
             let Some(hub) = locate(&self.client, &self.cancel).map_err(|_| UNAVAILABLE)? else {
                 if started {
@@ -225,9 +286,27 @@ impl Worker {
                 started = true;
                 continue;
             };
-            if !self.idle(&hub)? {
+            let Some(idle) = self.idle(&hub)? else {
+                waiting = None;
                 wait(CHECK_AGAIN);
                 continue;
+            };
+            // The reader doesn't replay replies from before Voice was enabled.
+            if idle
+                .state_started
+                .is_none_or(|since| since >= self.enabled_at)
+            {
+                let spell = Spell::new(&idle);
+                let at = now();
+                let since = match &waiting {
+                    Some((old, since)) if old == &spell => *since,
+                    _ => at,
+                };
+                if !self.reply.ready(&spell, at.duration_since(since)) {
+                    waiting = Some((spell, since));
+                    wait(CHECK_AGAIN);
+                    continue;
+                }
             }
             if self.cancel.load(Ordering::Relaxed) {
                 break;

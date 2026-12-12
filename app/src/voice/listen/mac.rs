@@ -98,7 +98,8 @@ impl Input for Dictation {
         self.phrase.heard(now, false)
     }
 
-    fn pause(&mut self) {
+    fn pause(&mut self, unexpected: bool) {
+        self.phrase.pause(unexpected);
         if let State::Listening(recording) = &mut self.state {
             recording.suspend();
         }

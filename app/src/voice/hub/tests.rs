@@ -1,4 +1,8 @@
 use super::*;
+use crate::{
+    agents::Panel,
+    voice::{Reader, listen::tests::fake_playback},
+};
 use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf, time::SystemTime};
 
 struct Fake {
@@ -30,7 +34,9 @@ case "$1" in
     if test -f busy; then
       rm busy
       echo '{"instance":"one","labels":{"voice":"hub"},"state":"working","capabilities":{"steer":1}}'
-    else echo '{"labels":{"voice":"hub"},"state":"idle"}'; fi ;;
+    elif test -f question; then
+      echo '{"instance":"one","labels":{"voice":"hub"},"state":"idle","state_started":2,"turn_started":1}'
+    else echo '{"labels":{"voice":"hub"},"state":"idle","state_started":0}'; fi ;;
   send)
     test "$#" = 3
     if test -f refused; then
@@ -59,6 +65,8 @@ esac
                 dir: self.dir.join("voice"),
                 cancel: Arc::new(AtomicBool::new(false)),
                 notices: tx,
+                enabled_at: 0.5,
+                reply: ReplyProgress::default(),
             },
             rx,
         )
@@ -144,6 +152,155 @@ fn always_waits_for_idle_and_preserves_the_exact_argument() {
         "paddock/other| 有空吗？ ' $x \npaddock/other|然后。\n"
     );
     assert!(f.read("started").is_empty());
+}
+
+#[test]
+fn idle_alone_does_not_release_a_queued_confirmation() {
+    let f = Fake::new("question");
+    f.mark("busy");
+    f.mark("question");
+    let (worker, _) = f.worker();
+    let mut polls = 0;
+    worker.batch(std::iter::once("对".into()), &mut |_| {
+        polls += 1;
+        if polls == 2 {
+            worker.cancel.store(true, Ordering::Relaxed);
+        }
+    });
+    assert!(f.read("sent").is_empty());
+    assert_eq!(polls, 2);
+}
+
+#[test]
+fn a_queued_yes_waits_for_the_question_and_its_echo_even_past_the_timeout() {
+    let f = Fake::new("spoken");
+    f.mark("question");
+    let (mut worker, _) = f.worker();
+    let mut reader = Reader::new(worker.enabled_at);
+    worker.reply = reader.hub_reply.clone();
+    let mut panel = Panel::default();
+    let mut agent = Agent {
+        name: "paddock/other".into(),
+        instance: Some("one".into()),
+        state: Some("working".into()),
+        turn_started: Some(1.),
+        ..Agent::default()
+    };
+    agent.labels.insert("voice".into(), "hub".into());
+    panel.absorb(vec![agent.clone()], None, 1.);
+    agent.state = Some("idle".into());
+    agent.state_started = Some(2.);
+    reader.listed(None, &panel, std::slice::from_ref(&agent), 2.);
+    panel.absorb(vec![agent], None, 2.);
+    let spell = panel.replies_to_read(2.).pop().unwrap();
+    let question = "我跟 demo 说 '继续'，对吗？";
+    let mut play = fake_playback();
+    let start = Instant::now();
+    let clock = std::cell::Cell::new(start);
+    let mut step = 0;
+    worker
+        .deliver(
+            "对",
+            &mut false,
+            &mut |_| {
+                assert!(f.read("sent").is_empty());
+                step += 1;
+                let at = |ms| start + Duration::from_millis(ms);
+                match step {
+                    1 => {
+                        // The sidebar saw the reply after the worker first saw idle.
+                        reader.received(
+                            None,
+                            &panel,
+                            &spell,
+                            Some(&question.to_owned().into()),
+                            2.,
+                        );
+                        clock.set(at(16_000));
+                    }
+                    2 => {
+                        // Taken, but it was still in the reader's queue until this tick.
+                        assert_eq!(
+                            play(&mut reader, clock.get(), false).as_deref(),
+                            Some(question)
+                        );
+                        clock.set(at(32_000));
+                        assert_eq!(
+                            play(&mut reader, clock.get(), false).as_deref(),
+                            Some(question)
+                        );
+                    }
+                    3 => {
+                        play(&mut reader, clock.get(), true);
+                        clock.set(at(32_999));
+                        play(&mut reader, clock.get(), false);
+                    }
+                    4 => {
+                        clock.set(at(33_000));
+                        play(&mut reader, clock.get(), false);
+                    }
+                    _ => panic!("still waiting after the question ended"),
+                }
+            },
+            || clock.get(),
+        )
+        .unwrap();
+    assert_eq!(step, 4);
+    assert_eq!(f.read("calls").matches("status").count(), 5);
+    assert_eq!(f.read("sent"), "paddock/other|对\n");
+}
+
+#[test]
+fn completion_is_specific_to_the_instance_and_the_idle_spell() {
+    let progress = ReplyProgress::default();
+    let mut agent = Agent {
+        name: "paddock/other".into(),
+        instance: Some("one".into()),
+        state_started: Some(2.),
+        ..Agent::default()
+    };
+    let previous = Spell::new(&agent);
+    progress.queued(&previous);
+    progress.started(&previous);
+    progress.idle();
+    assert!(progress.ready(&previous, Duration::ZERO));
+    agent.instance = Some("two".into());
+    assert!(!progress.ready(&Spell::new(&agent), Duration::ZERO));
+    agent.instance = Some("one".into());
+    agent.state_started = Some(3.);
+    let current = Spell::new(&agent);
+    assert!(!progress.ready(&current, Duration::ZERO));
+    progress.queued(&current);
+    progress.started(&previous);
+    progress.idle();
+    assert!(!progress.ready(&current, Duration::from_secs(20)));
+    // Stop Speaking clears queued lines. Still wait for audio to return to idle.
+    progress.stopped();
+    assert!(!progress.ready(&current, Duration::from_secs(20)));
+    progress.idle();
+    assert!(progress.ready(&current, Duration::ZERO));
+}
+
+#[test]
+fn an_unreadable_reply_holds_delivery_for_fifteen_seconds() {
+    let f = Fake::new("unreadable");
+    f.mark("question");
+    let (worker, _) = f.worker();
+    let start = Instant::now();
+    let clock = std::cell::Cell::new(start);
+    worker
+        .deliver(
+            "对",
+            &mut false,
+            &mut |delay| {
+                clock.set(clock.get() + delay);
+                assert!(clock.get() <= start + Duration::from_secs(15));
+            },
+            || clock.get(),
+        )
+        .unwrap();
+    assert_eq!(clock.get() - start, Duration::from_secs(15));
+    assert_eq!(f.read("sent"), "paddock/other|对\n");
 }
 
 #[test]

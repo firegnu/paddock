@@ -134,6 +134,7 @@ enum Seen {
 
 enum Line {
     Ready(String),
+    Hub(Spell, String),
     Reply { name: String, text: String },
 }
 
@@ -155,6 +156,7 @@ pub struct Reader {
     queue: VecDeque<Line>,
     summary: Option<Summary>,
     hub_starting: Option<(f64, bool)>,
+    hub_reply: hub::ReplyProgress,
 }
 
 impl Reader {
@@ -172,6 +174,8 @@ impl Reader {
     pub fn stop(&mut self, speaker: &mut impl Speaker) {
         self.summary = None;
         self.queue.clear();
+        // A deliberately skipped hub reply must not keep its sender waiting forever.
+        self.hub_reply.stopped();
         self.seen
             .values_mut()
             .for_each(|state| *state = Seen::Taken);
@@ -270,7 +274,9 @@ impl Reader {
             *state = Seen::Taken;
             if hub {
                 if !reply.text.trim().is_empty() {
-                    self.say(reply.text.clone());
+                    self.hub_reply.queued(spell);
+                    self.queue
+                        .push_back(Line::Hub(spell.clone(), reply.text.clone()));
                 }
                 return;
             }
@@ -297,6 +303,10 @@ impl Reader {
         }
         match self.queue.pop_front() {
             Some(Line::Ready(line)) => speaker.speak(&line),
+            Some(Line::Hub(spell, line)) => {
+                self.hub_reply.started(&spell);
+                speaker.speak(&line);
+            }
             Some(Line::Reply { name, text }) => {
                 let (send, result) = mpsc::channel();
                 let cancel = Arc::new(AtomicBool::new(false));

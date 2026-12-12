@@ -40,7 +40,7 @@ pub(crate) enum Heard {
 pub(crate) trait Input {
     fn poll(&mut self, now: Instant) -> Option<Heard>;
     /// Suspend recognition during playback, keeping the audio route alive.
-    fn pause(&mut self);
+    fn pause(&mut self, unexpected: bool);
     /// Release the microphone on mute and when Voice goes away.
     fn close(&mut self);
 }
@@ -89,7 +89,8 @@ impl<S: Speaker, I: Input> Audio<S, I> {
 
     fn poll_at(&mut self, reader: &mut Reader, command: &str, now: Instant) -> Option<String> {
         if self.speaker.speaking() {
-            self.input.pause();
+            // A late start after our timeout may already have reached the live mic.
+            self.input.pause(matches!(self.speech, Speech::Idle));
             self.speech = Speech::Playing;
             return None;
         }
@@ -105,6 +106,9 @@ impl<S: Speaker, I: Input> Audio<S, I> {
             }
             Speech::QuietUntil(until) if now >= until => self.speech = Speech::Idle,
             _ => {}
+        }
+        if matches!(self.speech, Speech::Idle) {
+            reader.hub_reply.idle();
         }
         // The room may still echo. Only hold back input, not the next queued reply.
         let line = if !self.muted && matches!(self.speech, Speech::Idle) {
@@ -135,7 +139,7 @@ impl<S, I: Input> Drop for Audio<S, I> {
 
 impl<S: Speaker, I: Input> Speaker for Audio<S, I> {
     fn speak(&mut self, text: &str) {
-        self.input.pause();
+        self.input.pause(false);
         self.speech = Speech::Starting(Instant::now());
         self.speaker.speak(text);
     }
@@ -156,20 +160,41 @@ impl<S: Speaker, I: Input> Speaker for Audio<S, I> {
 const SENTENCE_PAUSE: Duration = Duration::from_secs(1);
 const HESITATION: Duration = Duration::from_millis(2500);
 const MAX_PAUSE: Duration = Duration::from_secs(3);
+const MAX_READING_DELAY: Duration = Duration::from_secs(15);
 
 #[derive(Default)]
 struct Phrase {
     text: String,
     // A system recognition task can end before the user finishes their sentence.
     previous: usize,
+    first: Option<Instant>,
     changed: Option<Instant>,
 }
 
 impl Phrase {
+    fn pause(&mut self, unexpected: bool) {
+        if unexpected {
+            *self = Self::default();
+        } else {
+            // The next request replaces only the suffix. Time spent reading
+            // aloud isn't a pause by the user.
+            self.previous = self.text.len();
+            self.changed = None;
+        }
+    }
+
     fn heard(&mut self, now: Instant, finished: bool) -> Option<Heard> {
+        if !self.text.is_empty() {
+            self.changed.get_or_insert(now);
+        }
         match self.take(now, finished) {
             Some(text) => Some(Heard::Words(text)),
-            None if self.changed.is_some() => Some(Heard::Pending),
+            None if self
+                .first
+                .is_some_and(|first| now.duration_since(first) < MAX_READING_DELAY) =>
+            {
+                Some(Heard::Pending)
+            }
             None => None,
         }
     }
@@ -179,6 +204,7 @@ impl Phrase {
         if !text.trim().is_empty() && self.text[self.previous..] != text {
             self.text.truncate(self.previous);
             self.text.push_str(&text);
+            self.first.get_or_insert(now);
             self.changed = Some(now);
         }
     }
@@ -208,7 +234,7 @@ impl Phrase {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::voice::Line;
     use std::{cell::Cell, rc::Rc};
@@ -321,14 +347,14 @@ mod tests {
                 .or_else(|| self.phrase.heard(now, false))
         }
 
-        fn pause(&mut self) {
+        fn pause(&mut self, unexpected: bool) {
+            self.phrase.pause(unexpected);
             self.listening.set(false);
         }
 
         fn close(&mut self) {
-            self.pause();
+            self.pause(true);
             self.engine.set(false);
-            self.phrase = Phrase::default();
         }
     }
 
@@ -376,6 +402,19 @@ mod tests {
         (audio, listening)
     }
 
+    /// Step the same fake audio used below while the delivery worker is waiting.
+    pub(in crate::voice) fn fake_playback()
+    -> impl FnMut(&mut Reader, Instant, bool) -> Option<String> {
+        let (mut audio, _) = setup();
+        move |reader, now, ended| {
+            if ended {
+                audio.speaker.speaking = None;
+            }
+            audio.poll_at(reader, "", now);
+            audio.speaker.speaking.clone()
+        }
+    }
+
     #[test]
     fn queued_speech_waits_for_partial_words_and_the_full_pause() {
         for (words, seconds) in [("对。", 1), ("继续", 3)] {
@@ -394,6 +433,59 @@ mod tests {
             assert_eq!(audio.poll_at(&mut reader, "", end).as_deref(), Some(words));
             assert_eq!(audio.speaker.speaking.as_deref(), Some("新的回复"));
         }
+    }
+
+    #[test]
+    fn continuous_words_hold_speech_for_fifteen_seconds_then_resume_the_phrase() {
+        let (mut audio, listening) = setup();
+        let mut reader = Reader::default();
+        let start = Instant::now();
+        let at = |seconds| start + Duration::from_secs(seconds);
+        for second in 0..=15 {
+            audio
+                .input
+                .phrase
+                .update(format!("到第{second}"), at(second));
+            if second == 9 {
+                reader.say("请看屏幕");
+            }
+            assert_eq!(audio.poll_at(&mut reader, "", at(second)), None);
+            assert_eq!(audio.speaking(), second == 15);
+        }
+        assert!(!listening.get());
+        audio.poll_at(&mut reader, "", at(16));
+        audio.speaker.speaking = None;
+        audio.poll_at(&mut reader, "", at(20));
+        assert_eq!(audio.poll_at(&mut reader, "", at(21)), None);
+        assert!(listening.get());
+        audio.input.phrase.update("步。".into(), at(22));
+        assert_eq!(
+            audio.poll_at(&mut reader, "", at(23)).as_deref(),
+            Some("到第15步。")
+        );
+    }
+
+    #[test]
+    fn unexpected_speech_after_timeout_discards_possible_feedback() {
+        let (mut audio, _) = setup();
+        let mut reader = Reader::default();
+        audio.speak("迟到的声音");
+        audio.speaker.speaking = None;
+        let start = Instant::now();
+        let at = |seconds| start + Duration::from_secs(seconds);
+        audio.poll_at(&mut reader, "", at(10));
+        audio.poll_at(&mut reader, "", at(11));
+        audio.input.phrase.update("迟到的".into(), at(11));
+        audio.speaker.speaking = Some("迟到的声音".into());
+        assert_eq!(audio.poll_at(&mut reader, "", at(12)), None);
+        audio.speaker.speaking = None;
+        audio.poll_at(&mut reader, "", at(13));
+        assert_eq!(audio.poll_at(&mut reader, "", at(14)), None);
+        audio.input.phrase.update("继续。".into(), at(15));
+        assert_eq!(
+            audio.poll_at(&mut reader, "", at(16)).as_deref(),
+            Some("继续。")
+        );
     }
 
     #[test]
