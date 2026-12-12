@@ -55,6 +55,7 @@ actions!(
         CreateAgent,
         /// Open or close the Inbox, the bell's panel (the Attention list before P5-87).
         ShowAttention,
+        StopSpeaking,
         /// Open or close the command palette: agents, tabs, Settings pages and commands by typing.
         Search,
         /// Open or close the command palette at the commands (`>`).
@@ -98,9 +99,39 @@ pub const INBOX: &str = "PaddockInbox";
 /// keyboard: ⌘L and ⌘R are its own there, and the pane's elsewhere.
 pub const BROWSER: &str = "PaddockBrowser";
 
+// AppKit's Browser shortcut routing and the command palette also read these tables, without
+// a GPUI App. Keep them on the same switch as the live keymap, on the UI thread.
+thread_local! {
+    static VOICE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn stop_speaking() -> KeyBinding {
+    KeyBinding::new("alt-cmd-s", StopSpeaking, None)
+}
+
+pub(crate) fn set_voice(on: bool, cx: &mut gpui::App) {
+    if VOICE.replace(on) == on {
+        return;
+    }
+    if on {
+        cx.bind_keys([stop_speaking()]);
+    } else {
+        // GPUI removes bindings as a set. Preserve every other binding and its precedence.
+        let keep: Vec<_> = cx
+            .key_bindings()
+            .borrow()
+            .bindings()
+            .filter(|binding| !binding.action().partial_eq(&StopSpeaking))
+            .cloned()
+            .collect();
+        cx.clear_key_bindings();
+        cx.bind_keys(keep);
+    }
+}
+
 /// The shortcuts. Everything else typed goes to the terminal.
 pub fn bindings() -> Vec<KeyBinding> {
-    vec![
+    let mut bindings = vec![
         KeyBinding::new("cmd-q", Quit, None),
         KeyBinding::new("cmd-t", NewTab, None),
         KeyBinding::new("cmd-n", NewShell, None),
@@ -162,7 +193,11 @@ pub fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("cmd-r", ReloadPage, Some(BROWSER)),
         KeyBinding::new("cmd-up", PreviousCommand, Some(TERMINAL)),
         KeyBinding::new("cmd-down", NextCommand, Some(TERMINAL)),
-    ]
+    ];
+    if VOICE.get() {
+        bindings.push(stop_speaking());
+    }
+    bindings
 }
 
 /// The menu commands that act on what has the keyboard rather than on the window: the pane
@@ -196,6 +231,20 @@ pub fn finds(action: &dyn Action) -> bool {
 /// The menu bar; `fold` and `by_name` tick the View items as the sidebar has them, and
 /// `collapsed` and `right_open` say which way the two sidebar items go.
 pub fn menus(fold: bool, by_name: bool, collapsed: bool, right_open: bool) -> Vec<Menu> {
+    let mut agent = Menu::new("Agent").items([
+        MenuItem::action("New Agent…", NewAgent),
+        MenuItem::action("Stop Agent…", StopAgent),
+        MenuItem::separator(),
+        MenuItem::action("Search…", Search),
+        MenuItem::action("Command Palette…", CommandPalette),
+        MenuItem::action("Inbox…", ShowAttention),
+    ]);
+    if VOICE.get() {
+        agent.items.push(MenuItem::separator());
+        agent
+            .items
+            .push(MenuItem::action("Stop Speaking", StopSpeaking));
+    }
     vec![
         Menu::new("paddock").items([
             MenuItem::action("About paddock", About),
@@ -255,14 +304,7 @@ pub fn menus(fold: bool, by_name: bool, collapsed: bool, right_open: bool) -> Ve
             MenuItem::action("Decrease Font Size", DecreaseFontSize),
             MenuItem::action("Reset Font Size", ResetFontSize),
         ]),
-        Menu::new("Agent").items([
-            MenuItem::action("New Agent…", NewAgent),
-            MenuItem::action("Stop Agent…", StopAgent),
-            MenuItem::separator(),
-            MenuItem::action("Search…", Search),
-            MenuItem::action("Command Palette…", CommandPalette),
-            MenuItem::action("Inbox…", ShowAttention),
-        ]),
+        agent,
         Menu::new("Window").items([
             MenuItem::action("Minimize", Minimize),
             MenuItem::action("Zoom", Zoom),
@@ -399,6 +441,68 @@ mod tests {
                 (keys.join(" "), binding.action().name(), context)
             })
             .collect()
+    }
+
+    #[test]
+    fn voice_off_leaves_the_agent_menu_and_shortcuts_alone() {
+        let agent = menus(false, false, false, false).remove(4);
+        let items: Vec<_> = agent
+            .items
+            .iter()
+            .map(|item| match item {
+                MenuItem::Action { name, .. } => name.as_ref(),
+                MenuItem::Separator => "-",
+                _ => panic!("unexpected Agent menu item"),
+            })
+            .collect();
+        assert_eq!(
+            items,
+            [
+                "New Agent…",
+                "Stop Agent…",
+                "-",
+                "Search…",
+                "Command Palette…",
+                "Inbox…"
+            ]
+        );
+        assert!(
+            !shortcuts()
+                .iter()
+                .any(|(keys, ..)| matches!(keys.as_str(), "alt-cmd-r" | "alt-cmd-s"))
+        );
+        assert!(
+            commands()
+                .iter()
+                .all(|command| command.title != "Stop Speaking")
+        );
+    }
+
+    #[gpui::test]
+    fn voice_switch_only_adds_and_removes_stop_speaking(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            cx.bind_keys(bindings());
+            cx.bind_keys(crate::text_input::bindings());
+            let keymap = cx.key_bindings();
+            let actions = || {
+                keymap
+                    .borrow()
+                    .bindings()
+                    .map(|binding| binding.action().name())
+                    .collect::<Vec<_>>()
+            };
+            let before = actions();
+            set_voice(true, cx);
+            let on = commands();
+            let stop = on.iter().find(|c| c.title == "Stop Speaking").unwrap();
+            assert_eq!(stop.keys, ["⌥", "⌘", "S"]);
+            assert!(!on.iter().any(|c| c.title == "Read Replies Aloud"));
+            assert_eq!(actions().last(), Some(&StopSpeaking.name()));
+            set_voice(false, cx);
+            assert_eq!(actions(), before);
+            assert!(keys(&StopSpeaking).is_empty());
+            assert!(!commands().iter().any(|c| c.title == "Stop Speaking"));
+        });
     }
 
     #[test]

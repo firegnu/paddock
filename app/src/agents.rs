@@ -171,6 +171,13 @@ pub struct Spell {
     since: Option<u64>,
 }
 
+/// For the same instance, before looking at the agent marks the reply read.
+pub(crate) fn new_reply(old: &Agent, a: &Agent) -> bool {
+    a.state.as_deref() == Some("idle")
+        && (old.state.as_deref() == Some("working")
+            || (a.turn_started.is_some() && a.turn_started != old.turn_started))
+}
+
 impl Panel {
     pub fn absorb(&mut self, agents: Vec<Agent>, showing: Option<&str>, now: f64) {
         for a in &agents {
@@ -180,10 +187,7 @@ impl Panel {
                     self.unread.remove(&a.name);
                     self.last.remove(&a.name);
                     self.first_seen.insert(a.name.clone(), now);
-                } else if a.state.as_deref() == Some("idle")
-                    && (old.state.as_deref() == Some("working")
-                        || (a.turn_started.is_some() && a.turn_started != old.turn_started))
-                {
+                } else if new_reply(old, a) {
                     self.unread.insert(a.name.clone());
                 }
             }
@@ -348,7 +352,7 @@ impl Panel {
 
     /// The spell an idle or waiting agent is in; `None` in any other state. A waiting agent's card
     /// shows its question; the Inbox shows what it said before asking.
-    fn spell(&self, a: &Agent, now: f64) -> Option<Spell> {
+    pub(crate) fn spell(&self, a: &Agent, now: f64) -> Option<Spell> {
         matches!(self.status(a, now), Status::Idle | Status::Waiting).then(|| Spell {
             name: a.name.clone(),
             instance: a.instance.clone(),

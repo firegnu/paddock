@@ -577,8 +577,17 @@ impl Listing {
 
     /// Takes the replies read since; whether there were any.
     pub fn absorb_replies(&mut self, replies: &Replies<Spell>) -> bool {
+        self.absorb_replies_with(replies, |_, _, _| {})
+    }
+
+    fn absorb_replies_with(
+        &mut self,
+        replies: &Replies<Spell>,
+        mut observe: impl FnMut(&Panel, &Spell, Option<&crate::corral::Reply>),
+    ) -> bool {
         let mut any = false;
         for (spell, text) in replies.updates.try_iter() {
+            observe(&self.panel, &spell, text.as_ref());
             self.panel.absorb_reply(spell, text);
             any = true;
         }
@@ -2171,6 +2180,14 @@ impl Sidebar {
                 self.listed_at = Some(began);
             }
             let looking = looking_at(self.selected.as_deref(), self.on_show);
+            if let Ok(agents) = &update
+                && let Some(voice) = crate::voice_ui::reading(cx)
+            {
+                let machine = self.remote.as_ref().map(|link| link.name.as_str());
+                voice
+                    .reader
+                    .listed(machine, &self.listing.panel, agents, now);
+            }
             if let Some(alive) = self.listing.absorb(update, looking, now) {
                 cx.emit(SidebarEvent::Alive(alive));
             }
@@ -2222,7 +2239,17 @@ impl Sidebar {
                 self.mark_used(&turned, cx);
             }
         }
-        changed |= self.listing.absorb_replies(&self.replies);
+        if let Some(voice) = crate::voice_ui::reading(cx) {
+            let machine = self.remote.as_ref().map(|link| link.name.as_str());
+            changed |= self
+                .listing
+                .absorb_replies_with(&self.replies, |panel, spell, reply| {
+                    voice.reader.received(machine, panel, spell, reply, now);
+                });
+            voice.poll();
+        } else {
+            changed |= self.listing.absorb_replies(&self.replies);
+        }
         // Working agents' ages tick; their dots breathe by themselves.
         if changed || self.listing.animating(now) {
             cx.notify();
@@ -4842,7 +4869,7 @@ pub(crate) fn status_dot(color: Hsla, breathing: bool, ui: &UiFont) -> AnyElemen
     .into_any_element()
 }
 
-fn now() -> f64 {
+pub(crate) fn now() -> f64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0.0, |d| d.as_secs_f64())

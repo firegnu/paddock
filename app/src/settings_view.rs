@@ -265,6 +265,9 @@ fn note(key: &str) -> Option<&'static str> {
     match key {
         "font_fallbacks" => Some("For characters the font lacks, in order"),
         "corral" => Some("--corral overrides it for one run"),
+        "read_replies_aloud" => Some(
+            "Voice reads controller replies aloud. A future update will let you reply by microphone. Leave Voice off to use paddock as usual.",
+        ),
         "open_files_with" => Some(
             "For paths ⌘-clicked in a terminal; a command like zed or code -g goes to the line",
         ),
@@ -2567,6 +2570,10 @@ impl SettingsView {
             Page::Sandbox => self.sandbox_page(width, ui, cx),
             Page::Dispatch => self.dispatch_page(width, ui, cx),
             Page::Chat => self.chat_page(ui),
+            Page::Voice => {
+                let rows = self.rows_for(&["read_replies_aloud"], window, ui, cx);
+                vec![self.card(None, rows).into_any_element()]
+            }
             Page::Diagnostics => self.diagnostics_page(width, ui),
             // Not a list: it fills the window (`instructions_page`).
             Page::Instructions => Vec::new(),
