@@ -1,4 +1,7 @@
 //! Application-wide voice switch and the macOS speaker. The sidebar supplies the Inbox events.
+mod speech_end;
+use speech_end::SpeechEnd;
+
 use crate::{
     config::{self, Config},
     menu,
@@ -35,10 +38,7 @@ impl Reading {
         Some(Self {
             reader: Reader::new(crate::sidebar::now()),
             command: command.to_owned(),
-            audio: Audio {
-                speaker: Mac(None),
-                input: Dictation::default(),
-            },
+            audio: Audio::new(Mac(None), Dictation::default()),
             playback,
         })
     }
@@ -109,16 +109,21 @@ pub(crate) fn apply(config: &Config, cx: &mut App) {
 }
 
 /// Created on the first utterance. GPUI owns and calls it only on the main thread.
-struct Mac(Option<Retained<AVSpeechSynthesizer>>);
+struct Mac(Option<(Retained<AVSpeechSynthesizer>, Retained<SpeechEnd>)>);
 
 impl Speaker for Mac {
     fn speak(&mut self, text: &str) {
         // SAFETY: a fresh utterance for each request; the synthesizer lives through playback.
         unsafe {
-            let synth = self.0.get_or_insert_with(|| AVSpeechSynthesizer::new());
+            let (synth, end) = self.0.get_or_insert_with(|| {
+                let synth = AVSpeechSynthesizer::new();
+                let end = SpeechEnd::observe(&synth);
+                (synth, end)
+            });
             let utterance = AVSpeechUtterance::speechUtteranceWithString(&NSString::from_str(text));
             let voice = AVSpeechSynthesisVoice::voiceWithLanguage(Some(ns_string!("zh-CN")));
             utterance.setVoice(voice.as_deref());
+            end.watch(&utterance);
             synth.speakUtterance(&utterance);
         }
     }
@@ -127,11 +132,15 @@ impl Speaker for Mac {
         // SAFETY: the retained synthesizer is queried on the main thread.
         self.0
             .as_ref()
-            .is_some_and(|synth| unsafe { synth.isSpeaking() })
+            .is_some_and(|(synth, _)| unsafe { synth.isSpeaking() })
+    }
+
+    fn finished(&self) -> bool {
+        self.0.as_ref().is_some_and(|(_, end)| end.done())
     }
 
     fn stop(&mut self) {
-        if let Some(synth) = &self.0 {
+        if let Some((synth, _)) = &self.0 {
             // SAFETY: same thread as playback, with a valid speech boundary.
             unsafe { synth.stopSpeakingAtBoundary(AVSpeechBoundary::Immediate) };
         }

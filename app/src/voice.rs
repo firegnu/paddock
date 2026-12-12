@@ -61,6 +61,10 @@ fn summarize(
 pub trait Speaker {
     fn speak(&mut self, text: &str);
     fn speaking(&self) -> bool;
+    /// Explicit completion of the last utterance, even if it fit between two polls.
+    fn finished(&self) -> bool {
+        false
+    }
     fn stop(&mut self);
 }
 

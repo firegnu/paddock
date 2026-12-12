@@ -36,14 +36,51 @@ pub(crate) trait Input {
     fn pause(&mut self);
 }
 
+const AFTER_SPEECH: Duration = Duration::from_secs(1);
+
+enum Speech {
+    Idle,
+    Starting,
+    Playing,
+    QuietUntil(Instant),
+}
+
 pub(crate) struct Audio<S, I: Input> {
-    pub speaker: S,
-    pub input: I,
+    speaker: S,
+    input: I,
+    speech: Speech,
 }
 
 impl<S: Speaker, I: Input> Audio<S, I> {
+    pub fn new(speaker: S, input: I) -> Self {
+        Self {
+            speaker,
+            input,
+            speech: Speech::Idle,
+        }
+    }
+
     pub fn poll(&mut self, reader: &mut Reader, command: &str) {
-        if !self.speaking()
+        self.poll_at(reader, command, Instant::now());
+    }
+
+    fn poll_at(&mut self, reader: &mut Reader, command: &str, now: Instant) {
+        if self.speaker.speaking() {
+            self.input.pause();
+            self.speech = Speech::Playing;
+            return;
+        }
+        match self.speech {
+            // A false reading before the synthesizer starts is not the end of speech.
+            Speech::Starting if !self.speaker.finished() => return,
+            Speech::Starting | Speech::Playing => {
+                self.speech = Speech::QuietUntil(now + AFTER_SPEECH)
+            }
+            Speech::QuietUntil(until) if now >= until => self.speech = Speech::Idle,
+            _ => {}
+        }
+        // The room may still echo. Only hold back input, not the next queued reply.
+        if matches!(self.speech, Speech::Idle)
             && let Some(line) = self.input.poll()
         {
             // Echo at once; never put dictation in the reply/summary queue.
@@ -64,14 +101,19 @@ impl<S, I: Input> Drop for Audio<S, I> {
 impl<S: Speaker, I: Input> Speaker for Audio<S, I> {
     fn speak(&mut self, text: &str) {
         self.input.pause();
+        self.speech = Speech::Starting;
         self.speaker.speak(text);
     }
 
     fn speaking(&self) -> bool {
-        self.speaker.speaking()
+        matches!(self.speech, Speech::Starting | Speech::Playing)
     }
 
     fn stop(&mut self) {
+        // A cancelled request may never start. Wait for silence just as after normal playback.
+        if self.speaking() {
+            self.speech = Speech::Playing;
+        }
         self.speaker.stop();
     }
 }
@@ -162,16 +204,22 @@ mod tests {
     struct Output {
         listening: Rc<Cell<bool>>,
         speaking: Option<String>,
+        finished: bool,
     }
 
     impl Speaker for Output {
         fn speak(&mut self, text: &str) {
             assert!(!self.listening.get());
             self.speaking = Some(text.to_owned());
+            self.finished = false;
         }
 
         fn speaking(&self) -> bool {
             self.speaking.is_some()
+        }
+
+        fn finished(&self) -> bool {
+            self.finished
         }
 
         fn stop(&mut self) {
@@ -179,21 +227,100 @@ mod tests {
         }
     }
 
-    #[test]
-    fn pauses_before_echoes_and_controller_speech_then_listens_again() {
+    fn setup() -> (Audio<Output, Mic>, Rc<Cell<bool>>) {
         let listening = Rc::new(Cell::new(false));
-        let mut audio = Audio {
-            input: Mic {
+        let audio = Audio::new(
+            Output {
+                listening: listening.clone(),
+                speaking: None,
+                finished: false,
+            },
+            Mic {
                 listening: listening.clone(),
                 next: None,
             },
-            speaker: Output {
-                listening: listening.clone(),
-                speaking: None,
-            },
-        };
+        );
+        (audio, listening)
+    }
+
+    #[test]
+    fn no_input_between_requesting_speech_and_the_synthesizer_starting() {
+        let (mut audio, listening) = setup();
         let mut reader = Reader::default();
-        audio.poll(&mut reader, "");
+        let now = Instant::now();
+        audio.poll_at(&mut reader, "", now);
+        audio.speak("第一句");
+        let pending = audio.speaker.speaking.take();
+        audio.poll_at(&mut reader, "", now + Duration::from_millis(100));
+        assert!(!listening.get());
+        reader.queue.push_back(Line::Ready("第二句".into()));
+        audio.poll_at(&mut reader, "", now + Duration::from_secs(2));
+        assert!(audio.speaker.speaking.is_none());
+        assert!(!listening.get());
+        audio.speaker.speaking = pending;
+        audio.poll_at(&mut reader, "", now + Duration::from_secs(3));
+        assert!(!listening.get());
+        audio.speaker.speaking = None;
+        audio.poll_at(&mut reader, "", now + Duration::from_secs(4));
+        assert_eq!(audio.speaker.speaking.as_deref(), Some("第二句"));
+        assert!(!listening.get());
+    }
+
+    #[test]
+    fn stopping_before_playback_starts_does_not_need_a_completion_callback() {
+        let (mut audio, listening) = setup();
+        let mut reader = Reader::default();
+        let now = Instant::now();
+        audio.speak("尚未开始");
+        audio.speaker.speaking = None;
+        reader.stop(&mut audio);
+        audio.poll_at(&mut reader, "", now);
+        assert!(!listening.get());
+        audio.poll_at(&mut reader, "", now + Duration::from_secs(1));
+        assert!(listening.get());
+
+        // If the synth starts late despite cancellation, close the live input again.
+        audio.speaker.speaking = Some("迟到的声音".into());
+        audio.poll_at(&mut reader, "", now + Duration::from_secs(2));
+        assert!(!listening.get());
+    }
+
+    #[test]
+    fn a_short_utterance_can_finish_between_polls() {
+        let (mut audio, listening) = setup();
+        let mut reader = Reader::default();
+        let now = Instant::now();
+        audio.speak("对");
+        audio.speaker.speaking = None;
+        audio.speaker.finished = true;
+        audio.poll_at(&mut reader, "", now);
+        assert!(!listening.get());
+        audio.poll_at(&mut reader, "", now + Duration::from_secs(1));
+        assert!(listening.get());
+    }
+
+    #[test]
+    fn waits_a_second_after_the_end_before_reopening_the_mic() {
+        let (mut audio, listening) = setup();
+        let mut reader = Reader::default();
+        let end = Instant::now() + Duration::from_secs(1);
+        audio.speak("你好");
+        audio.poll_at(&mut reader, "", end - Duration::from_millis(500));
+        audio.speaker.speaking = None;
+        audio.poll_at(&mut reader, "", end);
+        assert!(!listening.get());
+        audio.poll_at(&mut reader, "", end + Duration::from_millis(999));
+        assert!(!listening.get());
+        audio.poll_at(&mut reader, "", end + Duration::from_secs(1));
+        assert!(listening.get());
+    }
+
+    #[test]
+    fn pauses_before_echoes_and_controller_speech_then_listens_again() {
+        let (mut audio, listening) = setup();
+        let mut reader = Reader::default();
+        let mut now = Instant::now();
+        audio.poll_at(&mut reader, "", now);
         assert!(listening.get());
         for line in ["第一句。", "第二句。", "主控在等你批准"] {
             if line.starts_with("主控") {
@@ -201,12 +328,16 @@ mod tests {
             } else {
                 audio.input.next = Some(line.into());
             }
-            audio.poll(&mut reader, "");
+            audio.poll_at(&mut reader, "", now);
             assert_eq!(audio.speaker.speaking.as_deref(), Some(line));
-            audio.poll(&mut reader, "");
+            audio.poll_at(&mut reader, "", now);
             assert!(!listening.get());
-            audio.stop();
-            audio.poll(&mut reader, "");
+            reader.stop(&mut audio);
+            audio.poll_at(&mut reader, "", now);
+            audio.poll_at(&mut reader, "", now + Duration::from_millis(999));
+            assert!(!listening.get());
+            now += Duration::from_secs(1);
+            audio.poll_at(&mut reader, "", now);
             assert!(listening.get());
         }
         drop(audio);

@@ -16,7 +16,8 @@ use std::{
     time::Instant,
 };
 
-const NO_CHINESE: &str = "这台 Mac 暂时不能在本机识别普通话，已停止听写。";
+const ENABLE_DICTATION: &str = "请在系统设置的键盘里打开听写";
+const NO_CHINESE: &str = "系统找不到普通话识别器，请检查听写语言。";
 const NO_INPUT: &str = "无法打开麦克风，请检查系统声音输入，再重新打开语音。";
 
 #[derive(Default)]
@@ -138,6 +139,33 @@ enum Update {
     Failed(&'static str),
 }
 
+impl Update {
+    fn error(domain: &str, code: isize) -> Self {
+        match (domain, code) {
+            ("kLSRErrorDomain", 201) => Self::Failed(ENABLE_DICTATION),
+            ("kLSRErrorDomain", 102) => {
+                Self::Failed("缺少普通话语音数据，请在听写里添加普通话，等下载完成后再试。")
+            }
+            // No speech, a previous task still ending, an interruption or
+            // a recognition timeout shouldn't require toggling Voice.
+            ("kAFAssistantErrorDomain", 1100 | 1101 | 1107 | 1110)
+            | ("SFSpeechErrorDomain", 12) => Self::Restart,
+            _ => Self::Failed("本机语音识别中断了，请重新打开语音。"),
+        }
+    }
+}
+
+#[test]
+fn disabled_dictation_and_missing_speech_data_have_different_remedies() {
+    assert!(matches!(
+        Update::error("kLSRErrorDomain", 201),
+        Update::Failed("请在系统设置的键盘里打开听写")
+    ));
+    assert!(
+        matches!(Update::error("kLSRErrorDomain", 102), Update::Failed(message) if message.contains("下载"))
+    );
+}
+
 struct Recording {
     engine: Retained<AVAudioEngine>,
     _recognizer: Retained<SFSpeechRecognizer>,
@@ -157,11 +185,14 @@ impl Recording {
             let recognizer =
                 SFSpeechRecognizer::initWithLocale(SFSpeechRecognizer::alloc(), &locale)
                     .ok_or(NO_CHINESE)?;
-            if recognizer.locale().languageCode().to_string() != "zh"
-                || !recognizer.supportsOnDeviceRecognition()
-                || !recognizer.isAvailable()
-            {
+            if !recognizer.isAvailable() {
+                return Err(ENABLE_DICTATION);
+            }
+            if recognizer.locale().languageCode().to_string() != "zh" {
                 return Err(NO_CHINESE);
+            }
+            if !recognizer.supportsOnDeviceRecognition() {
+                return Err("这台 Mac 暂时不支持在本机识别普通话，已停止听写。");
             }
             let request = SFSpeechAudioBufferRecognitionRequest::new();
             request.setRequiresOnDeviceRecognition(true);
@@ -183,14 +214,7 @@ impl Recording {
                         let _ = send.send(Update::Text(text, result.isFinal()));
                     }
                     if let Some(error) = error.as_ref() {
-                        let update = match (error.domain().to_string().as_str(), error.code()) {
-                            ("kLSRErrorDomain", 102 | 201) => Update::Failed(NO_CHINESE),
-                            // No speech, a previous task still ending, an interruption or
-                            // a recognition timeout shouldn't require toggling Voice.
-                            ("kAFAssistantErrorDomain", 1100 | 1101 | 1107 | 1110)
-                            | ("SFSpeechErrorDomain", 12) => Update::Restart,
-                            _ => Update::Failed("本机语音识别中断了，请重新打开语音。"),
-                        };
+                        let update = Update::error(&error.domain().to_string(), error.code());
                         let _ = send.send(update);
                     }
                 },
