@@ -52,7 +52,7 @@ echo '  摘要。  '
 }
 
 #[derive(Default)]
-struct Fake {
+pub(super) struct Fake {
     heard: Vec<String>,
     busy: bool,
 }
@@ -82,6 +82,89 @@ fn controller(name: &str, state: &str, since: f64) -> Agent {
     };
     a.labels.insert("role".into(), "controller".into());
     a
+}
+
+fn hub_agent(state: &str, since: f64) -> Agent {
+    let mut agent = controller("demo/operator", state, since);
+    agent.labels.clear();
+    agent.labels.insert("voice".into(), "hub".into());
+    agent
+}
+
+#[test]
+fn a_stuck_starting_hub_gets_one_trust_prompt() {
+    let mut reader = Reader::default();
+    let mut speaker = Fake::default();
+    let mut panel = Panel::default();
+    let a = hub_agent("starting", 1.);
+    for now in [1., 2., 9., 10.] {
+        reader.listed(None, &panel, std::slice::from_ref(&a), now);
+        panel.absorb(vec![a.clone()], None, now);
+        reader.poll(&mut speaker, "");
+        speaker.busy = false;
+        if now < 5. {
+            assert!(speaker.heard.is_empty());
+        }
+    }
+    assert_eq!(speaker.heard, ["大主控在等你确认信任目录，要到屏幕上处理"]);
+}
+
+#[test]
+fn a_hub_started_after_enabling_can_reply_before_its_first_poll() {
+    let mut reader = Reader::new(5.);
+    let mut speaker = Fake::default();
+    for turn in [4., 6.] {
+        let mut panel = Panel::default();
+        let mut hub = hub_agent("idle", turn + 0.5);
+        hub.turn_started = Some(turn);
+        reader.listed(None, &panel, std::slice::from_ref(&hub), 7.);
+        panel.absorb(vec![hub], None, 7.);
+        let spell = panel.replies_to_read(7.).pop().unwrap();
+        let reply = format!("收到 {turn}").into();
+        reader.received(None, &panel, &spell, Some(&reply), 7.);
+        reader.poll(&mut speaker, "");
+        speaker.busy = false;
+    }
+    assert_eq!(speaker.heard, ["收到 6"]);
+}
+
+#[test]
+fn blank_hub_replies_do_not_start_speech() {
+    for text in ["", " \n\t　"] {
+        let mut reader = Reader::default();
+        let mut speaker = Fake::default();
+        let mut panel = Panel::default();
+        panel.absorb(vec![hub_agent("working", 1.)], None, 1.);
+        let agents = vec![hub_agent("idle", 2.)];
+        reader.listed(None, &panel, &agents, 2.);
+        panel.absorb(agents, None, 2.);
+        let spell = panel.replies_to_read(2.).pop().unwrap();
+        reader.received(None, &panel, &spell, Some(&text.to_owned().into()), 2.);
+        reader.poll(&mut speaker, "");
+        assert!(speaker.heard.is_empty());
+        assert!(reader.summary.is_none());
+    }
+}
+
+#[test]
+fn hub_reply_is_read_verbatim_once_without_a_summary() {
+    let mut reader = Reader::default();
+    let mut speaker = Fake::default();
+    let mut panel = Panel::default();
+    panel.absorb(vec![hub_agent("working", 1.)], None, 1.);
+    let agents = vec![hub_agent("idle", 2.)];
+    reader.listed(None, &panel, &agents, 2.);
+    panel.absorb(agents, None, 2.);
+    let spell = panel.replies_to_read(2.).pop().unwrap();
+    let line = "我跟 demo 说 '继续 P1-6'，对吗？";
+    let reply = line.to_owned().into();
+    for _ in 0..2 {
+        reader.received(None, &panel, &spell, Some(&reply), 2.);
+        reader.poll(&mut speaker, "");
+        speaker.busy = false;
+        assert!(reader.summary.is_none());
+    }
+    assert_eq!(speaker.heard, [line]);
 }
 
 #[test]

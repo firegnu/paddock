@@ -1,4 +1,7 @@
 //! Reading controllers' new replies (DESIGN §13 P5-205a). One reader for all windows.
+pub(crate) mod hub;
+pub(crate) mod listen;
+
 use crate::{
     agents::{Panel, Spell, Status},
     corral::{Agent, Reply, Role},
@@ -59,6 +62,10 @@ fn summarize(
 pub trait Speaker {
     fn speak(&mut self, text: &str);
     fn speaking(&self) -> bool;
+    /// Explicit completion of the last utterance, even if it fit between two polls.
+    fn finished(&self) -> bool {
+        false
+    }
     fn stop(&mut self);
 }
 
@@ -110,6 +117,16 @@ impl Playback {
     }
 }
 
+impl Drop for Playback {
+    fn drop(&mut self) {
+        // A concurrent spawn may still hold a copy of this descriptor until exec.
+        // Hand off the microphone and speaker as soon as this owner is gone.
+        if self.held {
+            let _ = self.file.unlock();
+        }
+    }
+}
+
 enum Seen {
     AwaitingText,
     Taken,
@@ -117,6 +134,7 @@ enum Seen {
 
 enum Line {
     Ready(String),
+    Hub(Spell, String),
     Reply { name: String, text: String },
 }
 
@@ -137,9 +155,15 @@ pub struct Reader {
     seen: HashMap<(Option<String>, Spell), Seen>,
     queue: VecDeque<Line>,
     summary: Option<Summary>,
+    hub_starting: Option<(f64, bool)>,
+    hub_reply: hub::ReplyProgress,
 }
 
 impl Reader {
+    pub(crate) fn say(&mut self, text: impl Into<String>) {
+        self.queue.push_back(Line::Ready(text.into()));
+    }
+
     pub fn new(enabled_at: f64) -> Self {
         Self {
             enabled_at,
@@ -150,44 +174,77 @@ impl Reader {
     pub fn stop(&mut self, speaker: &mut impl Speaker) {
         self.summary = None;
         self.queue.clear();
+        // A deliberately skipped hub reply must not keep its sender waiting forever.
+        self.hub_reply.stopped();
         self.seen
             .values_mut()
             .for_each(|state| *state = Seen::Taken);
         speaker.stop();
     }
 
-    /// While the previous snapshot is still there. No announcements for the initial list.
+    /// While the previous snapshot is still there. No controller announcements for the initial list.
     pub fn listed(&mut self, machine: Option<&str>, panel: &Panel, agents: &[Agent], now: f64) {
-        for a in agents.iter().filter(|a| a.role() == Some(Role::Controller)) {
+        if machine.is_none() {
+            if agents
+                .iter()
+                .any(|a| hub::is_hub(a) && (a.starting || a.state.as_deref() == Some("starting")))
+            {
+                let (since, warned) = self.hub_starting.get_or_insert((now, false));
+                if !*warned && now - *since >= 5. {
+                    *warned = true;
+                    self.say("大主控在等你确认信任目录，要到屏幕上处理");
+                }
+            } else {
+                self.hub_starting = None;
+            }
+        }
+        for a in agents {
+            let hub = machine.is_none() && hub::is_hub(a);
+            if !hub && a.role() != Some(Role::Controller) {
+                continue;
+            }
             // The first poll after the switch can still be catching up with earlier work.
             if a.state_started.is_some_and(|since| since < self.enabled_at) {
                 continue;
             }
-            let Some(old) = panel
+            let old = panel
                 .agents
                 .iter()
-                .find(|old| old.name == a.name && old.instance == a.instance)
-            else {
-                continue;
-            };
+                .find(|old| old.name == a.name && old.instance == a.instance);
             let Some(spell) = panel.spell(a, now) else {
                 continue;
             };
             let waiting = panel.shown(a, now) == Status::Waiting
-                && (panel.shown(old, now) != Status::Waiting
-                    || panel.spell(old, now).as_ref() != Some(&spell));
-            if !waiting && !crate::agents::new_reply(old, a) {
+                && old.is_some_and(|old| {
+                    panel.shown(old, now) != Status::Waiting
+                        || panel.spell(old, now).as_ref() != Some(&spell)
+                });
+            let new_reply = match old {
+                Some(old) => crate::agents::new_reply(old, a),
+                // A newly launched hub can finish a turn between sidebar polls.
+                None => {
+                    hub && panel.shown(a, now) == Status::Idle
+                        && a.turn_started.is_some_and(|t| t >= self.enabled_at)
+                }
+            };
+            if !waiting && !new_reply {
                 continue;
             }
             let key = (machine.map(str::to_owned), spell);
             if let std::collections::hash_map::Entry::Vacant(entry) = self.seen.entry(key) {
                 if waiting {
                     entry.insert(Seen::Taken);
-                    let name = name(machine, panel, a);
-                    self.queue.push_back(Line::Ready(format!(
-                        "{name} 主控在等你批准，要到屏幕上处理"
-                    )));
+                    let name = if hub {
+                        "大主控".to_owned()
+                    } else {
+                        format!("{} 主控", name(machine, panel, a))
+                    };
+                    self.queue
+                        .push_back(Line::Ready(format!("{name}在等你批准，要到屏幕上处理")));
                 } else {
+                    if hub {
+                        self.hub_reply.awaiting_text(&entry.key().1);
+                    }
                     entry.insert(Seen::AwaitingText);
                 }
             }
@@ -206,7 +263,10 @@ impl Reader {
         let Some(a) = panel.agents.iter().find(|a| a.name == spell.name) else {
             return;
         };
-        if a.role() != Some(Role::Controller) || panel.spell(a, now).as_ref() != Some(spell) {
+        let hub = machine.is_none() && hub::is_hub(a);
+        if (!hub && a.role() != Some(Role::Controller))
+            || panel.spell(a, now).as_ref() != Some(spell)
+        {
             return;
         }
         let key = (machine.map(str::to_owned), spell.clone());
@@ -215,6 +275,16 @@ impl Reader {
             && reply.at.is_none_or(|at| at >= self.enabled_at)
         {
             *state = Seen::Taken;
+            if hub {
+                if reply.text.trim().is_empty() {
+                    self.hub_reply.blank(spell);
+                } else {
+                    self.hub_reply.queued(spell);
+                    self.queue
+                        .push_back(Line::Hub(spell.clone(), reply.text.clone()));
+                }
+                return;
+            }
             self.queue.push_back(Line::Reply {
                 name: name(machine, panel, a),
                 text: reply.text.clone(),
@@ -238,6 +308,10 @@ impl Reader {
         }
         match self.queue.pop_front() {
             Some(Line::Ready(line)) => speaker.speak(&line),
+            Some(Line::Hub(spell, line)) => {
+                self.hub_reply.started(&spell);
+                speaker.speak(&line);
+            }
             Some(Line::Reply { name, text }) => {
                 let (send, result) = mpsc::channel();
                 let cancel = Arc::new(AtomicBool::new(false));

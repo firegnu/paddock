@@ -50,6 +50,9 @@ mod sandbox_view;
 #[path = "sidebar_delegates.rs"]
 mod delegates_view;
 
+#[path = "sidebar_ear.rs"]
+mod ear;
+
 #[path = "sidebar_motion.rs"]
 mod cards_motion;
 use cards_motion::{Anchor, CardMotion, Slot};
@@ -1080,7 +1083,17 @@ impl Sidebar {
                 )
             }),
         };
-        let compact = compact_bell(self.width, full_screen, &ui, &words);
+        let ear = self.ear(cx);
+        let available = if ear.is_some() {
+            self.width - ui.scale(COMPACT_BELL + PAUSE_GAP)
+        } else {
+            self.width
+        };
+        // At the minimum width give the optional agent count's space to the ear.
+        let tight = ear.is_some()
+            && self.remote.is_none()
+            && available < head_width(head_start(full_screen), true, &ui, &words);
+        let compact = compact_bell(available, full_screen, &ui, &words);
         let bell = if compact {
             self.small_bell((COMPACT_BELL, COMPACT_BELL), Some(spot), cx)
         } else {
@@ -1111,7 +1124,7 @@ impl Sidebar {
                             .text_color(fg(|t| t.agents_text))
                             .child("Agents"),
                     )
-                    .when(agents > 0, |title| {
+                    .when(agents > 0 && !tight, |title| {
                         title.child(
                             div()
                                 .flex()
@@ -1133,6 +1146,7 @@ impl Sidebar {
             .child(div().flex_1())
             .children(new_workspace)
             .children(pause_all)
+            .children(ear.map(|ear| ear.mr(pause_gap).on_mouse_down(MouseButton::Left, keep)))
             .child(bell.map(move |bell| bell.on_mouse_down(MouseButton::Left, keep)))
         };
         match self.fold {
@@ -1553,6 +1567,7 @@ impl Sidebar {
             // `New Workspace…` from the View menu or the palette opens over the strip too.
             .children(self.editor(window, cx))
             .children(self.switcher(true, cx))
+            .children(self.ear(cx).map(|ear| ear.mb(ui.px(2.0))))
             .child(self.rail_bell(cx).map({
                 let top = ui.px(2.0);
                 move |bell| bell.mt(top)
@@ -2184,9 +2199,7 @@ impl Sidebar {
                 && let Some(voice) = crate::voice_ui::reading(cx)
             {
                 let machine = self.remote.as_ref().map(|link| link.name.as_str());
-                voice
-                    .reader
-                    .listed(machine, &self.listing.panel, agents, now);
+                voice.listed(machine, &self.listing.panel, agents, now);
             }
             if let Some(alive) = self.listing.absorb(update, looking, now) {
                 cx.emit(SidebarEvent::Alive(alive));
@@ -2246,7 +2259,9 @@ impl Sidebar {
                 .absorb_replies_with(&self.replies, |panel, spell, reply| {
                     voice.reader.received(machine, panel, spell, reply, now);
                 });
-            voice.poll();
+            if self.remote.is_none() {
+                changed |= voice.poll(&self.corral, &self.listing.panel);
+            }
         } else {
             changed |= self.listing.absorb_replies(&self.replies);
         }

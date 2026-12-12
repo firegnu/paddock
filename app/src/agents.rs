@@ -171,6 +171,16 @@ pub struct Spell {
     since: Option<u64>,
 }
 
+impl Spell {
+    pub(crate) fn new(a: &Agent) -> Self {
+        Self {
+            name: a.name.clone(),
+            instance: a.instance.clone(),
+            since: a.state_started.map(f64::to_bits),
+        }
+    }
+}
+
 /// For the same instance, before looking at the agent marks the reply read.
 pub(crate) fn new_reply(old: &Agent, a: &Agent) -> bool {
     a.state.as_deref() == Some("idle")
@@ -353,11 +363,7 @@ impl Panel {
     /// The spell an idle or waiting agent is in; `None` in any other state. A waiting agent's card
     /// shows its question; the Inbox shows what it said before asking.
     pub(crate) fn spell(&self, a: &Agent, now: f64) -> Option<Spell> {
-        matches!(self.status(a, now), Status::Idle | Status::Waiting).then(|| Spell {
-            name: a.name.clone(),
-            instance: a.instance.clone(),
-            since: a.state_started.map(f64::to_bits),
-        })
+        matches!(self.status(a, now), Status::Idle | Status::Waiting).then(|| Spell::new(a))
     }
 
     /// The spells whose reply is still to be asked for, now taken as asked: each is asked once,

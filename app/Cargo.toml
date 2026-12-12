@@ -80,10 +80,34 @@ objc2-app-kit = { version = "=0.3.2", default-features = false, features = [
     "NSWindow",
     "NSWorkspace",
 ] }
-# Local speech synthesis for controller replies (P5-205a).
+# Microphone permission and local recording, dictation and speech synthesis (P5-205a/b).
+objc2-av-foundation = { version = "=0.3.2", default-features = false, features = [
+    "std",
+    "block2",
+    "AVCaptureDevice",
+    "AVMediaFormat",
+] }
 objc2-avf-audio = { version = "=0.3.2", default-features = false, features = [
     "std",
+    "block2",
+    "AVAudioBuffer",
+    "AVAudioEngine",
+    "AVAudioFormat",
+    "AVAudioIONode",
+    "AVAudioNode",
+    "AVAudioTime",
+    "AVAudioTypes",
     "AVSpeechSynthesis",
+] }
+objc2-speech = { version = "=0.3.2", default-features = false, features = [
+    "std",
+    "block2",
+    "objc2-avf-audio",
+    "SFSpeechRecognitionRequest",
+    "SFSpeechRecognitionResult",
+    "SFSpeechRecognitionTask",
+    "SFSpeechRecognizer",
+    "SFTranscription",
 ] }
 # The right sidebar's Browser (`browser.rs`, DESIGN P5-28): the system's WKWebView over GPUI's
 # view, and the Foundation types it takes, at the versions the AppKit bindings above lock; and
@@ -91,10 +115,12 @@ objc2-avf-audio = { version = "=0.3.2", default-features = false, features = [
 objc2-foundation = { version = "=0.3.2", default-features = false, features = [
     "std",
     "NSArray",
+    "NSBundle",
     "NSData",
     "NSError",
     "NSFileManager",
     "NSGeometry",
+    "NSLocale",
     "NSString",
     "NSURL",
     "NSURLRequest",

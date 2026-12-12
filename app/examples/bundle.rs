@@ -149,6 +149,10 @@ fn info_plist() -> String {
     <key>LSMinimumSystemVersion</key><string>13.0</string>
     <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
     <key>NSHighResolutionCapable</key><true/>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>Voice listens through the microphone while enabled. Mute the microphone or turn off Voice to stop listening.</string>
+    <key>NSSpeechRecognitionUsageDescription</key>
+    <string>paddock transcribes Mandarin on this Mac and sends the text to your canter voice agent.</string>
     <key>NSAppTransportSecurity</key>
     <dict>
         <key>NSAllowsLocalNetworking</key><true/>
@@ -209,6 +213,24 @@ fn copy_dir(from: &Path, to: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn explains_both_voice_permissions() {
+        let plist = info_plist();
+        for key in [
+            "NSMicrophoneUsageDescription",
+            "NSSpeechRecognitionUsageDescription",
+        ] {
+            let description = plist
+                .split_once(&format!("<key>{key}</key>"))
+                .and_then(|(_, value)| value.trim_start().strip_prefix("<string>"))
+                .and_then(|value| value.split_once("</string>"));
+            assert!(
+                description.is_some_and(|(text, _)| !text.trim().is_empty() && text.is_ascii()),
+                "{key}"
+            );
+        }
+    }
 
     #[test]
     fn selects_first_apple_development_identity() {
