@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>Ear beside the bell</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+button{font:inherit;color:inherit;cursor:pointer;border:0;padding:0}
+</style>
+</helmet>
+<div style="position: relative; width: 1200px; height: 720px; overflow: hidden; background: #0c1514; font-family: -apple-system, 'SF Pro Text', 'Helvetica Neue', sans-serif; color: #dfe9e5; display: flex">
+  <div style="width: 260px; flex-shrink: 0; background: #13211f; display: flex; flex-direction: column">
+    <div style="display: flex; align-items: center; gap: 8px; height: 40px; padding: 0 12px">
+      <span style="width: 11px; height: 11px; border-radius: 6px; background: #ff5f57"></span>
+      <span style="width: 11px; height: 11px; border-radius: 6px; background: #febc2e"></span>
+      <span style="width: 11px; height: 11px; border-radius: 6px; background: #28c840"></span>
+      <span style="margin-left: 10px; font-size: 13px; font-weight: 600">Agents</span>
+      <span style="font-size: 11px; color: #8fa39d">4</span>
+      <span style="margin-left: auto; position: relative; display: flex; gap: 4px">
+        <button aria-label="Listening. Click to mute" style="width: 26px; height: 26px; border-radius: 7px; background: rgba(127,211,191,0.14); box-shadow: 0 0 0 3px rgba(127,211,191,0.10); display: flex; align-items: center; justify-content: center"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#7fd3bf" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8.5a6.5 6.5 0 1 1 13 0c0 6-6 6-6 10a3.5 3.5 0 1 1-7 0"></path><path d="M15 8.5a2.5 2.5 0 0 0-5 0v1a2 2 0 1 1 0 4"></path></svg></button>
+        <button aria-label="Inbox" style="position: relative; width: 26px; height: 26px; border-radius: 7px; background: rgba(255,255,255,0.10); display: flex; align-items: center; justify-content: center"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#dfe9e5" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"></path><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"></path></svg><span style="position: absolute; top: 3px; right: 4px; width: 6px; height: 6px; border-radius: 3px; background: #7fd3bf"></span></button>
+        <span style="position: absolute; top: 32px; right: 18px; white-space: nowrap; padding: 5px 9px; border-radius: 7px; background: #24403b; border: 1px solid rgba(255,255,255,0.10); font-size: 11.5px; color: #dfe9e5; box-shadow: 0 6px 18px rgba(0,0,0,0.4)">Listening · click to mute</span>
+      </span>
+    </div>
+    <div style="margin: 30px 10px 0; height: 64px; border-radius: 10px; background: rgba(255,255,255,0.05)"></div>
+    <div style="margin: 8px 10px 0; height: 64px; border-radius: 10px; background: rgba(255,255,255,0.04)"></div>
+    <div style="margin: 8px 10px 0; height: 64px; border-radius: 10px; background: rgba(255,255,255,0.04)"></div>
+  </div>
+
+  <div style="flex-grow: 1; padding: 36px 40px; box-sizing: border-box; display: flex; flex-direction: column; gap: 18px">
+    <div style="display: flex; flex-direction: column; gap: 6px">
+      <h1 style="margin: 0; font-size: 22px; font-weight: 650">甲：耳朵放在铃铛左边</h1>
+      <p style="margin: 0; font-size: 13.5px; line-height: 1.5; color: #a9bbb5; max-width: 760px">和铃铛一样大的按钮，同一排。Voice 总开关关着时这里什么都没有，标题栏和现在一样。点一下耳朵在“听”和“静音”之间切换。左边是鼠标停在耳朵上的样子。</p>
+    </div>
+
+    <div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px">
+      <div style="padding: 14px 16px; border-radius: 12px; background: #13211f; border: 1px solid rgba(255,255,255,0.06); display: flex; flex-direction: column; gap: 10px">
+        <div style="display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 10px; border-radius: 8px; background: rgba(0,0,0,0.18)">
+          <span style="font-size: 13px; font-weight: 600">Agents</span><span style="font-size: 11px; color: #8fa39d">4</span>
+          <span style="margin-left: auto; width: 26px; height: 26px; border-radius: 7px; background: rgba(255,255,255,0.10); display: flex; align-items: center; justify-content: center"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#dfe9e5" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"></path><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"></path></svg></span>
+        </div>
+        <div style="font-size: 13px; font-weight: 600">关（默认）</div>
+        <div style="font-size: 12.5px; line-height: 1.5; color: #a9bbb5">没有耳朵，和现在的 paddock 一样。</div>
+      </div>
+
+      <div style="padding: 14px 16px; border-radius: 12px; background: #13211f; border: 1px solid rgba(255,255,255,0.06); display: flex; flex-direction: column; gap: 10px">
+        <div style="display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 10px; border-radius: 8px; background: rgba(0,0,0,0.18)">
+          <span style="font-size: 13px; font-weight: 600">Agents</span><span style="font-size: 11px; color: #8fa39d">4</span>
+          <span style="margin-left: auto; display: flex; gap: 4px">
+            <span style="width: 26px; height: 26px; border-radius: 7px; background: rgba(127,211,191,0.14); display: flex; align-items: center; justify-content: center"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#7fd3bf" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8.5a6.5 6.5 0 1 1 13 0c0 6-6 6-6 10a3.5 3.5 0 1 1-7 0"></path><path d="M15 8.5a2.5 2.5 0 0 0-5 0v1a2 2 0 1 1 0 4"></path></svg></span>
+            <span style="width: 26px; height: 26px; border-radius: 7px; background: rgba(255,255,255,0.10); display: flex; align-items: center; justify-content: center"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#dfe9e5" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"></path><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"></path></svg></span>
+          </span>
+        </div>
+        <div style="font-size: 13px; font-weight: 600">在听</div>
+        <div style="font-size: 12.5px; line-height: 1.5; color: #a9bbb5">强调色的耳朵，淡淡的底。安静时不动。</div>
+      </div>
+
+      <div style="padding: 14px 16px; border-radius: 12px; background: #13211f; border: 1px solid rgba(255,255,255,0.06); display: flex; flex-direction: column; gap: 10px">
+        <div style="display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 10px; border-radius: 8px; background: rgba(0,0,0,0.18)">
+          <span style="font-size: 13px; font-weight: 600">Agents</span><span style="font-size: 11px; color: #8fa39d">4</span>
+          <span style="margin-left: auto; display: flex; gap: 4px">
+            <span style="width: 26px; height: 26px; border-radius: 7px; background: rgba(127,211,191,0.22); box-shadow: 0 0 0 4px rgba(127,211,191,0.16); display: flex; align-items: center; justify-content: center"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#a5e6d6" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8.5a6.5 6.5 0 1 1 13 0c0 6-6 6-6 10a3.5 3.5 0 1 1-7 0"></path><path d="M15 8.5a2.5 2.5 0 0 0-5 0v1a2 2 0 1 1 0 4"></path></svg></span>
+            <span style="width: 26px; height: 26px; border-radius: 7px; background: rgba(255,255,255,0.10); display: flex; align-items: center; justify-content: center"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#dfe9e5" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"></path><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"></path></svg></span>
+          </span>
+        </div>
+        <div style="font-size: 13px; font-weight: 600">听到你在说话</div>
+        <div style="font-size: 12.5px; line-height: 1.5; color: #a9bbb5">外圈跟着你的音量一呼一吸；说完停下。系统要求减弱动效时只亮不动。</div>
+      </div>
+
+      <div style="padding: 14px 16px; border-radius: 12px; background: #13211f; border: 1px solid rgba(255,255,255,0.06); display: flex; flex-direction: column; gap: 10px">
+        <div style="display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 10px; border-radius: 8px; background: rgba(0,0,0,0.18)">
+          <span style="font-size: 13px; font-weight: 600">Agents</span><span style="font-size: 11px; color: #8fa39d">4</span>
+          <span style="margin-left: auto; display: flex; gap: 4px">
+            <span style="width: 26px; height: 26px; border-radius: 7px; background: rgba(255,255,255,0.06); display: flex; align-items: center; justify-content: center"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#8fa39d" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8.5a6.5 6.5 0 1 1 13 0c0 6-6 6-6 10a3.5 3.5 0 1 1-7 0"></path><path d="M15 8.5a2.5 2.5 0 0 0-5 0v1a2 2 0 1 1 0 4"></path><path d="M3 3l18 18"></path></svg></span>
+            <span style="width: 26px; height: 26px; border-radius: 7px; background: rgba(255,255,255,0.10); display: flex; align-items: center; justify-content: center"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#dfe9e5" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"></path><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"></path></svg></span>
+          </span>
+        </div>
+        <div style="font-size: 13px; font-weight: 600">静音</div>
+        <div style="font-size: 12.5px; line-height: 1.5; color: #a9bbb5">灰色、划掉的耳朵。一个字都不识别；主控的回复照样念。</div>
+      </div>
+    </div>
+
+    <div style="padding: 12px 16px; border-radius: 12px; background: rgba(255,255,255,0.03); border: 1px dashed rgba(255,255,255,0.10); font-size: 12.5px; line-height: 1.55; color: #a9bbb5">paddock 自己在念回复时（这时不听），耳朵照“在听”的样子画，不另加一种：念完就接着听，用户分不出差别也没关系。左侧栏收成窄条时，耳朵排在铃铛上面。</div>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1200,"height":720}}'>
+class Component extends DCLogic {
+  renderVals() {
+    return {};
+  }
+}
+</script>
+</body>
+</html>

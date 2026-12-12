@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>Floating voice capsule</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+button{font:inherit;color:inherit;cursor:pointer;border:0;padding:0}
+</style>
+</helmet>
+<div style="position: relative; width: 1200px; height: 720px; overflow: hidden; background: #0c1514; font-family: -apple-system, 'SF Pro Text', 'Helvetica Neue', sans-serif; color: #dfe9e5; display: flex">
+  <div style="width: 260px; flex-shrink: 0; background: #13211f; display: flex; flex-direction: column">
+    <div style="display: flex; align-items: center; gap: 8px; height: 40px; padding: 0 12px">
+      <span style="width: 11px; height: 11px; border-radius: 6px; background: #ff5f57"></span>
+      <span style="width: 11px; height: 11px; border-radius: 6px; background: #febc2e"></span>
+      <span style="width: 11px; height: 11px; border-radius: 6px; background: #28c840"></span>
+      <span style="margin-left: 10px; font-size: 13px; font-weight: 600">Agents</span>
+      <span style="font-size: 11px; color: #8fa39d">4</span>
+      <span style="margin-left: auto; width: 26px; height: 26px; border-radius: 7px; background: rgba(255,255,255,0.10); display: flex; align-items: center; justify-content: center"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#dfe9e5" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"></path><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"></path></svg></span>
+    </div>
+    <div style="margin: 30px 10px 0; height: 64px; border-radius: 10px; background: rgba(255,255,255,0.05)"></div>
+    <div style="margin: 8px 10px 0; height: 64px; border-radius: 10px; background: rgba(255,255,255,0.04)"></div>
+  </div>
+
+  <div style="position: relative; flex-grow: 1; margin: 8px; border-radius: 12px; background: #0f1a19; border: 1px solid rgba(255,255,255,0.06); padding: 34px 36px; box-sizing: border-box; display: flex; flex-direction: column; gap: 16px">
+    <div style="display: flex; flex-direction: column; gap: 6px">
+      <h1 style="margin: 0; font-size: 22px; font-weight: 650">乙：终端底部中间浮着一颗胶囊</h1>
+      <p style="margin: 0; font-size: 13.5px; line-height: 1.5; color: #a9bbb5; max-width: 760px">比甲显眼，还能写字：说明在听、在念谁的回复。代价是压在终端内容上面，窗口窄时会挡字。点胶囊切换静音。总开关关着时没有胶囊。</p>
+    </div>
+
+    <div style="display: flex; flex-direction: column; gap: 12px; margin-top: 6px">
+      <div style="display: flex; align-items: center; gap: 18px">
+        <span style="width: 150px; font-size: 13px; font-weight: 600">在听</span>
+        <button aria-label="Listening. Click to mute" style="display: inline-flex; align-items: center; gap: 8px; height: 32px; padding: 0 14px 0 10px; border-radius: 16px; background: #1a2c29; border: 1px solid rgba(127,211,191,0.30); box-shadow: 0 8px 24px rgba(0,0,0,0.45)"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#7fd3bf" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8.5a6.5 6.5 0 1 1 13 0c0 6-6 6-6 10a3.5 3.5 0 1 1-7 0"></path><path d="M15 8.5a2.5 2.5 0 0 0-5 0v1a2 2 0 1 1 0 4"></path></svg><span style="font-size: 12.5px; color: #dfe9e5">Listening</span></button>
+      </div>
+      <div style="display: flex; align-items: center; gap: 18px">
+        <span style="width: 150px; font-size: 13px; font-weight: 600">听到你在说话</span>
+        <span style="display: inline-flex; align-items: center; gap: 8px; height: 32px; padding: 0 14px 0 10px; border-radius: 16px; background: #1d3531; border: 1px solid rgba(127,211,191,0.45); box-shadow: 0 8px 24px rgba(0,0,0,0.45)"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#a5e6d6" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8.5a6.5 6.5 0 1 1 13 0c0 6-6 6-6 10a3.5 3.5 0 1 1-7 0"></path><path d="M15 8.5a2.5 2.5 0 0 0-5 0v1a2 2 0 1 1 0 4"></path></svg><span style="display: inline-flex; align-items: center; gap: 3px"><span style="width: 3px; height: 6px; border-radius: 2px; background: #7fd3bf"></span><span style="width: 3px; height: 12px; border-radius: 2px; background: #7fd3bf"></span><span style="width: 3px; height: 16px; border-radius: 2px; background: #7fd3bf"></span><span style="width: 3px; height: 9px; border-radius: 2px; background: #7fd3bf"></span><span style="width: 3px; height: 5px; border-radius: 2px; background: #7fd3bf"></span></span></span>
+      </div>
+      <div style="display: flex; align-items: center; gap: 18px">
+        <span style="width: 150px; font-size: 13px; font-weight: 600">paddock 在念</span>
+        <span style="display: inline-flex; align-items: center; gap: 8px; height: 32px; padding: 0 6px 0 10px; border-radius: 16px; background: #1a2c29; border: 1px solid rgba(255,255,255,0.12); box-shadow: 0 8px 24px rgba(0,0,0,0.45)"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#dfe9e5" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 5 6 9H3v6h3l5 4z"></path><path d="M15.5 8.5a5 5 0 0 1 0 7"></path><path d="M18.5 5.5a9 9 0 0 1 0 13"></path></svg><span style="font-size: 12.5px; color: #dfe9e5">Reading ranch’s reply</span><span style="height: 22px; padding: 0 8px; border-radius: 11px; background: rgba(255,255,255,0.08); font-size: 11.5px; color: #a9bbb5; display: inline-flex; align-items: center">Stop ⌥⌘S</span></span>
+      </div>
+      <div style="display: flex; align-items: center; gap: 18px">
+        <span style="width: 150px; font-size: 13px; font-weight: 600">静音</span>
+        <button aria-label="Muted. Click to unmute" style="display: inline-flex; align-items: center; gap: 8px; height: 32px; padding: 0 14px 0 10px; border-radius: 16px; background: #1a2c29; border: 1px solid rgba(255,255,255,0.10); box-shadow: 0 8px 24px rgba(0,0,0,0.45)"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#8fa39d" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8.5a6.5 6.5 0 1 1 13 0c0 6-6 6-6 10a3.5 3.5 0 1 1-7 0"></path><path d="M15 8.5a2.5 2.5 0 0 0-5 0v1a2 2 0 1 1 0 4"></path><path d="M3 3l18 18"></path></svg><span style="font-size: 12.5px; color: #a9bbb5">Muted · click to unmute</span></button>
+      </div>
+    </div>
+
+    <div style="display: flex; flex-direction: column; gap: 12px; margin-top: 8px">
+      <div style="width: 68%; height: 8px; border-radius: 4px; background: rgba(255,255,255,0.06)"></div>
+      <div style="width: 52%; height: 8px; border-radius: 4px; background: rgba(255,255,255,0.06)"></div>
+      <div style="width: 61%; height: 8px; border-radius: 4px; background: rgba(255,255,255,0.06)"></div>
+    </div>
+
+    <button aria-label="Listening. Click to mute" style="position: absolute; left: 50%; bottom: 22px; transform: translateX(-50%); display: inline-flex; align-items: center; gap: 8px; height: 32px; padding: 0 14px 0 10px; border-radius: 16px; background: #1a2c29; border: 1px solid rgba(127,211,191,0.30); box-shadow: 0 8px 24px rgba(0,0,0,0.45)"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#7fd3bf" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8.5a6.5 6.5 0 1 1 13 0c0 6-6 6-6 10a3.5 3.5 0 1 1-7 0"></path><path d="M15 8.5a2.5 2.5 0 0 0-5 0v1a2 2 0 1 1 0 4"></path></svg><span style="font-size: 12.5px; color: #dfe9e5">Listening</span></button>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1200,"height":720}}'>
+class Component extends DCLogic {
+  renderVals() {
+    return {};
+  }
+}
+</script>
+</body>
+</html>
