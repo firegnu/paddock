@@ -1,4 +1,4 @@
-//! Standalone v1 peer for the pipe and lock tests. Only synthetic data.
+//! Standalone peer for the pipe and lock tests. Only synthetic data.
 use std::io::{self, Read, Write};
 
 fn send(kind: u32, id: u32, data: &[u8]) {
@@ -41,20 +41,26 @@ fn main() {
         .unwrap();
     }
     let fault = name.strip_suffix(mode).unwrap_or("");
-    match fault {
+    let ready: &[u8] = match fault {
         "missing-" => {
             send(8, 0, b"missing_files");
             std::process::exit(1);
         }
-        "exit-" => return,
-        "version-" => {
-            send(4, 0, &2u32.to_le_bytes());
-            return;
+        "invalid-" => {
+            send(8, 0, b"invalid_voiceprint");
+            std::process::exit(1);
         }
-        _ => {}
-    }
+        "exit-" => return,
+        "version-" => &[3, 0, 0, 0],
+        "v2-" | "unexpected-" => &[2, 0, 0, 0],
+        "enrolled-" | "reject-" | "unknown-" | "empty-" => &[2, 0, 0, 0, 1, 0, 0, 0],
+        "v1-flag-" => &[1, 0, 0, 0, 1, 0, 0, 0],
+        "zero-flag-" => &[2, 0, 0, 0, 0, 0, 0, 0],
+        "short-flag-" => &[2, 0, 0, 0, 1],
+        _ => &[1, 0, 0, 0],
+    };
     io::stderr().write_all(&vec![b'x'; 256 * 1024]).unwrap();
-    send(4, 0, &1u32.to_le_bytes());
+    send(4, 0, ready);
     if fault == "hang-" {
         std::thread::sleep(std::time::Duration::from_secs(10));
         return;
@@ -70,6 +76,11 @@ fn main() {
             "crash-" => return,
             "busy-" => send(8, id, b"busy"),
             _ if word(0) == 3 => send(7, id, &[]),
+            "reject-" if id == 1 => send(9, id, b"no_speech"),
+            "reject-" if id == 2 => send(9, id, b"speaker_mismatch"),
+            "unexpected-" | "legacy-" => send(9, id, b"speaker_mismatch"),
+            "unknown-" => send(9, id, b"mismatch"),
+            "empty-" => send(9, id, b""),
             _ if mode == "asr" => {
                 assert_eq!(word(0), 1);
                 send(6, id, b"ok");

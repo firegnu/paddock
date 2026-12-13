@@ -1,4 +1,4 @@
-//! The v1 pipe protocol. Each side owns a separate child and a single request slot.
+//! The v1/v2 pipe protocol. Each side owns a separate child and a single request slot.
 use std::{
     io::{self, Read, Write},
     path::Path,
@@ -16,6 +16,7 @@ const PCM: u32 = 5;
 const DONE: u32 = 6;
 const CANCELLED: u32 = 7;
 const FAILED: u32 = 8;
+const REJECTED: u32 = 9;
 
 #[derive(Debug, PartialEq)]
 struct Frame(u32, u32, Vec<u8>);
@@ -28,18 +29,19 @@ impl Frame {
             Ok::<_, io::Error>(u32::from_le_bytes(bytes))
         };
         let (kind, id, len) = (word()?, word()?, word()?);
-        if !(READY..=FAILED).contains(&kind) || len > 1_048_576 {
+        if !(READY..=REJECTED).contains(&kind) || len > 1_048_576 {
             return Err(io::ErrorKind::InvalidData.into());
         }
         let mut data = vec![0; len as usize];
         input.read_exact(&mut data)?;
         let valid = match kind {
-            READY => id == 0 && data == 1u32.to_le_bytes(),
+            READY => id == 0 && matches!(&data[..], [1 | 2, 0, 0, 0] | [2, 0, 0, 0, 1, 0, 0, 0]),
             PCM => id != 0 && len != 0 && len.is_multiple_of(2),
             DONE => id != 0 && str::from_utf8(&data).is_ok(),
             CANCELLED => id != 0 && len == 0,
             FAILED if id == 0 => true,
             FAILED => matches!(&data[..], b"busy" | b"inference" | b"invalid_request"),
+            REJECTED => id != 0 && matches!(&data[..], b"no_speech" | b"speaker_mismatch"),
             _ => false,
         };
         if !valid {
@@ -70,6 +72,9 @@ pub(crate) enum Mode {
 pub(crate) enum Event {
     Pcm(Vec<u8>),
     Done(String),
+    NoSpeech,
+    SpeakerMismatch,
+    InvalidVoiceprint,
     Failed,
 }
 
@@ -176,6 +181,7 @@ pub(crate) struct Engine {
     id: u32,
     progress: Instant,
     pcm: bool,
+    voiceprint: bool,
 }
 
 impl Engine {
@@ -193,6 +199,7 @@ impl Engine {
             id: 0,
             progress,
             pcm: false,
+            voiceprint: false,
         }
     }
 
@@ -206,6 +213,10 @@ impl Engine {
 
     pub fn ready(&self) -> bool {
         self.enabled() && self.stage == Stage::Ready
+    }
+
+    pub fn voiceprint(&self) -> bool {
+        self.voiceprint
     }
 
     pub fn request(&mut self, data: Vec<u8>, now: Instant) -> bool {
@@ -255,6 +266,8 @@ impl Engine {
         self.pipes.as_ref()?;
         loop {
             let timeout = match self.stage {
+                // Core ML may compile the speaker model on the first ASR launch.
+                Stage::Starting if self.mode == Mode::Asr => 120,
                 Stage::Starting => 30,
                 Stage::Running => 3,
                 Stage::Cancelling => 5,
@@ -270,13 +283,22 @@ impl Engine {
             };
             let Frame(kind, id, data) = frame;
             if self.stage == Stage::Starting {
-                if kind != READY {
+                if self.mode == Mode::Asr
+                    && kind == FAILED
+                    && id == 0
+                    && data == b"invalid_voiceprint"
+                {
+                    self.pipes = None;
+                    return Some(Event::InvalidVoiceprint);
+                }
+                if kind != READY || self.mode == Mode::Tts && data.len() != 4 {
                     break;
                 }
+                self.voiceprint = data.len() == 8;
                 self.stage = Stage::Ready;
                 continue;
             }
-            if id == 0 || id > self.id {
+            if id == 0 || id > self.id || kind == REJECTED && !self.voiceprint {
                 break;
             }
             if id < self.id || self.stage == Stage::Ready {
@@ -286,7 +308,7 @@ impl Engine {
                 break;
             }
             if self.stage == Stage::Cancelling {
-                if matches!(kind, DONE | FAILED | CANCELLED) {
+                if matches!(kind, DONE | FAILED | REJECTED | CANCELLED) {
                     self.stage = Stage::Ready;
                 }
                 continue;
@@ -302,6 +324,14 @@ impl Engine {
                     return Some(Event::Done(
                         String::from_utf8(data).expect("validated DONE"),
                     ));
+                }
+                REJECTED => {
+                    self.stage = Stage::Ready;
+                    return Some(if data == b"no_speech" {
+                        Event::NoSpeech
+                    } else {
+                        Event::SpeakerMismatch
+                    });
                 }
                 FAILED => {
                     self.stage = Stage::Ready;

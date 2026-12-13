@@ -1,7 +1,9 @@
 use super::*;
 use crate::voice::{
-    engine::{Mode, tests::Fake},
-    listen::Transcript,
+    Reader,
+    engine::{self, Mode, tests::Fake},
+    listen::{Audio, Transcript},
+    tests::Fake as Speaker,
 };
 
 #[derive(Default)]
@@ -63,6 +65,228 @@ impl Listening<Mic> {
         });
         self.tick(now);
         self.poll(now)
+    }
+}
+
+#[test]
+fn invalid_voiceprint_switches_to_apple_and_speaks_once_across_restarts() {
+    let program = engine::tests::fake_program("invalid-asr");
+    for first in [true, false] {
+        let engine = Engine::open(program.to_str().unwrap(), Mode::Asr);
+        let input = Listening::new(Mic::default(), engine);
+        let mut audio = Audio::new(Speaker::default(), input);
+        let mut reader = Reader::default();
+        let start = Instant::now();
+        while !audio.input.mic.apple {
+            assert!(start.elapsed() < Duration::from_secs(3));
+            assert!(audio.poll(&mut reader, "").is_none());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        if first {
+            assert_eq!(audio.speaker.heard, ["声纹文件读不了，请重新录声纹。"]);
+        } else {
+            assert!(audio.speaker.heard.is_empty());
+        }
+    }
+    engine::wait_for_exit();
+}
+
+#[test]
+fn voiceprint_rejection_clears_the_recording_without_apple_or_replay() {
+    for reason in ["no_speech", "speaker_mismatch"] {
+        let (engine, child) = Fake::new(Mode::Asr);
+        child.ready_v2(true);
+        let mut input = Listening::new(Mic::default(), engine);
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        input.step(at(100), true);
+        input.step(at(700), false);
+        child.request(1);
+        child.reject(1, reason);
+        assert!(input.step(at(800), false).is_none());
+        assert!(input.mic.retried.is_empty());
+        assert!(!input.mic.apple);
+        assert_eq!(input.flashing(at(800)), reason == "speaker_mismatch");
+        assert_eq!(input.flashing(at(1399)), reason == "speaker_mismatch");
+        assert!(!input.flashing(at(1400)));
+        child.quiet();
+
+        for n in 1..=10 {
+            input.step(at(800 + n * 100), true);
+        }
+        input.step(at(2400), false);
+        assert_eq!(child.request(2).len(), 11 * 3200);
+        child.done(2, "继续。");
+        let Some(Heard::Words(line)) = input.step(at(2800), false) else {
+            panic!()
+        };
+        assert_eq!(line.first, at(800));
+        assert_eq!(line.text, "继续。");
+    }
+}
+
+#[test]
+fn voiceprint_late_rejection_after_continuation_does_not_flash_or_drop_new_speech() {
+    let (engine, child) = Fake::new(Mode::Asr);
+    child.ready_v2(true);
+    let mut input = Listening::new(Mic::default(), engine);
+    let start = Instant::now();
+    let at = |ms| start + Duration::from_millis(ms);
+    input.step(at(100), true);
+    input.step(at(700), false);
+    child.request(1);
+    input.step(at(800), true);
+    child.cancelled(1);
+    child.reject(1, "speaker_mismatch");
+    for n in 9..=16 {
+        input.step(at(n * 100), true);
+        assert!(!input.flashing(at(n * 100)));
+    }
+    input.step(at(2200), false);
+    child.request(2);
+    child.done(2, "可以继续。");
+    let Some(Heard::Words(line)) = input.step(at(2600), false) else {
+        panic!()
+    };
+    assert_eq!(line.first, start);
+    assert_eq!(line.text, "可以继续。");
+}
+
+#[test]
+fn voiceprint_filters_only_filler_phrases_and_never_filters_apple_or_unenrolled_text() {
+    for (enrolled, apple, text, filtered) in [
+        (Some(true), false, "嗯", true),
+        (Some(true), false, "  啊，呃、哦…「唔」！\n", true),
+        (Some(true), false, "嗯, ... 啊?!", true),
+        (Some(true), false, "嗯，可以。", false),
+        (Some(true), false, "那个。", false),
+        (Some(true), true, "嗯。", false),
+        (Some(false), false, "嗯。", false),
+        (None, false, "嗯。", false),
+    ] {
+        let (engine, child) = Fake::new(Mode::Asr);
+        match enrolled {
+            Some(enabled) => child.ready_v2(enabled),
+            None => child.ready(),
+        }
+        let mut input = Listening::new(Mic::default(), engine);
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let chunks = if apple || enrolled != Some(true) {
+            1
+        } else {
+            10
+        };
+        for n in 1..=chunks {
+            input.step(at(n * 100), true);
+        }
+        input.step(at(1600), false);
+        child.request(1);
+        if apple {
+            child.fail(1);
+            input.mic.answer = Some(text.into());
+        } else {
+            child.done(1, text);
+        }
+        let heard = input.step(at(4000), false);
+        if filtered {
+            assert!(heard.is_none(), "{text}");
+        } else {
+            assert!(
+                matches!(heard, Some(Heard::Words(line)) if line.text == text),
+                "{text}"
+            );
+        }
+        assert_eq!(input.flashing(at(4000)), filtered, "{text}");
+    }
+}
+
+#[test]
+fn voiceprint_short_replies_use_voiced_time_and_start_within_ten_seconds_of_reopening() {
+    use crate::voice::Speaker as _;
+    for (reply_ms, voiced_ms, text, accepted) in [
+        (None, 999, "好。", false),
+        (None, 1000, "行。", true),
+        (Some(0), 300, "可以。", true),
+        (Some(2500), 300, "好。", true),
+        (Some(5000), 300, "对。", true),
+        (Some(9999), 300, "行。", true),
+        (Some(10000), 300, "可以。", false),
+        (Some(11000), 1000, "可以。", true),
+        (Some(500), 300, "嗯。", false),
+    ] {
+        let (engine, child) = Fake::new(Mode::Asr);
+        child.ready_v2(true);
+        let mut audio = Audio::new(Speaker::default(), Listening::new(Mic::default(), engine));
+        let mut reader = Reader::default();
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        if reply_ms.is_some() {
+            audio.speak("继续吗？");
+            audio.poll_at(&mut reader, "", start);
+            audio.speaker.stop();
+            audio.poll_at(&mut reader, "", start);
+            audio.poll_at(&mut reader, "", at(999));
+            assert!(!audio.input.mic.open);
+            audio.poll_at(&mut reader, "", at(1000));
+            assert!(audio.input.mic.open);
+        }
+        let first = at(1000 + reply_ms.unwrap_or(0));
+        // A pause in the middle doesn't count towards the one second of speech.
+        let mut end = first;
+        for (ms, voiced) in [(100, true), (400, false), (voiced_ms - 100, true)] {
+            let start = end;
+            end += Duration::from_millis(ms);
+            audio.input.mic.chunks.push(Chunk {
+                start,
+                end,
+                voiced,
+                pcm: vec![u8::from(voiced); ms as usize * 32],
+            });
+            assert!(audio.poll_at(&mut reader, "", end).is_none());
+        }
+        audio.poll_at(&mut reader, "", end + SILENCE);
+        child.request(1);
+        child.done(1, text);
+        let now = end + Duration::from_secs(1);
+        let line = audio.poll_at(&mut reader, "", now);
+        assert_eq!(
+            line,
+            accepted.then(|| Transcript {
+                text: text.into(),
+                first
+            }),
+            "{reply_ms:?}, {voiced_ms}, {text}"
+        );
+        assert_eq!(audio.input.flashing(now), !accepted);
+        assert!(audio.input.mic.retried.is_empty());
+    }
+}
+
+#[test]
+fn voiceprint_short_reply_window_stays_closed_if_playback_never_starts() {
+    use crate::voice::Speaker as _;
+    for cancel in [false, true] {
+        let (engine, child) = Fake::new(Mode::Asr);
+        child.ready_v2(true);
+        let mut audio = Audio::new(Speaker::default(), Listening::new(Mic::default(), engine));
+        let mut reader = Reader::default();
+        audio.speak("没能开播");
+        audio.speaker.stop();
+        if cancel {
+            reader.stop(&mut audio);
+        }
+        let timeout = Instant::now() + Duration::from_secs(10);
+        audio.poll_at(&mut reader, "", timeout);
+        let start = timeout + Duration::from_secs(1);
+        audio.poll_at(&mut reader, "", start);
+        audio.input.step(start + Duration::from_millis(100), true);
+        audio.input.step(start + Duration::from_millis(700), false);
+        child.request(1);
+        child.done(1, "可以。");
+        let now = start + Duration::from_millis(1100);
+        assert!(audio.poll_at(&mut reader, "", now).is_none());
+        assert!(audio.input.flashing(now));
     }
 }
 

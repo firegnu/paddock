@@ -1,7 +1,10 @@
 //! Energy-gated whole-phrase recognition. Only the tap supplies audio and its timestamp.
 use super::{Heard, Input, MAX_READING_DELAY, Phrase};
 use crate::voice::engine::{Engine, Event};
-use std::time::{Duration, Instant};
+use std::{
+    sync::atomic::{AtomicBool, Ordering},
+    time::{Duration, Instant},
+};
 
 pub(crate) struct Chunk {
     pub start: Instant,
@@ -19,7 +22,24 @@ pub(crate) trait Source: Input {
 
 const BYTES_PER_SECOND: usize = 32_000;
 const SILENCE: Duration = Duration::from_millis(600);
+const SHORT_SPEECH: Duration = Duration::from_secs(1);
+const REPLY_WINDOW: Duration = Duration::from_secs(10);
 pub(in crate::voice::listen) const REPEAT: &str = "没听清，请再说一遍。";
+
+fn only_fillers(text: &str) -> bool {
+    let mut found = false;
+    for c in text.chars() {
+        if matches!(c, '嗯' | '啊' | '呃' | '哦' | '唔') {
+            found = true;
+        } else if !c.is_whitespace()
+            && !c.is_ascii_punctuation()
+            && !"，。！？、；：…—“”‘’「」『』（）《》〈〉【】〔〕·～．".contains(c)
+        {
+            return false;
+        }
+    }
+    found
+}
 
 #[derive(Default, PartialEq)]
 enum State {
@@ -36,6 +56,7 @@ struct Utterance {
     pcm: Vec<u8>,
     state: State,
     apple: bool,
+    voiced: Duration,
     last: Option<Instant>,
     // A cut commits the submitted prefix. Keep recording the suffix while it runs.
     cut: usize,
@@ -48,6 +69,8 @@ pub(crate) struct Listening<M> {
     engine: Engine,
     words: Utterance,
     result: Option<Event>,
+    reopened: Option<Instant>,
+    flash_until: Option<Instant>,
 }
 
 impl<M> Listening<M> {
@@ -57,7 +80,13 @@ impl<M> Listening<M> {
             engine,
             words: Utterance::default(),
             result: None,
+            reopened: None,
+            flash_until: None,
         }
+    }
+
+    pub fn flashing(&self, now: Instant) -> bool {
+        self.flash_until.is_some_and(|until| now < until)
     }
 }
 
@@ -69,9 +98,15 @@ impl<M: Source> Listening<M> {
         self.result = None;
     }
 
+    fn reject_voice(&mut self, now: Instant) {
+        self.clear();
+        self.flash_until = Some(now + Duration::from_millis(600));
+    }
+
     fn append(&mut self, chunk: Chunk, now: Instant) {
         let words = &mut self.words;
         if chunk.voiced {
+            words.voiced += chunk.end.duration_since(chunk.start);
             if words.phrase.first.is_none() {
                 words.phrase.first = Some(chunk.start);
                 // During warm-up Apple handles actual speech. Don't request Speech access
@@ -148,6 +183,7 @@ impl<M: Source> Listening<M> {
                     return Err(REPEAT);
                 }
                 if quiet {
+                    words.apple = true;
                     words.state = State::Retry(now);
                 }
             }
@@ -176,7 +212,18 @@ impl<M: Source> Listening<M> {
             }
             words.phrase.changed = Some(last);
             let heard = words.phrase.heard(now, false);
-            if matches!(heard, Some(Heard::Words(_))) {
+            if let Some(Heard::Words(line)) = &heard {
+                // A continuation can still replace a short or hesitant first result.
+                let reply = self
+                    .reopened
+                    .is_some_and(|start| (start..start + REPLY_WINDOW).contains(&line.first));
+                if self.engine.voiceprint()
+                    && !words.apple
+                    && (only_fillers(&line.text) || words.voiced < SHORT_SPEECH && !reply)
+                {
+                    self.reject_voice(now);
+                    return Ok(None);
+                }
                 self.clear();
             }
             return Ok(heard);
@@ -186,12 +233,26 @@ impl<M: Source> Listening<M> {
 }
 
 impl<M: Source> Input for Listening<M> {
-    fn tick(&mut self, now: Instant) {
-        if let Some(event) = self.engine.poll(now)
-            && self.words.state == State::Waiting
-        {
-            self.result = Some(event);
+    fn tick(&mut self, now: Instant) -> Option<&'static str> {
+        let event = self.engine.poll(now)?;
+        if event == Event::InvalidVoiceprint {
+            static WARNED: AtomicBool = AtomicBool::new(false);
+            return (!WARNED.swap(true, Ordering::Relaxed))
+                .then_some("声纹文件读不了，请重新录声纹。");
         }
+        if self.words.state == State::Waiting {
+            // Drop the rejected recording before appending any freshly captured speech.
+            match event {
+                Event::NoSpeech => self.clear(),
+                Event::SpeakerMismatch => self.reject_voice(now),
+                _ => self.result = Some(event),
+            }
+        }
+        None
+    }
+
+    fn after_speech(&mut self, now: Instant) {
+        self.reopened = Some(now);
     }
 
     fn poll(&mut self, now: Instant) -> Option<Heard> {
@@ -233,6 +294,8 @@ impl<M: Source> Input for Listening<M> {
 
     fn close(&mut self) {
         self.clear();
+        self.reopened = None;
+        self.flash_until = None;
         self.mic.close();
     }
 }
