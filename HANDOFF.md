@@ -15,7 +15,7 @@
 - 语音（P5-205a）：本机配置 12-13 是 `read_replies_aloud = false`（Settings › Voice 关着），另加了 `voice_engine = "~/.local/bin/paddock-voice"`（P5-207a，开 Voice 时走本机语音；删掉这行就回到苹果）。每条摘要跑一次 `canter exec`，在 canter 里留一个会话（标签 `purpose=paddock-voice`，canter 30 天自动清），`canter stats` 里会看到。几个 paddock 窗口进程靠 `~/.config/paddock/voice.lock` 只让一个出声。
 - 语音输入（P5-205b）：本机中文识别要先在系统设置 Keyboard › Dictation 打开听写（语言含 Chinese (Mandarin – China mainland)），没开会念“请在系统设置的键盘里打开听写”。语音大主控是 corral agent `voice/hub`（`--label voice=hub`，`canter --yolo`，工作目录 `~/.config/paddock/voice/`，规矩 `AGENTS.md` 由 paddock 从 `app/assets/voice/AGENTS.md` 写入，大主控要重开才读到新规矩）；paddock 只开它、从不停它。给 canter 送话要 corral c21fb1f（ranch R59）或更新，更早的每句都误报 `not_delivered`，paddock 会念「无法确认大主控收到这句话」。静音状态是 `~/.config/paddock/voice.muted` 文件（有就是静音，跨窗口、跨重启）。
 - 本机语音模型（P5-207 调研，还没接进 paddock）：`~/Developer/personal_projs/paddock-worktrees/.voice-lab/`，约 21 GiB，不进仓库。里面有 speech-swift v0.0.30、sherpa-onnx v2.0.4 的发行包，选定的 Qwen3-ASR 0.6B 8bit、Qwen3-TTS 0.6B CustomVoice BF16（Serena），落选模型，试听和实测结果。用法、版本和离线加载的坑见 `docs/调研/P5-207-语音识别和播报改用本机模型.md`。用户说暂时不删；落选模型以后可以清。
-- 本机推理程序 paddock-voice（P5-207a 调用它）：`~/.local/bin/paddock-voice` 指向 1.0.4，保留 1.0.3 可退回（怎么退回照 `~/Developer/personal_projs/paddock-voice` 仓库的说明，那边由它自己的主控管）；模型约 3.3 GB 在 `~/.local/share/paddock-voice/models/`。paddock 只照它的 `docs/协议.md` v1 调用。
+- 本机推理程序 paddock-voice（P5-207a 调用它）：`~/.local/bin/paddock-voice` 指向 1.0.4，保留 1.0.3 可退回；2.0.0（协议 v2，带声纹）已装在 `~/.local/share/paddock-voice/2.0.0/`，声纹已录，但 paddock 接好 v2（P5-207b）之前不要切过去，现在的 paddock 只认 v1，切了会全部退回苹果。退回旧版照 `~/Developer/personal_projs/paddock-voice` 仓库的说明，那边由它自己的主控管；模型约 3.3 GB 在 `~/.local/share/paddock-voice/models/`。paddock 只照它的 `docs/协议.md` v1 调用。
 - 本机配置 `~/.config/paddock/config.toml`：写着 `frame_opacity = 2`（默认已是 0，Settings 点 `Reset to 0%` 才跟默认）；有一台 `[[machines]]`（见下面 5090）。
 - paddock 从程序坞打开时用 `$SHELL -l -c` 取 PATH，不读 `~/.zshrc`：只加在 `.zshrc` 里的 PATH，paddock 和它起的 corral 都看不到。kimi 的 `~/.kimi-code/bin` 11-03 已从 `~/.zshrc` 挪到 `~/.zprofile` 末尾（P5-196，两份备份 `*.bak-20261103-171855`）；kimi 升级若又往 `.zshrc` 加这一行，删掉即可。
 - 种类真图标在 `~/.config/paddock/icons/`（来源见同目录 `SOURCES.txt`），不进仓库；没有时退回仓库里的单色剪影。其中 `canter.svg` 是 rein Dock 图标的白底黑马蹄（P5-204，rein/main 为用户画的）；之前的绿底小马在废纸篓 `canter-pony-P5-198.svg`。
@@ -54,7 +54,7 @@
 - `docs/任务/P5-146-把终端拆出去做自己的终端.md`（优先：低）：长期想法。
 - `docs/任务/P5-149-终端按命令分段.md`（优先：低）：不排期。
 - `docs/任务/P5-206-语音全屏波形.md`（优先：低）：像 Jarvis 那样在整个屏幕上显示语音波形，不限在 paddock 窗口；等 P5-205b 用顺了再定范围、出样稿。
-- `docs/任务/P5-207b-声纹闸门和只有语气词的结果.md`：paddock 接 paddock-voice 声纹（「不是本人」丢掉）、只有语气词的结果丢掉、耳朵闪灰。12-13 已把声纹要求交给 paddock-voice/main；等它的协议 v2 定了、装好，补齐要做的和验收，给用户看过再提交。
+- `docs/任务/P5-207b-声纹闸门和只有语气词的结果.md`：paddock 接 paddock-voice 声纹（「不是本人」丢掉）、只有语气词的结果丢掉、耳朵闪灰。12-13 已把声纹要求交给 paddock-voice/main；paddock-voice V2 已合并、2.0.0 已装、声纹已录，草稿已补 v2 要点；等用户定短话界线、窗口、闪灰范围和验收，给用户看过再提交。
 
 ## 已知没修的（不主动追，碰到再看）
 
