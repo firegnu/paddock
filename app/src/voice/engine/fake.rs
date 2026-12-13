@@ -1,0 +1,84 @@
+//! Standalone v1 peer for the pipe and lock tests. Only synthetic data.
+use std::io::{self, Read, Write};
+
+fn send(kind: u32, id: u32, data: &[u8]) {
+    let mut out = io::stdout().lock();
+    for word in [kind, id, data.len() as u32] {
+        out.write_all(&word.to_le_bytes()).unwrap();
+    }
+    out.write_all(data).unwrap();
+    out.flush().unwrap();
+}
+
+fn main() {
+    let args: Vec<_> = std::env::args().collect();
+    let program = std::path::Path::new(&args[0]);
+    let name = program.file_name().unwrap().to_str().unwrap();
+    let mode = &args[1];
+    assert_eq!(args[2], "--models");
+    assert_eq!(
+        std::path::Path::new(&args[3]),
+        std::env::home_dir()
+            .unwrap()
+            .join(".local/share/paddock-voice/models")
+    );
+    if mode == "tts" {
+        assert_eq!(args[4..], ["--speaker", "serena", "--effects", "on"]);
+    } else {
+        assert_eq!(mode, "asr");
+        assert_eq!(args.len(), 4);
+    }
+    if name == "lock" {
+        writeln!(
+            std::fs::File::options()
+                .append(true)
+                .create(true)
+                .open(program.with_extension(mode))
+                .unwrap(),
+            "{}",
+            std::process::id()
+        )
+        .unwrap();
+    }
+    let fault = name.strip_suffix(mode).unwrap_or("");
+    match fault {
+        "missing-" => {
+            send(8, 0, b"missing_files");
+            std::process::exit(1);
+        }
+        "exit-" => return,
+        "version-" => {
+            send(4, 0, &2u32.to_le_bytes());
+            return;
+        }
+        _ => {}
+    }
+    io::stderr().write_all(&vec![b'x'; 256 * 1024]).unwrap();
+    send(4, 0, &1u32.to_le_bytes());
+    if fault == "hang-" {
+        std::thread::sleep(std::time::Duration::from_secs(10));
+        return;
+    }
+    let mut input = io::stdin().lock();
+    let mut header = [0; 12];
+    while input.read_exact(&mut header).is_ok() {
+        let word = |i: usize| u32::from_le_bytes(header[i..i + 4].try_into().unwrap());
+        let id = word(4);
+        let mut body = vec![0; word(8) as usize];
+        input.read_exact(&mut body).unwrap();
+        match fault {
+            "crash-" => return,
+            "busy-" => send(8, id, b"busy"),
+            _ if word(0) == 3 => send(7, id, &[]),
+            _ if mode == "asr" => {
+                assert_eq!(word(0), 1);
+                send(6, id, b"ok");
+            }
+            _ => {
+                assert_eq!(word(0), 2);
+                send(5, id, &[1, 2]);
+                send(6, id, &[]);
+            }
+        }
+    }
+}

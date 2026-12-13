@@ -73,6 +73,13 @@ impl ReplyProgress {
         }
     }
 
+    // A failed line cannot skip a different reply still waiting for text or in the queue.
+    pub(super) fn playback_failed(&self) {
+        if let Some((_, phase @ Phase::Speaking)) = self.0.lock().unwrap().current.as_mut() {
+            *phase = Phase::Skipped;
+        }
+    }
+
     pub(super) fn stopped(&self) {
         match self.0.lock().unwrap().current.as_mut() {
             Some((_, phase @ Phase::AwaitingText)) => *phase = Phase::Done { spoken: false },

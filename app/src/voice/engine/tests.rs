@@ -1,0 +1,277 @@
+use super::*;
+
+#[test]
+fn v1_reads_only_complete_bounded_response_frames() {
+    let ready = [4, 0, 0, 0, 0, 0, 0, 0, 4, 0, 0, 0, 1, 0, 0, 0];
+    let mut encoded = Vec::new();
+    let frame = Frame(READY, 0, vec![1, 0, 0, 0]);
+    frame.write(&mut encoded).unwrap();
+    assert_eq!(encoded, ready);
+    assert_eq!(Frame::read(&mut &ready[..]).unwrap(), frame);
+    for len in 0..ready.len() {
+        assert!(Frame::read(&mut &ready[..len]).is_err());
+    }
+    for (offset, byte) in [(0, 9), (0, SPEAK as u8), (12, 2), (4, 1), (10, 16)] {
+        let mut invalid = ready;
+        invalid[offset] = byte;
+        assert_eq!(
+            Frame::read(&mut &invalid[..]).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+    }
+}
+
+fn connected(mode: Mode, now: Instant) -> (Engine, mpsc::Sender<Frame>, mpsc::Receiver<Frame>) {
+    let (send, requests) = mpsc::channel();
+    let (responses, receive) = mpsc::channel();
+    let mut engine = Engine::open("", mode);
+    engine.progress = now;
+    engine.pipes = Some(Pipes {
+        send,
+        receive,
+        child: None,
+    });
+    (engine, responses, requests)
+}
+
+#[test]
+fn independent_deadlines_until_ready_first_pcm_progress_and_cancel_ack() {
+    let start = Instant::now();
+    let at = |s| start + Duration::from_secs(s);
+    for mode in [Mode::Asr, Mode::Tts] {
+        let (mut engine, _output, _input) = connected(mode, start);
+        assert!(!engine.request(vec![], start));
+        assert_eq!(engine.poll(at(29)), None);
+        assert_eq!(engine.poll(at(30)), Some(Event::Failed));
+        assert!(!engine.enabled());
+
+        for (chunks, cancel) in [(0, false), (0, true), (5, false)] {
+            if chunks > 0 && mode == Mode::Asr {
+                continue;
+            }
+            let (mut engine, output, _input) = connected(mode, start);
+            output.send(Frame(READY, 0, vec![1, 0, 0, 0])).unwrap();
+            assert_eq!(engine.poll(start), None);
+            assert!(engine.request(vec![1; 3200], start));
+            for n in 1..=chunks {
+                output.send(Frame(PCM, 1, vec![1, 2])).unwrap();
+                assert_eq!(engine.poll(at(2 * n)), Some(Event::Pcm(vec![1, 2])));
+            }
+            if cancel {
+                engine.cancel(start);
+            }
+            let limit = chunks * 2 + if cancel { 5 } else { 3 };
+            assert_eq!(engine.poll(at(limit - 1)), None);
+            assert_eq!(engine.poll(at(limit)), Some(Event::Failed));
+            assert!(!engine.enabled());
+        }
+    }
+}
+
+fn next(engine: &mut Engine) -> Option<Event> {
+    loop {
+        let event = engine.poll(Instant::now());
+        if event.is_some() || engine.ready() || !engine.enabled() {
+            return event;
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+#[ignore = "installed paddock-voice and models, no input or output devices"]
+fn installed_voice_silent_smoke() {
+    let program = "~/.local/bin/paddock-voice";
+    let mut asr = Engine::open(program, Mode::Asr);
+    let mut tts = Engine::open(program, Mode::Tts);
+    let pid = |engine: &Engine| engine.pipes.as_ref().unwrap().child.as_ref().unwrap().id();
+    let pids = [pid(&asr), pid(&tts)];
+    let start = Instant::now();
+    for engine in [&mut asr, &mut tts] {
+        assert_eq!(next(engine), None);
+        assert!(engine.ready());
+        eprintln!("READY after {:?}", start.elapsed());
+    }
+    for _ in 0..2 {
+        assert!(asr.request(vec![0; 32000], Instant::now()));
+        assert!(matches!(next(&mut asr), Some(Event::Done(_))));
+        let at = Instant::now();
+        assert!(tts.request("这是无声测试。".as_bytes().to_owned(), at));
+        let mut blocks = 0;
+        while let Some(event) = next(&mut tts) {
+            if matches!(event, Event::Pcm(_)) {
+                blocks += 1;
+                if blocks == 1 {
+                    eprintln!("first PCM after {:?}", at.elapsed());
+                }
+            } else {
+                assert!(matches!(event, Event::Done(_)));
+                break;
+            }
+        }
+        assert!(blocks > 0 && tts.ready());
+        eprintln!(
+            "ASR DONE, TTS {blocks} blocks then DONE after {:?}",
+            at.elapsed()
+        );
+    }
+    for (engine, data) in [
+        (&mut asr, vec![0; 32000]),
+        (&mut tts, "取消这一条测试。".as_bytes().to_owned()),
+    ] {
+        assert!(engine.request(data, Instant::now()));
+        if engine.mode == Mode::Tts {
+            assert!(matches!(next(engine), Some(Event::Pcm(_))));
+        }
+        engine.cancel(Instant::now());
+        assert_eq!(next(engine), None);
+        assert!(engine.ready());
+        eprintln!("cancel settled");
+    }
+    drop((asr, tts));
+    wait_for_exit();
+    for pid in pids {
+        // SAFETY: signal zero only checks existence of the PID we just launched.
+        assert_eq!(unsafe { libc::kill(pid as _, 0) }, -1);
+        assert_eq!(io::Error::last_os_error().raw_os_error(), Some(libc::ESRCH));
+        eprintln!("child {pid} exited");
+    }
+}
+
+pub(in crate::voice) struct Fake {
+    output: mpsc::Sender<Frame>,
+    input: mpsc::Receiver<Frame>,
+}
+
+impl Fake {
+    pub fn new(mode: Mode) -> (Engine, Self) {
+        let (engine, output, input) = connected(mode, Instant::now());
+        (engine, Self { output, input })
+    }
+    pub fn ready(&self) {
+        self.output.send(Frame(READY, 0, vec![1, 0, 0, 0])).unwrap();
+    }
+    pub fn block(&self, id: u32) {
+        self.output.send(Frame(PCM, id, vec![1, 2])).unwrap();
+    }
+    pub fn done(&self, id: u32, text: &str) {
+        self.output
+            .send(Frame(DONE, id, text.as_bytes().to_vec()))
+            .unwrap();
+    }
+    pub fn fail(&self, id: u32) {
+        self.output
+            .send(Frame(FAILED, id, b"inference".to_vec()))
+            .unwrap();
+    }
+    pub fn request(&self, id: u32) -> Vec<u8> {
+        let Frame(kind, sent, data) = self.input.try_recv().unwrap();
+        assert_eq!(id, sent);
+        assert!(matches!(kind, TRANSCRIBE | SPEAK));
+        data
+    }
+    pub fn cancelled(&self, id: u32) {
+        assert_eq!(self.input.try_recv().unwrap(), Frame(CANCEL, id, vec![]));
+    }
+    pub fn quiet(&self) {
+        assert!(self.input.try_recv().is_err());
+    }
+}
+
+pub(crate) fn fake_program(name: &str) -> std::path::PathBuf {
+    use std::{path::PathBuf, sync::OnceLock};
+    static BINARY: OnceLock<PathBuf> = OnceLock::new();
+    let binary = BINARY.get_or_init(|| {
+        let dir = std::env::current_exe()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join(format!(
+                "fake-voice-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+        std::fs::create_dir(&dir).unwrap();
+        let bin = dir.join("fake");
+        assert!(
+            Command::new("rustc")
+                .args(["--edition=2024", "src/voice/engine/fake.rs", "-o"])
+                .arg(&bin)
+                .status()
+                .unwrap()
+                .success()
+        );
+        bin
+    });
+    let path = binary.with_file_name(name);
+    std::os::unix::fs::symlink(binary, &path).unwrap();
+    path
+}
+
+#[test]
+fn voice_child_waits_for_the_shared_spawn_guard() {
+    let program = fake_program("guard");
+    let (send, events) = mpsc::channel();
+    let guard = crate::command::spawn_guard();
+    let worker = thread::spawn(move || {
+        send.send(()).unwrap();
+        let engine = Engine::open(program.to_str().unwrap(), Mode::Asr);
+        send.send(()).unwrap();
+        engine
+    });
+    events.recv().unwrap();
+    let while_locked = events.recv_timeout(Duration::from_millis(100));
+    drop(guard);
+    let mut engine = worker.join().unwrap();
+    assert_eq!(next(&mut engine), None);
+    assert!(engine.ready());
+    drop(engine);
+    wait_for_exit();
+    assert_eq!(while_locked, Err(mpsc::RecvTimeoutError::Timeout));
+}
+
+#[test]
+fn failing_child_does_not_affect_its_sibling() {
+    for (mode, other, name) in [(Mode::Asr, Mode::Tts, "asr"), (Mode::Tts, Mode::Asr, "tts")] {
+        assert!(!Engine::open("/nonexistent/paddock-voice", mode).enabled());
+        for fault in ["missing", "exit", "version", "crash", "busy"] {
+            let program = fake_program(&format!("{fault}-{name}"));
+            let mut bad = Engine::open(program.to_str().unwrap(), mode);
+            let mut good = Engine::open(program.to_str().unwrap(), other);
+            if matches!(fault, "crash" | "busy") {
+                assert_eq!(next(&mut bad), None);
+                assert!(bad.request(vec![1; 3200], Instant::now()));
+            }
+            assert_eq!(next(&mut bad), Some(Event::Failed));
+            assert!(!bad.enabled());
+            assert!(!bad.request(vec![1; 3200], Instant::now()));
+            assert_eq!(next(&mut good), None);
+            for _ in 0..2 {
+                assert!(good.request(vec![1; 3200], Instant::now()));
+                assert!(!good.request(vec![1; 3200], Instant::now()));
+                if other == Mode::Tts {
+                    assert_eq!(next(&mut good), Some(Event::Pcm(vec![1, 2])));
+                }
+                assert!(matches!(next(&mut good), Some(Event::Done(_))));
+            }
+        }
+    }
+    wait_for_exit();
+}
+
+#[test]
+fn shutdown_reaps_a_child_even_when_the_stdin_writer_is_blocked() {
+    let path = fake_program("hang-asr");
+    let mut engine = Engine::open(path.to_str().unwrap(), Mode::Asr);
+    assert_eq!(next(&mut engine), None);
+    let pid = engine.pipes.as_ref().unwrap().child.as_ref().unwrap().id();
+    assert!(engine.request(vec![0; 960000], Instant::now()));
+    drop(engine);
+    wait_for_exit();
+    // SAFETY: signal zero checks only the child we launched.
+    assert_eq!(unsafe { libc::kill(pid as _, 0) }, -1);
+    assert_eq!(io::Error::last_os_error().raw_os_error(), Some(libc::ESRCH));
+}

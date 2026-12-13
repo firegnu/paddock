@@ -1,0 +1,319 @@
+//! The v1 pipe protocol. Each side owns a separate child and a single request slot.
+use std::{
+    io::{self, Read, Write},
+    path::Path,
+    process::{Child, Command, Stdio},
+    sync::{Mutex, mpsc},
+    thread,
+    time::{Duration, Instant},
+};
+
+const TRANSCRIBE: u32 = 1;
+const SPEAK: u32 = 2;
+const CANCEL: u32 = 3;
+const READY: u32 = 4;
+const PCM: u32 = 5;
+const DONE: u32 = 6;
+const CANCELLED: u32 = 7;
+const FAILED: u32 = 8;
+
+#[derive(Debug, PartialEq)]
+struct Frame(u32, u32, Vec<u8>);
+
+impl Frame {
+    fn read(input: &mut impl Read) -> io::Result<Self> {
+        let mut word = || {
+            let mut bytes = [0; 4];
+            input.read_exact(&mut bytes)?;
+            Ok::<_, io::Error>(u32::from_le_bytes(bytes))
+        };
+        let (kind, id, len) = (word()?, word()?, word()?);
+        if !(READY..=FAILED).contains(&kind) || len > 1_048_576 {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        let mut data = vec![0; len as usize];
+        input.read_exact(&mut data)?;
+        let valid = match kind {
+            READY => id == 0 && data == 1u32.to_le_bytes(),
+            PCM => id != 0 && len != 0 && len.is_multiple_of(2),
+            DONE => id != 0 && str::from_utf8(&data).is_ok(),
+            CANCELLED => id != 0 && len == 0,
+            FAILED if id == 0 => true,
+            FAILED => matches!(&data[..], b"busy" | b"inference" | b"invalid_request"),
+            _ => false,
+        };
+        if !valid {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        Ok(Self(kind, id, data))
+    }
+
+    fn write(&self, output: &mut impl Write) -> io::Result<()> {
+        if self.2.len() > 1_048_576 {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        for word in [self.0, self.1, self.2.len() as u32] {
+            output.write_all(&word.to_le_bytes())?;
+        }
+        output.write_all(&self.2)?;
+        output.flush()
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Mode {
+    Asr,
+    Tts,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum Event {
+    Pcm(Vec<u8>),
+    Done(String),
+    Failed,
+}
+
+struct Pipes {
+    send: mpsc::Sender<Frame>,
+    receive: mpsc::Receiver<Frame>,
+    child: Option<Child>,
+}
+
+// Never wait for stdin (possibly full) or for process teardown on an audio/UI tick.
+static REAPERS: Mutex<Vec<thread::JoinHandle<()>>> = Mutex::new(Vec::new());
+
+pub(crate) fn wait_for_exit() {
+    for handle in REAPERS.lock().unwrap().drain(..) {
+        let _ = handle.join();
+    }
+}
+
+impl Drop for Pipes {
+    fn drop(&mut self) {
+        let Some(mut child) = self.child.take() else {
+            return;
+        };
+        let mut reapers = REAPERS.lock().unwrap();
+        reapers.retain(|handle| !handle.is_finished());
+        // Dropping send closes the writer's channel and hence the child's stdin.
+        reapers.push(thread::spawn(move || {
+            let until = Instant::now() + Duration::from_secs(1);
+            while Instant::now() < until {
+                if let Ok(Some(_)) = child.try_wait() {
+                    return;
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            let _ = child.kill();
+            let _ = child.wait();
+        }));
+    }
+}
+
+impl Pipes {
+    fn open(program: &str, mode: Mode) -> Option<Self> {
+        let home = std::env::home_dir()?;
+        let path = Path::new(program);
+        let path = path
+            .strip_prefix("~")
+            .or_else(|_| path.strip_prefix("$HOME"))
+            .map_or_else(|_| path.to_owned(), |rest| home.join(rest));
+        let mut command = Command::new(path);
+        command
+            .arg(if mode == Mode::Asr { "asr" } else { "tts" })
+            .arg("--models")
+            .arg(home.join(".local/share/paddock-voice/models"));
+        if mode == Mode::Tts {
+            command.args(["--speaker", "serena", "--effects", "on"]);
+        }
+        command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = crate::command::start(&mut command).ok()?;
+        let mut input = child.stdin.take().unwrap();
+        let mut output = child.stdout.take().unwrap();
+        let mut errors = child.stderr.take().unwrap();
+        let (send, requests) = mpsc::channel::<Frame>();
+        let (responses, receive) = mpsc::sync_channel(16);
+        thread::spawn(move || {
+            for frame in requests {
+                if frame.write(&mut input).is_err() {
+                    break;
+                }
+            }
+        });
+        thread::spawn(move || {
+            while let Ok(frame) = Frame::read(&mut output) {
+                if responses.send(frame).is_err() {
+                    break;
+                }
+            }
+        });
+        thread::spawn(move || {
+            let _ = io::copy(&mut errors, &mut io::sink());
+        });
+        Some(Self {
+            send,
+            receive,
+            child: Some(child),
+        })
+    }
+}
+
+#[derive(PartialEq)]
+enum Stage {
+    Starting,
+    Ready,
+    Running,
+    Cancelling,
+}
+
+pub(crate) struct Engine {
+    mode: Mode,
+    pipes: Option<Pipes>,
+    stage: Stage,
+    id: u32,
+    progress: Instant,
+    pcm: bool,
+}
+
+impl Engine {
+    pub fn open(program: &str, mode: Mode) -> Self {
+        let progress = Instant::now();
+        let pipes = if program.is_empty() {
+            None
+        } else {
+            Pipes::open(program, mode)
+        };
+        Self {
+            mode,
+            pipes,
+            stage: Stage::Starting,
+            id: 0,
+            progress,
+            pcm: false,
+        }
+    }
+
+    pub fn enabled(&self) -> bool {
+        self.pipes.is_some()
+    }
+
+    pub fn starting(&self) -> bool {
+        self.enabled() && self.stage == Stage::Starting
+    }
+
+    pub fn ready(&self) -> bool {
+        self.enabled() && self.stage == Stage::Ready
+    }
+
+    pub fn request(&mut self, data: Vec<u8>, now: Instant) -> bool {
+        if !self.ready() {
+            return false;
+        }
+        let Some(id) = self.id.checked_add(1) else {
+            self.pipes = None;
+            return false;
+        };
+        self.id = id;
+        self.progress = now;
+        self.stage = Stage::Running;
+        self.pcm = false;
+        self.send(
+            if self.mode == Mode::Asr {
+                TRANSCRIBE
+            } else {
+                SPEAK
+            },
+            data,
+        )
+    }
+
+    fn send(&mut self, kind: u32, data: Vec<u8>) -> bool {
+        if self
+            .pipes
+            .as_ref()
+            .is_some_and(|pipes| pipes.send.send(Frame(kind, self.id, data)).is_ok())
+        {
+            true
+        } else {
+            self.pipes = None;
+            false
+        }
+    }
+
+    pub fn cancel(&mut self, now: Instant) {
+        if self.stage == Stage::Running {
+            self.stage = Stage::Cancelling;
+            self.progress = now;
+            self.send(CANCEL, Vec::new());
+        }
+    }
+
+    pub fn poll(&mut self, now: Instant) -> Option<Event> {
+        self.pipes.as_ref()?;
+        loop {
+            let timeout = match self.stage {
+                Stage::Starting => 30,
+                Stage::Running => 3,
+                Stage::Cancelling => 5,
+                Stage::Ready => u64::MAX,
+            };
+            if now.duration_since(self.progress).as_secs() >= timeout {
+                break;
+            }
+            let frame = match self.pipes.as_ref()?.receive.try_recv() {
+                Ok(frame) => frame,
+                Err(mpsc::TryRecvError::Empty) => return None,
+                Err(mpsc::TryRecvError::Disconnected) => break,
+            };
+            let Frame(kind, id, data) = frame;
+            if self.stage == Stage::Starting {
+                if kind != READY {
+                    break;
+                }
+                self.stage = Stage::Ready;
+                continue;
+            }
+            if id == 0 || id > self.id {
+                break;
+            }
+            if id < self.id || self.stage == Stage::Ready {
+                continue;
+            }
+            if kind == FAILED && data == b"busy" {
+                break;
+            }
+            if self.stage == Stage::Cancelling {
+                if matches!(kind, DONE | FAILED | CANCELLED) {
+                    self.stage = Stage::Ready;
+                }
+                continue;
+            }
+            match kind {
+                PCM if self.mode == Mode::Tts => {
+                    self.pcm = true;
+                    self.progress = now;
+                    return Some(Event::Pcm(data));
+                }
+                DONE if self.mode == Mode::Asr || self.pcm && data.is_empty() => {
+                    self.stage = Stage::Ready;
+                    return Some(Event::Done(
+                        String::from_utf8(data).expect("validated DONE"),
+                    ));
+                }
+                FAILED => {
+                    self.stage = Stage::Ready;
+                    return Some(Event::Failed);
+                }
+                _ => break,
+            }
+        }
+        self.pipes = None;
+        Some(Event::Failed)
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests;

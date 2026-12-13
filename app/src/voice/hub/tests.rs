@@ -548,3 +548,48 @@ fn retries_after_recent_input_in_order_and_warns_only_once_per_batch() {
     assert_eq!(rx.try_iter().count(), 1);
     assert!(!f.read("sent").contains("新一批"));
 }
+
+#[test]
+fn failed_audio_marks_only_a_playing_reply_unheard_after_the_echo() {
+    let progress = ReplyProgress::default();
+    let spell = Spell::new(&Agent::default());
+    let end = Instant::now();
+    let line = transcript("可以", end + Duration::from_secs(1));
+    let message = || progress.message(&line, &spell, Some(1.), 0.5, Duration::ZERO);
+    progress.queued(&spell);
+    progress.playback_failed();
+    progress.idle(end);
+    assert!(message().is_none());
+    progress.started(&spell);
+    progress.playback_failed();
+    assert!(message().is_none());
+    progress.idle(end);
+    assert_eq!(message().as_deref(), Some("（问题念完前听到的）可以"));
+}
+
+#[test]
+fn a_failure_during_the_next_line_cannot_undo_a_completed_hub_reply() {
+    for another_line in [false, true] {
+        let mut reader = Reader::default();
+        let spell = Spell::new(&Agent::default());
+        reader.hub_reply.queued(&spell);
+        reader
+            .queue
+            .push_back(crate::voice::Line::Hub(spell.clone(), "确认吗".into()));
+        let start = Instant::now();
+        crate::voice::listen::tests::fail_audio(&mut reader, another_line, start);
+        let line = transcript("可以", start + Duration::from_secs(2));
+        let message = reader
+            .hub_reply
+            .message(&line, &spell, Some(1.), 0.5, Duration::ZERO)
+            .unwrap();
+        assert_eq!(
+            message,
+            if another_line {
+                "可以"
+            } else {
+                "（问题念完前听到的）可以"
+            }
+        );
+    }
+}

@@ -1,6 +1,8 @@
 //! Reading controllers' new replies (DESIGN §13 P5-205a). One reader for all windows.
+pub(crate) mod engine;
 pub(crate) mod hub;
 pub(crate) mod listen;
+pub(crate) mod output;
 
 use crate::{
     agents::{Panel, Spell, Status},
@@ -9,7 +11,7 @@ use crate::{
 use std::{
     collections::{HashMap, VecDeque},
     fs,
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
+    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
     path::Path,
     sync::{
         Arc,
@@ -60,7 +62,14 @@ fn summarize(
 }
 
 pub trait Speaker {
+    /// Advance asynchronous playback. True once when the current line was skipped.
+    fn tick(&mut self, _now: std::time::Instant) -> bool {
+        false
+    }
     fn speak(&mut self, text: &str);
+    fn speak_hub(&mut self, text: &str) {
+        self.speak(text);
+    }
     fn speaking(&self) -> bool;
     /// Explicit completion of the last utterance, even if it fit between two polls.
     fn finished(&self) -> bool {
@@ -101,6 +110,13 @@ impl Playback {
 
     pub fn held(&self) -> bool {
         self.held
+    }
+
+    pub fn current(&self, path: &Path) -> bool {
+        let identity = |m: fs::Metadata| (m.dev(), m.ino());
+        self.file.metadata().is_ok_and(|file| {
+            fs::metadata(path).is_ok_and(|actual| identity(file) == identity(actual))
+        })
     }
 
     pub fn stop(&self) {
@@ -310,7 +326,7 @@ impl Reader {
             Some(Line::Ready(line)) => speaker.speak(&line),
             Some(Line::Hub(spell, line)) => {
                 self.hub_reply.started(&spell);
-                speaker.speak(&line);
+                speaker.speak_hub(&line);
             }
             Some(Line::Reply { name, text }) => {
                 let (send, result) = mpsc::channel();

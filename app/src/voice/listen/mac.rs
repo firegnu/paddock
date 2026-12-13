@@ -1,5 +1,8 @@
 //! The main thread owns the audio engine. Its tap feeds one recognition request
 //! at a time, or none during playback. Only the main thread can reopen the mic.
+mod capture;
+pub(crate) use capture::Microphone;
+
 use super::{Heard, Input, Phrase};
 use block2::RcBlock;
 use objc2::{AnyThread, rc::Retained, runtime::Bool};
@@ -26,24 +29,24 @@ const NO_INPUT: &str = "无法打开麦克风，请检查系统声音输入，�
 
 #[derive(Default)]
 pub(crate) struct Dictation {
-    state: State,
+    state: State<Recording>,
     pub repositories: Vec<String>,
     phrase: Phrase,
 }
 
 #[derive(Default)]
-enum State {
+enum State<T> {
     #[default]
     Start,
     Waiting(mpsc::Receiver<()>),
-    Listening(Recording),
+    Listening(T),
     Disabled,
 }
 
 impl Dictation {
     pub fn level(&self) -> u8 {
         match &self.state {
-            State::Listening(recording) => recording.tap.level.load(Relaxed),
+            State::Listening(recording) => recording.input.tap.level.load(Relaxed),
             _ => 0,
         }
     }
@@ -56,9 +59,7 @@ impl Input for Dictation {
             State::Waiting(done) if done.try_recv().is_err() => return None,
             State::Listening(recording) => {
                 // A change of input can also interrupt the task using the old format.
-                // SAFETY: only the owner queries the running engine.
-                let reopen =
-                    !unsafe { recording.engine.isRunning() } || recording.device != input_device();
+                let reopen = recording.input.reopen();
                 let mut finished = reopen || recording.active.is_none();
                 for update in recording
                     .active
@@ -88,7 +89,7 @@ impl Input for Dictation {
             }
             _ => {}
         }
-        match start(&self.repositories) {
+        match start(true, || Recording::open(&self.repositories)) {
             Ok(state) => self.state = state,
             Err(message) => {
                 self.state = State::Disabled;
@@ -113,15 +114,19 @@ impl Input for Dictation {
     }
 }
 
-fn start(repositories: &[String]) -> Result<State, &'static str> {
+fn start<T>(
+    speech: bool,
+    open: impl FnOnce() -> Result<T, &'static str>,
+) -> Result<State<T>, &'static str> {
     // A command-line build lacks the usage strings. macOS can terminate it on access.
     let bundle = NSBundle::mainBundle();
-    if [
-        ns_string!("NSMicrophoneUsageDescription"),
-        ns_string!("NSSpeechRecognitionUsageDescription"),
-    ]
-    .iter()
-    .any(|key| bundle.objectForInfoDictionaryKey(key).is_none())
+    if bundle
+        .objectForInfoDictionaryKey(ns_string!("NSMicrophoneUsageDescription"))
+        .is_none()
+        || speech
+            && bundle
+                .objectForInfoDictionaryKey(ns_string!("NSSpeechRecognitionUsageDescription"))
+                .is_none()
     {
         return Ok(State::Disabled);
     }
@@ -142,6 +147,9 @@ fn start(repositories: &[String]) -> Result<State, &'static str> {
             AVAuthorizationStatus::Authorized => {}
             _ => return Err("请在系统设置的隐私与安全性里允许 paddock 使用麦克风。"),
         }
+        if !speech {
+            return open().map(State::Listening);
+        }
         match SFSpeechRecognizer::authorizationStatus() {
             SpeechAccess::NotDetermined => {
                 let (send, done) = mpsc::channel();
@@ -155,7 +163,7 @@ fn start(repositories: &[String]) -> Result<State, &'static str> {
             _ => return Err("请在系统设置的隐私与安全性里允许 paddock 使用语音识别。"),
         }
     }
-    Recording::open(repositories).map(State::Listening)
+    open().map(State::Listening)
 }
 
 enum Update {
@@ -264,32 +272,17 @@ fn the_same_tap_feeds_only_the_current_request_and_nothing_during_playback() {
     assert_eq!(tap.level.load(Relaxed), 4);
 }
 
-struct Recording {
+struct Device<R> {
     engine: Retained<AVAudioEngine>,
     device: Option<Retained<NSString>>,
-    recognizer: Retained<SFSpeechRecognizer>,
-    tap: Arc<Tap<TapRequest>>,
-    active: Option<Recognition>,
+    tap: Arc<Tap<R>>,
 }
 
-impl Recording {
-    fn open(repositories: &[String]) -> Result<Self, &'static str> {
-        let locale = NSLocale::localeWithLocaleIdentifier(ns_string!("zh-CN"));
-        // SAFETY: created only after both grants, on the main thread. Reject a fallback
-        // locale or a network-only recognizer before opening the input device.
+impl<R: Send + 'static> Device<R> {
+    fn open(append: fn(&R, &AVAudioPCMBuffer) -> u8) -> Result<Self, &'static str> {
+        // SAFETY: only after microphone access, on the main thread. The tap borrows
+        // its buffer for this call only and never waits for a request.
         unsafe {
-            let recognizer =
-                SFSpeechRecognizer::initWithLocale(SFSpeechRecognizer::alloc(), &locale)
-                    .ok_or(NO_CHINESE)?;
-            if !recognizer.isAvailable() {
-                return Err(ENABLE_DICTATION);
-            }
-            if recognizer.locale().languageCode().to_string() != "zh" {
-                return Err(NO_CHINESE);
-            }
-            if !recognizer.supportsOnDeviceRecognition() {
-                return Err("这台 Mac 暂时不支持在本机识别普通话，已停止听写。");
-            }
             let device = input_device();
             let engine = AVAudioEngine::new();
             let input = engine.inputNode();
@@ -297,16 +290,12 @@ impl Recording {
             if format.channelCount() == 0 || format.sampleRate() <= 0.0 {
                 return Err(NO_INPUT);
             }
-            let tap = Arc::new(Tap::<TapRequest>::new());
+            let tap = Arc::new(Tap::<R>::new());
             let callback = {
                 let tap = tap.clone();
                 RcBlock::new(
                     move |buffer: NonNull<AVAudioPCMBuffer>, _: NonNull<AVAudioTime>| {
-                        tap.append(|TapRequest(request)| {
-                            let buffer = buffer.as_ref();
-                            request.appendAudioPCMBuffer(buffer);
-                            input_level(buffer)
-                        });
+                        tap.append(|request| append(request, buffer.as_ref()));
                     },
                 )
             };
@@ -318,62 +307,116 @@ impl Recording {
                 None,
                 RcBlock::as_ptr(&callback),
             );
-            let mut recording = Self {
+            Ok(Self {
                 engine,
                 device,
-                recognizer,
                 tap,
-                active: None,
-            };
-            recording.listen(repositories);
-            recording
-                .engine
-                .startAndReturnError()
-                .map_err(|_| NO_INPUT)?;
-            Ok(recording)
+            })
         }
     }
 
-    fn listen(&mut self, repositories: &[String]) {
-        // SAFETY: this recognizer and each new request belong to this recording.
-        // Each task has a private channel. Retired tasks cannot supply new text.
-        unsafe {
-            let request = SFSpeechAudioBufferRecognitionRequest::new();
-            request.setRequiresOnDeviceRecognition(true);
-            request.setShouldReportPartialResults(true);
-            request.setAddsPunctuation(true);
-            let hints: Vec<_> = repositories
-                .iter()
-                .map(|name| NSString::from_str(name))
-                .collect();
-            request.setContextualStrings(&NSArray::from_retained_slice(&hints));
+    fn start(&self) -> Result<(), &'static str> {
+        // SAFETY: one start per fresh engine, with a tap already installed.
+        unsafe { self.engine.startAndReturnError().map_err(|_| NO_INPUT) }
+    }
 
-            let (send, results) = mpsc::channel();
-            let callback = RcBlock::new(
-                move |result: *mut SFSpeechRecognitionResult, error: *mut NSError| {
-                    // Both nullable arguments are borrowed only for the duration of this call.
-                    if let Some(result) = result.as_ref() {
-                        let text = result.bestTranscription().formattedString().to_string();
-                        let _ = send.send(Update::Text(text, result.isFinal()));
-                    }
-                    if let Some(error) = error.as_ref() {
-                        let update = Update::error(&error.domain().to_string(), error.code());
-                        let _ = send.send(update);
-                    }
-                },
-            );
-            self.suspend();
-            let task = self
-                .recognizer
-                .recognitionTaskWithRequest_resultHandler(&request, &callback);
-            self.active = Some(Recognition { task, results });
-            self.tap.replace(Some(TapRequest(request)));
+    fn reopen(&self) -> bool {
+        // SAFETY: only the owner queries the running engine.
+        !unsafe { self.engine.isRunning() } || self.device != input_device()
+    }
+}
+
+fn recognizer() -> Result<Retained<SFSpeechRecognizer>, &'static str> {
+    let locale = NSLocale::localeWithLocaleIdentifier(ns_string!("zh-CN"));
+    // SAFETY: created only after both grants, on the main thread. Reject a fallback
+    // locale or a network-only recognizer before opening the input device.
+    unsafe {
+        let recognizer = SFSpeechRecognizer::initWithLocale(SFSpeechRecognizer::alloc(), &locale)
+            .ok_or(NO_CHINESE)?;
+        if !recognizer.isAvailable() {
+            return Err(ENABLE_DICTATION);
         }
+        if recognizer.locale().languageCode().to_string() != "zh" {
+            return Err(NO_CHINESE);
+        }
+        if !recognizer.supportsOnDeviceRecognition() {
+            return Err("这台 Mac 暂时不支持在本机识别普通话，已停止听写。");
+        }
+        Ok(recognizer)
+    }
+}
+
+fn recognize(
+    recognizer: &SFSpeechRecognizer,
+    repositories: &[String],
+    partial: bool,
+) -> (TapRequest, Recognition) {
+    // SAFETY: this recognizer and each new request belong to this recording.
+    // Each task has a private channel. Retired tasks cannot supply new text.
+    unsafe {
+        let request = SFSpeechAudioBufferRecognitionRequest::new();
+        request.setRequiresOnDeviceRecognition(true);
+        request.setShouldReportPartialResults(partial);
+        request.setAddsPunctuation(true);
+        let hints: Vec<_> = repositories
+            .iter()
+            .map(|name| NSString::from_str(name))
+            .collect();
+        request.setContextualStrings(&NSArray::from_retained_slice(&hints));
+
+        let (send, results) = mpsc::channel();
+        let callback = RcBlock::new(
+            move |result: *mut SFSpeechRecognitionResult, error: *mut NSError| {
+                // Both nullable arguments are borrowed only for the duration of this call.
+                if let Some(result) = result.as_ref() {
+                    let text = result.bestTranscription().formattedString().to_string();
+                    let _ = send.send(Update::Text(text, result.isFinal()));
+                }
+                if let Some(error) = error.as_ref() {
+                    let update = Update::error(&error.domain().to_string(), error.code());
+                    let _ = send.send(update);
+                }
+            },
+        );
+        let task = recognizer.recognitionTaskWithRequest_resultHandler(&request, &callback);
+        (TapRequest(request), Recognition { task, results })
+    }
+}
+
+struct Recording {
+    input: Device<TapRequest>,
+    recognizer: Retained<SFSpeechRecognizer>,
+    active: Option<Recognition>,
+}
+
+impl Recording {
+    fn open(repositories: &[String]) -> Result<Self, &'static str> {
+        let recognizer = recognizer()?;
+        let input = Device::open(|TapRequest(request), buffer| {
+            // SAFETY: only this tap appends to the installed live request.
+            unsafe { request.appendAudioPCMBuffer(buffer) };
+            input_level(buffer)
+        })?;
+        let mut recording = Self {
+            input,
+            recognizer,
+            active: None,
+        };
+        recording.listen(repositories);
+        recording.input.start()?;
+        Ok(recording)
+    }
+
+    fn listen(&mut self, repositories: &[String]) {
+        self.suspend();
+        let (request, task) = recognize(&self.recognizer, repositories, true);
+        self.active = Some(task);
+        self.input.tap.replace(Some(request));
     }
 
     fn suspend(&mut self) {
         if let Some(active) = self.active.take() {
-            let TapRequest(request) = self.tap.replace(None).unwrap();
+            let TapRequest(request) = self.input.tap.replace(None).unwrap();
             // SAFETY: the tap no longer holds the request and no append is in flight.
             unsafe {
                 request.endAudio();
@@ -406,6 +449,11 @@ fn input_level(buffer: &AVAudioPCMBuffer) -> u8 {
 impl Drop for Recording {
     fn drop(&mut self) {
         self.suspend();
+    }
+}
+
+impl<R> Drop for Device<R> {
+    fn drop(&mut self) {
         // SAFETY: this instance installed exactly one tap, even on start failure.
         unsafe {
             self.engine.stop();
