@@ -71,6 +71,10 @@ pub trait Speaker {
         self.speak(text);
     }
     fn speaking(&self) -> bool;
+    /// Whether a stop would interrupt sound, as opposed to pending synthesis.
+    fn audible(&self) -> bool {
+        self.speaking()
+    }
     /// Explicit completion of the last utterance, even if it fit between two polls.
     fn finished(&self) -> bool {
         false

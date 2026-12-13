@@ -22,7 +22,7 @@ use objc2_avf_audio::{
     AVSpeechBoundary, AVSpeechSynthesisVoice, AVSpeechSynthesizer, AVSpeechUtterance,
 };
 use objc2_foundation::{NSString, ns_string};
-use std::{collections::HashMap, fs, path::PathBuf};
+use std::{collections::HashMap, fs, path::PathBuf, time::Instant};
 
 struct Voice(Option<Reading>);
 
@@ -36,7 +36,7 @@ pub(crate) struct Reading {
     switch: SavedSwitch,
     hub: Option<Hub>,
     repositories: HashMap<Option<String>, Vec<String>>,
-    level: u8,
+    ear: Ear,
     mute_path: PathBuf,
     playback: Playback,
 }
@@ -69,7 +69,7 @@ impl Reading {
             switch: SavedSwitch::default(),
             hub: None,
             repositories: HashMap::new(),
-            level: 0,
+            ear: Ear::default(),
             mute_path,
             playback,
         };
@@ -87,7 +87,7 @@ impl Reading {
                 let muted = self.audio.muted();
                 self.audio = new_audio("");
                 self.audio.mute(muted);
-                self.level = 0;
+                self.ear = Ear::default();
                 let Ok(playback) = Playback::open(&path) else {
                     return false;
                 };
@@ -150,10 +150,10 @@ impl Reading {
             hub.send(line);
         }
         let level = self.audio.input.mic.level();
-        update_level(
-            &mut self.level,
+        self.ear.update(
             level,
             level > 0 && crate::reduce_motion::on(),
+            self.audio.input.flashing(Instant::now()),
         )
     }
 
@@ -162,36 +162,59 @@ impl Reading {
     }
 }
 
-fn update_level(previous: &mut u8, level: u8, reduced: bool) -> bool {
-    let level = if reduced && level > 0 { 10 } else { level };
-    std::mem::replace(previous, level) != level
+#[derive(Clone, Copy, Default, PartialEq)]
+pub(crate) struct Ear {
+    pub level: u8,
+    pub flashing: bool,
+}
+
+impl Ear {
+    fn update(&mut self, level: u8, reduced: bool, flashing: bool) -> bool {
+        let level = if flashing {
+            0
+        } else if reduced && level > 0 {
+            10
+        } else {
+            level
+        };
+        let next = Self { level, flashing };
+        std::mem::replace(self, next) != next
+    }
 }
 
 #[test]
 fn notify_sidebar_only_when_the_ear_changes() {
-    let mut level = 0;
-    assert!(!update_level(&mut level, 0, false));
-    assert!(update_level(&mut level, 3, false));
-    assert!(!update_level(&mut level, 3, false));
-    assert!(update_level(&mut level, 4, true));
-    assert!(!update_level(&mut level, 8, true));
-    assert!(update_level(&mut level, 0, true));
+    let mut ear = Ear::default();
+    assert!(!ear.update(0, false, false));
+    assert!(ear.update(3, false, false));
+    assert!(!ear.update(3, false, false));
+    assert!(ear.update(4, true, false));
+    assert!(!ear.update(8, true, false));
+    assert!(ear.update(0, true, false));
+    for reduced in [true, false] {
+        assert!(ear.update(0, reduced, true));
+        assert!(!ear.update(7, reduced, true));
+        assert!(ear.flashing);
+        assert_eq!(ear.level, 0);
+        assert!(ear.update(0, reduced, false));
+        assert!(!ear.flashing);
+    }
 }
 
 pub(crate) fn muted(cx: &App) -> Option<bool> {
     Some(cx.try_global::<Voice>()?.0.as_ref()?.audio.muted())
 }
 
-pub(crate) fn level(cx: &App) -> u8 {
+pub(crate) fn ear(cx: &App) -> Ear {
     cx.try_global::<Voice>()
         .and_then(|v| v.0.as_ref())
-        .map_or(0, |v| v.level)
+        .map_or_else(Ear::default, |v| v.ear)
 }
 
 fn set_muted(muted: bool, cx: &mut App) {
     if let Some(reading) = &mut cx.global_mut::<Voice>().0 {
         reading.audio.mute(muted);
-        reading.level = 0;
+        reading.ear = Ear::default();
         menu::set_muted(muted);
         cx.refresh_windows();
     }

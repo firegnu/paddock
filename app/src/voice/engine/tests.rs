@@ -11,7 +11,7 @@ fn v1_reads_only_complete_bounded_response_frames() {
     for len in 0..ready.len() {
         assert!(Frame::read(&mut &ready[..len]).is_err());
     }
-    for (offset, byte) in [(0, 9), (0, SPEAK as u8), (12, 2), (4, 1), (10, 16)] {
+    for (offset, byte) in [(0, 10), (0, SPEAK as u8), (12, 3), (4, 1), (10, 16)] {
         let mut invalid = ready;
         invalid[offset] = byte;
         assert_eq!(
@@ -41,8 +41,9 @@ fn independent_deadlines_until_ready_first_pcm_progress_and_cancel_ack() {
     for mode in [Mode::Asr, Mode::Tts] {
         let (mut engine, _output, _input) = connected(mode, start);
         assert!(!engine.request(vec![], start));
-        assert_eq!(engine.poll(at(29)), None);
-        assert_eq!(engine.poll(at(30)), Some(Event::Failed));
+        let startup = if mode == Mode::Asr { 120 } else { 30 };
+        assert_eq!(engine.poll(at(startup - 1)), None);
+        assert_eq!(engine.poll(at(startup)), Some(Event::Failed));
         assert!(!engine.enabled());
 
         for (chunks, cancel) in [(0, false), (0, true), (5, false)] {
@@ -94,7 +95,11 @@ fn installed_voice_silent_smoke() {
     }
     for _ in 0..2 {
         assert!(asr.request(vec![0; 32000], Instant::now()));
-        assert!(matches!(next(&mut asr), Some(Event::Done(_))));
+        if asr.voiceprint() {
+            assert_eq!(next(&mut asr), Some(Event::NoSpeech));
+        } else {
+            assert!(matches!(next(&mut asr), Some(Event::Done(_))));
+        }
         let at = Instant::now();
         assert!(tts.request("这是无声测试。".as_bytes().to_owned(), at));
         let mut blocks = 0;
@@ -111,7 +116,7 @@ fn installed_voice_silent_smoke() {
         }
         assert!(blocks > 0 && tts.ready());
         eprintln!(
-            "ASR DONE, TTS {blocks} blocks then DONE after {:?}",
+            "ASR settled, TTS {blocks} blocks then DONE after {:?}",
             at.elapsed()
         );
     }
@@ -150,6 +155,18 @@ impl Fake {
     }
     pub fn ready(&self) {
         self.output.send(Frame(READY, 0, vec![1, 0, 0, 0])).unwrap();
+    }
+    pub fn ready_v2(&self, enrolled: bool) {
+        let mut data = 2u32.to_le_bytes().to_vec();
+        if enrolled {
+            data.extend(1u32.to_le_bytes());
+        }
+        self.output.send(Frame(READY, 0, data)).unwrap();
+    }
+    pub fn reject(&self, id: u32, reason: &str) {
+        self.output
+            .send(Frame(REJECTED, id, reason.as_bytes().to_vec()))
+            .unwrap();
     }
     pub fn block(&self, id: u32) {
         self.output.send(Frame(PCM, id, vec![1, 2])).unwrap();
@@ -231,6 +248,57 @@ fn voice_child_waits_for_the_shared_spawn_guard() {
     drop(engine);
     wait_for_exit();
     assert_eq!(while_locked, Err(mpsc::RecvTimeoutError::Timeout));
+}
+
+#[test]
+fn voiceprint_ready_accepts_v1_and_v2_but_only_asr_can_be_enrolled() {
+    for (mode, name) in [(Mode::Asr, "asr"), (Mode::Tts, "tts")] {
+        for version in ["v1", "v2", "enrolled", "v1-flag", "zero-flag", "short-flag"] {
+            let program = fake_program(&format!("{version}-{name}"));
+            let mut engine = Engine::open(program.to_str().unwrap(), mode);
+            let valid =
+                matches!(version, "v1" | "v2") || version == "enrolled" && mode == Mode::Asr;
+            assert_eq!(
+                next(&mut engine),
+                (!valid).then_some(Event::Failed),
+                "{version}-{name}"
+            );
+            assert_eq!(engine.ready(), valid);
+            assert_eq!(engine.enabled(), valid);
+        }
+    }
+    wait_for_exit();
+}
+
+#[test]
+fn voiceprint_rejections_release_the_slot_only_for_valid_reasons_and_mode() {
+    let program = fake_program("reject-asr");
+    let mut engine = Engine::open(program.to_str().unwrap(), Mode::Asr);
+    assert_eq!(next(&mut engine), None);
+    for expected in [Event::NoSpeech, Event::SpeakerMismatch] {
+        assert!(engine.request(vec![0; 3200], Instant::now()));
+        assert_eq!(next(&mut engine), Some(expected));
+        assert!(engine.ready());
+    }
+    assert!(engine.request(vec![0; 3200], Instant::now()));
+    assert_eq!(next(&mut engine), Some(Event::Done("ok".into())));
+    drop(engine);
+
+    for (name, mode) in [
+        ("legacy-asr", Mode::Asr),
+        ("unexpected-asr", Mode::Asr),
+        ("unexpected-tts", Mode::Tts),
+        ("unknown-asr", Mode::Asr),
+        ("empty-asr", Mode::Asr),
+    ] {
+        let program = fake_program(name);
+        let mut engine = Engine::open(program.to_str().unwrap(), mode);
+        assert_eq!(next(&mut engine), None);
+        assert!(engine.request(vec![1; 3200], Instant::now()));
+        assert_eq!(next(&mut engine), Some(Event::Failed), "{name}");
+        assert!(!engine.enabled());
+    }
+    wait_for_exit();
 }
 
 #[test]

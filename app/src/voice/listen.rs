@@ -46,7 +46,12 @@ pub(crate) enum Heard {
 }
 
 pub(crate) trait Input {
-    fn tick(&mut self, _now: Instant) {}
+    /// Advance the engine even while muted or playing, surfacing startup notices.
+    fn tick(&mut self, _now: Instant) -> Option<&'static str> {
+        None
+    }
+    /// Called when the microphone reopens after playback and its echo.
+    fn after_speech(&mut self, _now: Instant) {}
     fn poll(&mut self, now: Instant) -> Option<Heard>;
     /// Suspend recognition during playback, keeping the audio route alive.
     fn pause(&mut self, unexpected: bool);
@@ -61,7 +66,8 @@ enum Speech {
     Idle,
     Starting(Instant),
     Playing,
-    QuietUntil(Instant),
+    CancelledBeforeStart,
+    QuietUntil { until: Instant, played: bool },
 }
 
 pub(crate) struct Audio<S, I: Input> {
@@ -99,8 +105,11 @@ impl<S: Speaker, I: Input> Audio<S, I> {
     }
 
     fn poll_at(&mut self, reader: &mut Reader, command: &str, now: Instant) -> Option<Transcript> {
-        self.input.tick(now);
-        if self.speaker.tick(now) && self.hub_line {
+        if let Some(message) = self.input.tick(now) {
+            reader.say(message);
+        }
+        let skipped = self.speaker.tick(now);
+        if skipped && self.hub_line {
             reader.hub_reply.playback_failed();
         }
         if self.speaker.speaking() {
@@ -110,16 +119,30 @@ impl<S: Speaker, I: Input> Audio<S, I> {
             return None;
         }
         match self.speech {
-            // A false reading before the synthesizer starts is not the end of speech.
-            Speech::Starting(start)
-                if !self.speaker.finished() && now.duration_since(start) < START_TIMEOUT =>
-            {
-                return None;
+            Speech::Starting(start) => {
+                // A short utterance can finish between polls. A timeout alone
+                // still needs the echo delay, but doesn't invite a short reply.
+                let played = self.speaker.finished();
+                if !played && now.duration_since(start) < START_TIMEOUT {
+                    return None;
+                }
+                self.speech = Speech::QuietUntil {
+                    until: now + AFTER_SPEECH,
+                    played: played && !skipped,
+                };
             }
-            Speech::Starting(_) | Speech::Playing => {
-                self.speech = Speech::QuietUntil(now + AFTER_SPEECH)
+            Speech::Playing | Speech::CancelledBeforeStart => {
+                self.speech = Speech::QuietUntil {
+                    until: now + AFTER_SPEECH,
+                    played: !skipped && matches!(self.speech, Speech::Playing),
+                };
             }
-            Speech::QuietUntil(until) if now >= until => self.speech = Speech::Idle,
+            Speech::QuietUntil { until, played } if now >= until => {
+                self.speech = Speech::Idle;
+                if played && !self.muted {
+                    self.input.after_speech(now);
+                }
+            }
             _ => {}
         }
         if matches!(self.speech, Speech::Idle) {
@@ -166,13 +189,20 @@ impl<S: Speaker, I: Input> Speaker for Audio<S, I> {
     }
 
     fn speaking(&self) -> bool {
-        matches!(self.speech, Speech::Starting(_) | Speech::Playing)
+        matches!(
+            self.speech,
+            Speech::Starting(_) | Speech::Playing | Speech::CancelledBeforeStart
+        )
     }
 
     fn stop(&mut self) {
         // A cancelled request may never start. Wait for silence just as after normal playback.
-        if self.speaking() {
-            self.speech = Speech::Playing;
+        if matches!(self.speech, Speech::Starting(_) | Speech::Playing) {
+            self.speech = if self.speaker.audible() || self.speaker.finished() {
+                Speech::Playing
+            } else {
+                Speech::CancelledBeforeStart
+            };
         }
         self.speaker.stop();
     }
@@ -351,9 +381,14 @@ pub(super) mod tests {
         engine: Rc<Cell<bool>>,
         phrase: Phrase,
         next: Option<String>,
+        after_speech: Option<Instant>,
     }
 
     impl Input for Mic {
+        fn after_speech(&mut self, now: Instant) {
+            self.after_speech = Some(now);
+        }
+
         fn poll(&mut self, now: Instant) -> Option<Heard> {
             self.engine.set(true);
             self.listening.set(true);
@@ -418,6 +453,7 @@ pub(super) mod tests {
                 engine: Rc::default(),
                 phrase: Phrase::default(),
                 next: None,
+                after_speech: None,
             },
         );
         (audio, listening)
@@ -673,7 +709,7 @@ pub(super) mod tests {
                 true
             }
             fn audible(&self) -> bool {
-                true
+                self.0.get()
             }
             fn drained(&self) -> bool {
                 !self.0.get()
@@ -697,6 +733,7 @@ pub(super) mod tests {
             engine: Rc::default(),
             phrase: Phrase::default(),
             next: None,
+            after_speech: None,
         };
         let mut audio = Audio::new(speaker, mic);
         let mut reader = Reader::default();
@@ -720,6 +757,7 @@ pub(super) mod tests {
         assert!(!listening.get());
         audio.poll_at(&mut reader, "", at(6100));
         assert!(listening.get());
+        assert_eq!(audio.input.after_speech, Some(at(6100)));
         reader.say("第二条");
         audio.poll_at(&mut reader, "", at(6100));
         child.request(2);
@@ -731,6 +769,8 @@ pub(super) mod tests {
         assert!(!playing.get() && !listening.get());
         audio.poll_at(&mut reader, "", at(7200));
         assert!(listening.get());
+        // Cancelling synthesis before any PCM shouldn't renew the reply window.
+        assert_eq!(audio.input.after_speech, Some(at(6100)));
     }
 
     #[test]

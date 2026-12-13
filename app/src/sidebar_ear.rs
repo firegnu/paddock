@@ -5,8 +5,10 @@ impl Sidebar {
     pub(super) fn ear(&self, cx: &App) -> Option<gpui::Stateful<Div>> {
         let muted = crate::voice_ui::muted(cx)?;
         let ui = UiFont::get(cx);
-        let level = f32::from(crate::voice_ui::level(cx)) / 10.0;
-        let ink: Pick = if muted {
+        let ear = crate::voice_ui::ear(cx);
+        let level = f32::from(ear.level) / 10.0;
+        let dim = muted || ear.flashing;
+        let ink: Pick = if dim {
             |t| t.agents_dim
         } else {
             |t| t.agents_accent
@@ -27,7 +29,7 @@ impl Sidebar {
                 (COMPACT_BELL, COMPACT_BELL, 7.0),
                 false,
             )
-            .bg(color.opacity(if muted { 0.08 } else { 0.14 + 0.16 * level }))
+            .bg(color.opacity(if dim { 0.08 } else { 0.14 + 0.16 * level }))
             .when(level > 0.0 && !reduce_motion::on(), |ear| {
                 ear.shadow(vec![
                     BoxShadow::new(px(0.0), px(0.0), color.opacity(0.12))

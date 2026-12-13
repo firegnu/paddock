@@ -148,6 +148,14 @@ impl<S: Speaker, P: Player> Speaker for Output<S, P> {
         self.line.is_some() || self.handoff.is_some() || self.apple.speaking()
     }
 
+    fn audible(&self) -> bool {
+        if self.line.is_some() {
+            self.player.audible()
+        } else {
+            self.apple.audible()
+        }
+    }
+
     fn finished(&self) -> bool {
         self.finished || self.line.is_none() && self.apple.finished()
     }
