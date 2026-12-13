@@ -212,6 +212,28 @@ pub(crate) fn fake_program(name: &str) -> std::path::PathBuf {
 }
 
 #[test]
+fn voice_child_waits_for_the_shared_spawn_guard() {
+    let program = fake_program("guard");
+    let (send, events) = mpsc::channel();
+    let guard = crate::command::spawn_guard();
+    let worker = thread::spawn(move || {
+        send.send(()).unwrap();
+        let engine = Engine::open(program.to_str().unwrap(), Mode::Asr);
+        send.send(()).unwrap();
+        engine
+    });
+    events.recv().unwrap();
+    let while_locked = events.recv_timeout(Duration::from_millis(100));
+    drop(guard);
+    let mut engine = worker.join().unwrap();
+    assert_eq!(next(&mut engine), None);
+    assert!(engine.ready());
+    drop(engine);
+    wait_for_exit();
+    assert_eq!(while_locked, Err(mpsc::RecvTimeoutError::Timeout));
+}
+
+#[test]
 fn failing_child_does_not_affect_its_sibling() {
     for (mode, other, name) in [(Mode::Asr, Mode::Tts, "asr"), (Mode::Tts, Mode::Asr, "tts")] {
         assert!(!Engine::open("/nonexistent/paddock-voice", mode).enabled());

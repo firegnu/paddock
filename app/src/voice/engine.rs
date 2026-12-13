@@ -126,12 +126,11 @@ impl Pipes {
         if mode == Mode::Tts {
             command.args(["--speaker", "serena", "--effects", "on"]);
         }
-        let mut child = command
+        command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .ok()?;
+            .stderr(Stdio::piped());
+        let mut child = crate::command::start(&mut command).ok()?;
         let mut input = child.stdin.take().unwrap();
         let mut output = child.stdout.take().unwrap();
         let mut errors = child.stderr.take().unwrap();
