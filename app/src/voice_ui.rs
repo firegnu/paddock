@@ -1,4 +1,5 @@
 //! Application-wide voice switch and the macOS speaker. The sidebar supplies the Inbox events.
+mod player;
 mod speech_end;
 use speech_end::SpeechEnd;
 
@@ -9,8 +10,10 @@ use crate::{
     menu,
     voice::{
         Playback, Reader, Speaker,
+        engine::{self, Engine, Mode},
         hub::Hub,
-        listen::{Audio, Dictation, SavedSwitch},
+        listen::{Audio, Listening, Microphone, SavedSwitch},
+        output::Output,
     },
 };
 use gpui::{App, Global};
@@ -28,7 +31,8 @@ impl Global for Voice {}
 pub(crate) struct Reading {
     pub reader: Reader,
     command: String,
-    audio: Audio<Mac, Dictation>,
+    program: String,
+    audio: Audio<Output<Mac, player::Playback>, Listening<Microphone>>,
     switch: SavedSwitch,
     hub: Option<Hub>,
     repositories: HashMap<Option<String>, Vec<String>>,
@@ -37,20 +41,30 @@ pub(crate) struct Reading {
     playback: Playback,
 }
 
+fn new_audio(program: &str) -> Audio<Output<Mac, player::Playback>, Listening<Microphone>> {
+    Audio::new(
+        Output::new(
+            Mac(None),
+            player::Playback::default(),
+            Engine::open(program, Mode::Tts),
+        ),
+        Listening::new(Microphone::default(), Engine::open(program, Mode::Asr)),
+    )
+}
+
 impl Reading {
-    fn start(command: &str) -> Option<Self> {
-        let path = config::default_path().with_file_name("voice.lock");
-        let mut playback = Playback::open(&path)
+    fn start(config: &Config, path: PathBuf) -> Option<Self> {
+        let playback = Playback::open(&path)
             .inspect_err(|error| eprintln!("Could not lock voice playback: {error}"))
             .ok()?;
-        playback.acquire();
         let mute_path = path.with_file_name("voice.muted");
-        let mut audio = Audio::new(Mac(None), Dictation::default());
+        let mut audio = new_audio("");
         audio.mute(mute_path.try_exists().unwrap_or(true));
         menu::set_muted(audio.muted());
-        Some(Self {
-            reader: Reader::new(crate::sidebar::now()),
-            command: command.to_owned(),
+        let mut reading = Self {
+            reader: Reader::default(),
+            command: config.voice_summary_command.clone(),
+            program: config.voice_engine.trim().to_owned(),
             audio,
             switch: SavedSwitch::default(),
             hub: None,
@@ -58,7 +72,42 @@ impl Reading {
             level: 0,
             mute_path,
             playback,
-        })
+        };
+        reading.acquire();
+        Some(reading)
+    }
+
+    fn acquire(&mut self) -> bool {
+        if !self.program.is_empty() {
+            // A replaced lock file no longer excludes the other windows.
+            let path = self.mute_path.with_file_name("voice.lock");
+            if !self.playback.current(&path) {
+                self.stop();
+                self.hub = None;
+                let muted = self.audio.muted();
+                self.audio = new_audio("");
+                self.audio.mute(muted);
+                self.level = 0;
+                let Ok(playback) = Playback::open(&path) else {
+                    return false;
+                };
+                self.playback = playback;
+            }
+        }
+        if self.playback.held() {
+            return true;
+        }
+        if !self.playback.acquire() {
+            return false;
+        }
+        if !self.program.is_empty() {
+            let muted = self.audio.muted();
+            self.audio = new_audio(&self.program);
+            self.audio.mute(muted);
+        }
+        // Another main window closed. Start with fresh arrivals only.
+        self.reader = Reader::new(crate::sidebar::now());
+        true
     }
 
     pub fn listed(&mut self, machine: Option<&str>, panel: &Panel, agents: &[Agent], now: f64) {
@@ -78,7 +127,7 @@ impl Reading {
         let mut hints: Vec<_> = self.repositories.values().flatten().cloned().collect();
         hints.sort();
         hints.dedup();
-        self.audio.input.repositories = hints;
+        self.audio.input.mic.apple.repositories = hints;
     }
 
     /// Driven by this Mac's sidebar, even while a remote machine is on screen.
@@ -100,7 +149,7 @@ impl Reading {
         if let Some(line) = self.audio.poll(&mut self.reader, &self.command) {
             hub.send(line);
         }
-        let level = self.audio.input.level();
+        let level = self.audio.input.mic.level();
         update_level(
             &mut self.level,
             level,
@@ -219,18 +268,19 @@ pub(crate) fn reading(cx: &mut App) -> Option<&mut Reading> {
         set_muted(muted, cx);
     }
     let reading = cx.global_mut::<Voice>().0.as_mut()?;
-    if !reading.playback.held() {
-        if !reading.playback.acquire() {
-            return None;
-        }
-        // Another main window closed. Start with fresh arrivals only.
-        reading.reader = Reader::new(crate::sidebar::now());
-    }
-    Some(reading)
+    reading.acquire().then_some(reading)
 }
 
 pub fn install(config: &Config, cx: &mut App) {
     cx.set_global(Voice(None));
+    cx.on_app_quit(|cx| {
+        if let Some(mut reading) = cx.global_mut::<Voice>().0.take() {
+            reading.stop();
+        }
+        engine::wait_for_exit();
+        async {}
+    })
+    .detach();
     apply(config, cx);
     cx.on_action(|_: &menu::MuteMicrophone, cx| toggle_mute(cx));
     cx.on_action(|_: &menu::StopSpeaking, cx| {
@@ -250,7 +300,10 @@ pub(crate) fn apply(config: &Config, cx: &mut App) {
         return;
     }
     if config.read_replies_aloud {
-        cx.set_global(Voice(Reading::start(&config.voice_summary_command)));
+        cx.set_global(Voice(Reading::start(
+            config,
+            config::default_path().with_file_name("voice.lock"),
+        )));
     } else if let Some(mut reading) = cx.global_mut::<Voice>().0.take() {
         reading.stop();
         reading.playback.stop();
@@ -295,4 +348,69 @@ impl Speaker for Mac {
             unsafe { synth.stopSpeakingAtBoundary(AVSpeechBoundary::Immediate) };
         }
     }
+}
+
+#[test]
+fn only_the_lock_holder_starts_children_and_reaps_them_on_handoff_or_off() {
+    use std::time::{Duration, Instant};
+    let program = engine::tests::fake_program("lock");
+    let path = program.with_file_name("voice.lock");
+    let config = Config {
+        voice_engine: program.to_str().unwrap().to_owned(),
+        read_replies_aloud: true,
+        ..Config::default()
+    };
+    let pids = |count| {
+        let start = Instant::now();
+        loop {
+            let ids: Vec<i32> = ["asr", "tts"]
+                .into_iter()
+                .flat_map(|mode| {
+                    fs::read_to_string(program.with_extension(mode))
+                        .unwrap_or_default()
+                        .lines()
+                        .filter_map(|line| line.parse().ok())
+                        .collect::<Vec<_>>()
+                })
+                .collect();
+            if ids.len() >= count {
+                assert_eq!(ids.len(), count);
+                return ids;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(3),
+                "children: {ids:?}"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    let mut holder = Reading::start(&config, path.clone()).unwrap();
+    let mut other = Reading::start(&config, path.clone()).unwrap();
+    assert!(!other.acquire());
+    let first = pids(2);
+    holder.audio.mute(true);
+    holder.audio.mute(false);
+    assert_eq!(pids(2), first);
+    drop(holder);
+    engine::wait_for_exit();
+    assert!(other.acquire());
+    let all = pids(4);
+    fs::remove_file(&path).unwrap();
+    let mut replacement = Playback::open(&path).unwrap();
+    assert!(replacement.acquire());
+    assert!(!other.acquire());
+    engine::wait_for_exit();
+    for pid in all {
+        // SAFETY: check existence only, using the PID reported by our fake.
+        assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
+        assert_eq!(
+            std::io::Error::last_os_error().raw_os_error(),
+            Some(libc::ESRCH)
+        );
+    }
+    drop(replacement);
+    assert!(other.acquire());
+    pids(6);
+    drop(other);
+    engine::wait_for_exit();
 }

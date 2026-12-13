@@ -1,6 +1,8 @@
 //! P5-205b: one input for the process that owns voice playback.
+mod local;
 mod mac;
-pub(crate) use mac::Dictation;
+pub(crate) use local::Listening;
+pub(crate) use mac::Microphone;
 
 use super::{Reader, Speaker};
 use std::{
@@ -44,6 +46,7 @@ pub(crate) enum Heard {
 }
 
 pub(crate) trait Input {
+    fn tick(&mut self, _now: Instant) {}
     fn poll(&mut self, now: Instant) -> Option<Heard>;
     /// Suspend recognition during playback, keeping the audio route alive.
     fn pause(&mut self, unexpected: bool);
@@ -52,7 +55,7 @@ pub(crate) trait Input {
 }
 
 const AFTER_SPEECH: Duration = Duration::from_secs(1);
-const START_TIMEOUT: Duration = Duration::from_secs(10);
+pub(super) const START_TIMEOUT: Duration = Duration::from_secs(10);
 
 enum Speech {
     Idle,
@@ -65,6 +68,7 @@ pub(crate) struct Audio<S, I: Input> {
     speaker: S,
     pub input: I,
     speech: Speech,
+    hub_line: bool,
     muted: bool,
 }
 
@@ -74,6 +78,7 @@ impl<S: Speaker, I: Input> Audio<S, I> {
             speaker,
             input,
             speech: Speech::Idle,
+            hub_line: false,
             muted: false,
         }
     }
@@ -94,6 +99,10 @@ impl<S: Speaker, I: Input> Audio<S, I> {
     }
 
     fn poll_at(&mut self, reader: &mut Reader, command: &str, now: Instant) -> Option<Transcript> {
+        self.input.tick(now);
+        if self.speaker.tick(now) && self.hub_line {
+            reader.hub_reply.playback_failed();
+        }
         if self.speaker.speaking() {
             // A late start after our timeout may already have reached the live mic.
             self.input.pause(matches!(self.speech, Speech::Idle));
@@ -145,9 +154,15 @@ impl<S, I: Input> Drop for Audio<S, I> {
 
 impl<S: Speaker, I: Input> Speaker for Audio<S, I> {
     fn speak(&mut self, text: &str) {
+        self.hub_line = false;
         self.input.pause(false);
         self.speech = Speech::Starting(Instant::now());
         self.speaker.speak(text);
+    }
+
+    fn speak_hub(&mut self, text: &str) {
+        self.speak(text);
+        self.hub_line = true;
     }
 
     fn speaking(&self) -> bool {
@@ -363,9 +378,13 @@ pub(super) mod tests {
         listening: Rc<Cell<bool>>,
         speaking: Option<String>,
         finished: bool,
+        skipped: bool,
     }
 
     impl Speaker for Output {
+        fn tick(&mut self, _: Instant) -> bool {
+            std::mem::take(&mut self.skipped)
+        }
         fn speak(&mut self, text: &str) {
             assert!(!self.listening.get());
             self.speaking = Some(text.to_owned());
@@ -392,6 +411,7 @@ pub(super) mod tests {
                 listening: listening.clone(),
                 speaking: None,
                 finished: false,
+                skipped: false,
             },
             Mic {
                 listening: listening.clone(),
@@ -414,6 +434,22 @@ pub(super) mod tests {
             audio.poll_at(reader, "", now);
             audio.speaker.speaking.clone()
         }
+    }
+
+    pub(in crate::voice) fn fail_audio(reader: &mut Reader, another_line: bool, now: Instant) {
+        let (mut audio, _) = setup();
+        audio.poll_at(reader, "", now);
+        if another_line {
+            reader.say("另一个主控");
+            audio.speaker.speaking = None;
+            audio.speaker.finished = true;
+            audio.poll_at(reader, "", now);
+        }
+        audio.speaker.speaking = None;
+        audio.speaker.finished = true;
+        audio.speaker.skipped = true;
+        audio.poll_at(reader, "", now);
+        audio.poll_at(reader, "", now + Duration::from_secs(1));
     }
 
     pub(in crate::voice) fn across_playback(reader: &mut Reader, first: Instant) -> Transcript {
@@ -621,6 +657,79 @@ pub(super) mod tests {
         audio.poll_at(&mut reader, "", end + Duration::from_millis(999));
         assert!(!listening.get());
         audio.poll_at(&mut reader, "", end + Duration::from_secs(1));
+        assert!(listening.get());
+    }
+
+    #[test]
+    fn local_generation_and_playback_keep_the_mic_paused_through_the_last_echo() {
+        use crate::voice::{
+            engine::{Mode, tests::Fake},
+            output,
+        };
+        struct Player(Rc<Cell<bool>>);
+        impl output::Player for Player {
+            fn push(&mut self, _: &[u8]) -> bool {
+                self.0.set(true);
+                true
+            }
+            fn audible(&self) -> bool {
+                true
+            }
+            fn drained(&self) -> bool {
+                !self.0.get()
+            }
+            fn stop(&mut self) {
+                self.0.set(false);
+            }
+        }
+        let (engine, child) = Fake::new(Mode::Tts);
+        let playing = Rc::new(Cell::new(false));
+        let listening = Rc::new(Cell::new(false));
+        let apple = Output {
+            listening: listening.clone(),
+            speaking: None,
+            finished: false,
+            skipped: false,
+        };
+        let speaker = output::Output::new(apple, Player(playing.clone()), engine);
+        let mic = Mic {
+            listening: listening.clone(),
+            engine: Rc::default(),
+            phrase: Phrase::default(),
+            next: None,
+        };
+        let mut audio = Audio::new(speaker, mic);
+        let mut reader = Reader::default();
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        child.ready();
+        audio.poll_at(&mut reader, "", start);
+        assert!(listening.get());
+        reader.say("第一条");
+        audio.poll_at(&mut reader, "", start);
+        child.request(1);
+        assert!(!listening.get());
+        child.block(1);
+        child.done(1, "");
+        audio.poll_at(&mut reader, "", at(100));
+        audio.poll_at(&mut reader, "", at(5000));
+        assert!(playing.get() && !listening.get());
+        playing.set(false);
+        audio.poll_at(&mut reader, "", at(5100));
+        audio.poll_at(&mut reader, "", at(6099));
+        assert!(!listening.get());
+        audio.poll_at(&mut reader, "", at(6100));
+        assert!(listening.get());
+        reader.say("第二条");
+        audio.poll_at(&mut reader, "", at(6100));
+        child.request(2);
+        reader.stop(&mut audio);
+        child.cancelled(2);
+        child.block(2);
+        child.done(2, "");
+        audio.poll_at(&mut reader, "", at(6200));
+        assert!(!playing.get() && !listening.get());
+        audio.poll_at(&mut reader, "", at(7200));
         assert!(listening.get());
     }
 
