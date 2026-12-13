@@ -43,7 +43,7 @@ fn independent_deadlines_until_ready_first_pcm_progress_and_cancel_ack() {
         assert!(!engine.request(vec![], start));
         let startup = if mode == Mode::Asr { 120 } else { 30 };
         assert_eq!(engine.poll(at(startup - 1)), None);
-        assert_eq!(engine.poll(at(startup)), Some(Event::Failed));
+        assert_eq!(engine.poll(at(startup)), Some(Event::Failed("timeout")));
         assert!(!engine.enabled());
 
         for (chunks, cancel) in [(0, false), (0, true), (5, false)] {
@@ -63,7 +63,7 @@ fn independent_deadlines_until_ready_first_pcm_progress_and_cancel_ack() {
             }
             let limit = chunks * 2 + if cancel { 5 } else { 3 };
             assert_eq!(engine.poll(at(limit - 1)), None);
-            assert_eq!(engine.poll(at(limit)), Some(Event::Failed));
+            assert_eq!(engine.poll(at(limit)), Some(Event::Failed("timeout")));
             assert!(!engine.enabled());
         }
     }
@@ -260,7 +260,11 @@ fn voiceprint_ready_accepts_v1_and_v2_but_only_asr_can_be_enrolled() {
                 matches!(version, "v1" | "v2") || version == "enrolled" && mode == Mode::Asr;
             assert_eq!(
                 next(&mut engine),
-                (!valid).then_some(Event::Failed),
+                (!valid).then_some(Event::Failed(if version == "enrolled" {
+                    "protocol"
+                } else {
+                    "disconnected"
+                })),
                 "{version}-{name}"
             );
             assert_eq!(engine.ready(), valid);
@@ -295,7 +299,11 @@ fn voiceprint_rejections_release_the_slot_only_for_valid_reasons_and_mode() {
         let mut engine = Engine::open(program.to_str().unwrap(), mode);
         assert_eq!(next(&mut engine), None);
         assert!(engine.request(vec![1; 3200], Instant::now()));
-        assert_eq!(next(&mut engine), Some(Event::Failed), "{name}");
+        let reason = match name {
+            "unknown-asr" | "empty-asr" => "disconnected",
+            _ => "protocol",
+        };
+        assert_eq!(next(&mut engine), Some(Event::Failed(reason)), "{name}");
         assert!(!engine.enabled());
     }
     wait_for_exit();
@@ -313,7 +321,12 @@ fn failing_child_does_not_affect_its_sibling() {
                 assert_eq!(next(&mut bad), None);
                 assert!(bad.request(vec![1; 3200], Instant::now()));
             }
-            assert_eq!(next(&mut bad), Some(Event::Failed));
+            let reason = match fault {
+                "missing" => "missing_files",
+                "busy" => "busy",
+                _ => "disconnected",
+            };
+            assert_eq!(next(&mut bad), Some(Event::Failed(reason)));
             assert!(!bad.enabled());
             assert!(!bad.request(vec![1; 3200], Instant::now()));
             assert_eq!(next(&mut good), None);
