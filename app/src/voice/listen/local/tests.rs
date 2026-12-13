@@ -69,6 +69,183 @@ impl Listening<Mic> {
 }
 
 #[test]
+fn onset_keeps_only_the_last_half_second_and_only_with_voiceprint() {
+    for enrolled in [true, false] {
+        let (engine, child) = Fake::new(Mode::Asr);
+        child.ready_v2(enrolled);
+        let mut input = Listening::new(Mic::default(), engine);
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        // The oldest retained block straddles the half-second boundary.
+        for n in 1..=3 {
+            input.mic.chunks.push(Chunk {
+                start: at((n - 1) * 200),
+                end: at(n * 200),
+                voiced: false,
+                pcm: vec![n as u8; 6400],
+            });
+        }
+        input.step(at(700), true);
+        input.step(at(1300), false);
+        let pcm = child.request(1);
+        let prefix = if enrolled { 16000 } else { 0 };
+        assert_eq!(pcm.len(), prefix + 6400);
+        if enrolled {
+            assert_eq!(
+                &pcm[..prefix],
+                [vec![1; 3200], vec![2; 6400], vec![3; 6400]].concat()
+            );
+        }
+        assert_eq!(&pcm[prefix..], [vec![1; 3200], vec![0; 3200]].concat());
+    }
+}
+
+#[test]
+fn onset_discards_pre_roll_on_pause_and_clear() {
+    for unexpected in [true, false] {
+        let (engine, child) = Fake::new(Mode::Asr);
+        child.ready_v2(true);
+        let mut input = Listening::new(Mic::default(), engine);
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        input.step(at(100), false);
+        input.pause(unexpected);
+        input.step(at(2000), false);
+        input.step(at(2100), true);
+        input.step(at(2700), false);
+        assert_eq!(child.request(1).len(), 3 * 3200);
+        child.reject(1, "no_speech");
+        input.step(at(2800), true);
+        input.step(at(3400), false);
+        assert_eq!(child.request(2).len(), 2 * 3200);
+    }
+}
+
+#[test]
+fn onset_reopens_after_300_ms_only_with_voiceprint() {
+    use crate::voice::Speaker as _;
+    for (enrolled, delay) in [(Some(true), 300), (Some(false), 1000), (None, 1000)] {
+        let (engine, child) = Fake::new(Mode::Asr);
+        match enrolled {
+            Some(enabled) => child.ready_v2(enabled),
+            None => child.ready(),
+        }
+        let mut audio = Audio::new(Speaker::default(), Listening::new(Mic::default(), engine));
+        let mut reader = Reader::default();
+        audio.speak("继续吗？");
+        let end = Instant::now();
+        audio.poll_at(&mut reader, "", end);
+        audio.speaker.stop();
+        audio.poll_at(&mut reader, "", end);
+        let reopen = end + Duration::from_millis(delay);
+        audio.poll_at(&mut reader, "", reopen - Duration::from_millis(1));
+        assert!(!audio.input.mic.open);
+        audio.poll_at(&mut reader, "", reopen);
+        assert!(audio.input.mic.open);
+        assert_eq!(audio.input.reopened, Some(reopen));
+    }
+}
+
+#[test]
+fn onset_log_records_events_without_speech_or_transcripts() {
+    use crate::voice::Speaker as _;
+    let dir = std::env::temp_dir().join(format!("paddock-voice-log-{}", std::process::id()));
+    let path = dir.join("voice.log");
+    let (engine, child) = Fake::new(Mode::Asr);
+    child.ready_v2(true);
+    let mut audio = Audio::new(Speaker::default(), Listening::new(Mic::default(), engine));
+    audio.input.log_path = Some(path.clone());
+    let mut reader = Reader::default();
+    let start = Instant::now();
+    let at = |ms| start + Duration::from_millis(ms);
+    audio.speak("不应记下播报");
+    audio.poll_at(&mut reader, "", at(0));
+    audio.poll_at(&mut reader, "", at(100));
+    audio.speaker.stop();
+    audio.poll_at(&mut reader, "", at(200));
+    audio.poll_at(&mut reader, "", at(500));
+
+    let input = &mut audio.input;
+    for id in 1..=5 {
+        let end = 11000 + u64::from(id) * 2000;
+        input.step(at(end - 100), false);
+        input.step(at(end), true);
+        input.step(at(end + 600), false);
+        assert_eq!(child.request(id).len(), 9600);
+        match id {
+            1 => child.done(id, "私密。"),
+            2 => child.done(id, "嗯。"),
+            3 => child.reject(id, "no_speech"),
+            4 => child.reject(id, "speaker_mismatch"),
+            _ => child.fail(id),
+        }
+        let now = at(end + 1000);
+        input.tick(now);
+        input.poll(now);
+    }
+    assert!(path.is_file(), "missing voice event log");
+    let log = std::fs::read_to_string(&path).unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+    let events: Vec<_> = log
+        .lines()
+        .map(|line| {
+            let (time, event) = line.split_once(' ').unwrap();
+            assert_eq!(time.len(), "00:00:00.000".len());
+            assert!(
+                time.bytes()
+                    .all(|b| b.is_ascii_digit() || b == b':' || b == b'.')
+            );
+            event
+        })
+        .collect();
+    let request = "TRANSCRIBE audio_ms=300 pre_roll_ms=100";
+    assert_eq!(
+        events,
+        [
+            "PLAYBACK_START",
+            "PLAYBACK_END",
+            "MIC_REOPEN",
+            request,
+            "DONE chars=3",
+            "DROP reason=short_outside_window",
+            request,
+            "DONE chars=2",
+            "DROP reason=filler",
+            request,
+            "REJECTED reason=no_speech",
+            request,
+            "REJECTED reason=speaker_mismatch",
+            request,
+            "FAILED reason=inference",
+        ]
+    );
+}
+
+#[test]
+fn onset_log_rotates_over_one_megabyte_replacing_the_old_copy() {
+    use std::fs;
+    let dir = std::env::temp_dir().join(format!("paddock-voice-rotate-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let path = dir.join("voice.log");
+    let old = dir.join("voice.log.1");
+    fs::write(&old, "older").unwrap();
+    let data = vec![b'x'; 1024 * 1024 + 1];
+    fs::write(&path, &data).unwrap();
+    let (mut input, child, start) = setup();
+    input.log_path = Some(path.clone());
+    input.step(start, true);
+    input.step(start + SILENCE, false);
+    child.request(1);
+    let current = fs::read_to_string(path).unwrap();
+    let previous = fs::read(old).unwrap();
+    let count = fs::read_dir(&dir).unwrap().count();
+    fs::remove_dir_all(dir).unwrap();
+    assert!(current.ends_with(" TRANSCRIBE audio_ms=200 pre_roll_ms=0\n"));
+    assert_eq!(previous, data);
+    assert_eq!(count, 2);
+}
+
+#[test]
 fn invalid_voiceprint_switches_to_apple_and_speaks_once_across_restarts() {
     let program = engine::tests::fake_program("invalid-asr");
     for first in [true, false] {
@@ -115,7 +292,8 @@ fn voiceprint_rejection_clears_the_recording_without_apple_or_replay() {
             input.step(at(800 + n * 100), true);
         }
         input.step(at(2400), false);
-        assert_eq!(child.request(2).len(), 11 * 3200);
+        // Only the fresh quiet block from the rejection tick precedes the new speech.
+        assert_eq!(child.request(2).len(), 12 * 3200);
         child.done(2, "继续。");
         let Some(Heard::Words(line)) = input.step(at(2800), false) else {
             panic!()
@@ -226,12 +404,21 @@ fn voiceprint_short_replies_use_voiced_time_and_start_within_ten_seconds_of_reop
             audio.poll_at(&mut reader, "", start);
             audio.speaker.stop();
             audio.poll_at(&mut reader, "", start);
-            audio.poll_at(&mut reader, "", at(999));
+            audio.poll_at(&mut reader, "", at(299));
             assert!(!audio.input.mic.open);
-            audio.poll_at(&mut reader, "", at(1000));
+            audio.poll_at(&mut reader, "", at(300));
             assert!(audio.input.mic.open);
         }
-        let first = at(1000 + reply_ms.unwrap_or(0));
+        let first = at(300 + reply_ms.unwrap_or(500));
+        // Pre-roll must neither move the onset into the window nor make 999 ms long.
+        if first >= at(800) {
+            audio.input.mic.chunks.push(Chunk {
+                start: first - Duration::from_millis(500),
+                end: first,
+                voiced: false,
+                pcm: vec![0; 16000],
+            });
+        }
         // A pause in the middle doesn't count towards the one second of speech.
         let mut end = first;
         for (ms, voiced) in [(100, true), (400, false), (voiced_ms - 100, true)] {

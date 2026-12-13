@@ -1,7 +1,9 @@
 //! P5-205b: one input for the process that owns voice playback.
 mod local;
+mod log;
 mod mac;
 pub(crate) use local::Listening;
+use log::LogEvent;
 pub(crate) use mac::Microphone;
 
 use super::{Reader, Speaker};
@@ -50,6 +52,10 @@ pub(crate) trait Input {
     fn tick(&mut self, _now: Instant) -> Option<&'static str> {
         None
     }
+    fn echo_delay(&self) -> Duration {
+        AFTER_SPEECH
+    }
+    fn record(&self, _event: LogEvent) {}
     /// Called when the microphone reopens after playback and its echo.
     fn after_speech(&mut self, _now: Instant) {}
     fn poll(&mut self, now: Instant) -> Option<Heard>;
@@ -74,6 +80,7 @@ pub(crate) struct Audio<S, I: Input> {
     speaker: S,
     pub input: I,
     speech: Speech,
+    audible: bool,
     hub_line: bool,
     muted: bool,
 }
@@ -84,6 +91,7 @@ impl<S: Speaker, I: Input> Audio<S, I> {
             speaker,
             input,
             speech: Speech::Idle,
+            audible: false,
             hub_line: false,
             muted: false,
         }
@@ -115,6 +123,11 @@ impl<S: Speaker, I: Input> Audio<S, I> {
         if self.speaker.speaking() {
             // A late start after our timeout may already have reached the live mic.
             self.input.pause(matches!(self.speech, Speech::Idle));
+            // Local synthesis holds the mic before any audio has reached the player.
+            if !self.audible && self.speaker.audible() {
+                self.input.record(LogEvent::PlaybackStart);
+                self.audible = true;
+            }
             self.speech = Speech::Playing;
             return None;
         }
@@ -126,21 +139,18 @@ impl<S: Speaker, I: Input> Audio<S, I> {
                 if !played && now.duration_since(start) < START_TIMEOUT {
                     return None;
                 }
-                self.speech = Speech::QuietUntil {
-                    until: now + AFTER_SPEECH,
-                    played: played && !skipped,
-                };
+                self.quiet(now, played && !skipped);
             }
             Speech::Playing | Speech::CancelledBeforeStart => {
-                self.speech = Speech::QuietUntil {
-                    until: now + AFTER_SPEECH,
-                    played: !skipped && matches!(self.speech, Speech::Playing),
-                };
+                self.quiet(now, !skipped && matches!(self.speech, Speech::Playing));
             }
             Speech::QuietUntil { until, played } if now >= until => {
                 self.speech = Speech::Idle;
-                if played && !self.muted {
-                    self.input.after_speech(now);
+                if !self.muted {
+                    self.input.record(LogEvent::MicReopen);
+                    if played {
+                        self.input.after_speech(now);
+                    }
                 }
             }
             _ => {}
@@ -166,11 +176,29 @@ impl<S: Speaker, I: Input> Audio<S, I> {
         reader.poll(self, command);
         line
     }
+
+    fn quiet(&mut self, now: Instant, played: bool) {
+        // A whole line may have played between polls.
+        if played && !self.audible {
+            self.input.record(LogEvent::PlaybackStart);
+        }
+        if played || self.audible {
+            self.input.record(LogEvent::PlaybackEnd);
+        }
+        self.audible = false;
+        self.speech = Speech::QuietUntil {
+            until: now + self.input.echo_delay(),
+            played,
+        };
+    }
 }
 
 // The voice switch drops the whole reader, including any unfinished transcription.
 impl<S, I: Input> Drop for Audio<S, I> {
     fn drop(&mut self) {
+        if self.audible {
+            self.input.record(LogEvent::PlaybackEnd);
+        }
         self.input.close();
     }
 }

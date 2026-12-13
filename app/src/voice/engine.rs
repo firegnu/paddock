@@ -75,7 +75,7 @@ pub(crate) enum Event {
     NoSpeech,
     SpeakerMismatch,
     InvalidVoiceprint,
-    Failed,
+    Failed(&'static str),
 }
 
 struct Pipes {
@@ -264,7 +264,7 @@ impl Engine {
 
     pub fn poll(&mut self, now: Instant) -> Option<Event> {
         self.pipes.as_ref()?;
-        loop {
+        let failure = loop {
             let timeout = match self.stage {
                 // Core ML may compile the speaker model on the first ASR launch.
                 Stage::Starting if self.mode == Mode::Asr => 120,
@@ -274,12 +274,12 @@ impl Engine {
                 Stage::Ready => u64::MAX,
             };
             if now.duration_since(self.progress).as_secs() >= timeout {
-                break;
+                break "timeout";
             }
             let frame = match self.pipes.as_ref()?.receive.try_recv() {
                 Ok(frame) => frame,
                 Err(mpsc::TryRecvError::Empty) => return None,
-                Err(mpsc::TryRecvError::Disconnected) => break,
+                Err(mpsc::TryRecvError::Disconnected) => break "disconnected",
             };
             let Frame(kind, id, data) = frame;
             if self.stage == Stage::Starting {
@@ -291,21 +291,29 @@ impl Engine {
                     self.pipes = None;
                     return Some(Event::InvalidVoiceprint);
                 }
+                if kind == FAILED {
+                    // Startup payloads are unrestricted. Never log arbitrary child output.
+                    break if data == b"missing_files" {
+                        "missing_files"
+                    } else {
+                        "startup"
+                    };
+                }
                 if kind != READY || self.mode == Mode::Tts && data.len() != 4 {
-                    break;
+                    break "protocol";
                 }
                 self.voiceprint = data.len() == 8;
                 self.stage = Stage::Ready;
                 continue;
             }
             if id == 0 || id > self.id || kind == REJECTED && !self.voiceprint {
-                break;
+                break "protocol";
             }
             if id < self.id || self.stage == Stage::Ready {
                 continue;
             }
             if kind == FAILED && data == b"busy" {
-                break;
+                break "busy";
             }
             if self.stage == Stage::Cancelling {
                 if matches!(kind, DONE | FAILED | REJECTED | CANCELLED) {
@@ -335,13 +343,17 @@ impl Engine {
                 }
                 FAILED => {
                     self.stage = Stage::Ready;
-                    return Some(Event::Failed);
+                    return Some(Event::Failed(if data == b"inference" {
+                        "inference"
+                    } else {
+                        "invalid_request"
+                    }));
                 }
-                _ => break,
+                _ => break "protocol",
             }
-        }
+        };
         self.pipes = None;
-        Some(Event::Failed)
+        Some(Event::Failed(failure))
     }
 }
 

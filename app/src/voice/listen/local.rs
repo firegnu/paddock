@@ -1,5 +1,5 @@
 //! Energy-gated whole-phrase recognition. Only the tap supplies audio and its timestamp.
-use super::{Heard, Input, MAX_READING_DELAY, Phrase};
+use super::{Heard, Input, LogEvent, MAX_READING_DELAY, Phrase};
 use crate::voice::engine::{Engine, Event};
 use std::{
     sync::atomic::{AtomicBool, Ordering},
@@ -21,6 +21,7 @@ pub(crate) trait Source: Input {
 }
 
 const BYTES_PER_SECOND: usize = 32_000;
+const PRE_ROLL: usize = BYTES_PER_SECOND / 2;
 const SILENCE: Duration = Duration::from_millis(600);
 const SHORT_SPEECH: Duration = Duration::from_secs(1);
 const REPLY_WINDOW: Duration = Duration::from_secs(10);
@@ -53,6 +54,8 @@ enum State {
 #[derive(Default)]
 struct Utterance {
     phrase: Phrase,
+    // Only prepended to local requests. Keep onset, voiced time and Apple retries unchanged.
+    pre_roll: Vec<u8>,
     pcm: Vec<u8>,
     state: State,
     apple: bool,
@@ -66,6 +69,7 @@ struct Utterance {
 
 pub(crate) struct Listening<M> {
     pub mic: M,
+    pub log_path: Option<std::path::PathBuf>,
     engine: Engine,
     words: Utterance,
     result: Option<Event>,
@@ -77,6 +81,7 @@ impl<M> Listening<M> {
     pub fn new(mic: M, engine: Engine) -> Self {
         Self {
             mic,
+            log_path: None,
             engine,
             words: Utterance::default(),
             result: None,
@@ -126,6 +131,10 @@ impl<M: Source> Listening<M> {
         }
         if words.phrase.first.is_some() {
             words.pcm.extend(chunk.pcm);
+        } else if self.engine.voiceprint() {
+            words.pre_roll.extend(chunk.pcm);
+            let excess = words.pre_roll.len().saturating_sub(PRE_ROLL);
+            words.pre_roll.drain(..excess);
         }
     }
 
@@ -135,6 +144,7 @@ impl<M: Source> Listening<M> {
             words.phrase.text.push_str(&text);
         }
         if words.cut != 0 {
+            words.pre_roll.clear();
             words.pcm.drain(..words.cut);
             words.missing_prefix = true;
             words.cut = 0;
@@ -167,17 +177,27 @@ impl<M: Source> Listening<M> {
         let long = words.pcm.len() >= 28 * BYTES_PER_SECOND;
         if words.state == State::Collect && (quiet || long) {
             if !words.apple && self.engine.ready() {
-                let len = words.pcm.len().min(30 * BYTES_PER_SECOND);
+                let len = words
+                    .pcm
+                    .len()
+                    .min(30 * BYTES_PER_SECOND - words.pre_roll.len());
                 if long {
                     words.cut = len;
                     words.continued = words.pcm.len() > len;
                 }
-                let mut pcm = words.pcm[..len].to_vec();
+                let mut pcm = [words.pre_roll.as_slice(), &words.pcm[..len]].concat();
                 pcm.resize(pcm.len().max(3200), 0);
+                let audio_ms = pcm.len() * 1000 / BYTES_PER_SECOND;
                 if self.engine.request(pcm, now) {
                     words.state = State::Waiting;
+                    let pre_roll_ms = words.pre_roll.len() * 1000 / BYTES_PER_SECOND;
+                    self.record(LogEvent::Transcribe {
+                        audio_ms,
+                        pre_roll_ms,
+                    });
                 }
             }
+            let words = &mut self.words;
             if words.apple || !self.engine.enabled() {
                 if words.missing_prefix || words.pcm.len() > 30 * BYTES_PER_SECOND {
                     return Err(REPEAT);
@@ -188,6 +208,7 @@ impl<M: Source> Listening<M> {
                 }
             }
         }
+        let words = &mut self.words;
         if let State::Retry(start) = words.state {
             if now.duration_since(start) >= Duration::from_secs(10) {
                 return Err(REPEAT);
@@ -217,12 +238,19 @@ impl<M: Source> Listening<M> {
                 let reply = self
                     .reopened
                     .is_some_and(|start| (start..start + REPLY_WINDOW).contains(&line.first));
-                if self.engine.voiceprint()
-                    && !words.apple
-                    && (only_fillers(&line.text) || words.voiced < SHORT_SPEECH && !reply)
-                {
-                    self.reject_voice(now);
-                    return Ok(None);
+                if self.engine.voiceprint() && !words.apple {
+                    let reason = if only_fillers(&line.text) {
+                        Some("filler")
+                    } else if words.voiced < SHORT_SPEECH && !reply {
+                        Some("short_outside_window")
+                    } else {
+                        None
+                    };
+                    if let Some(reason) = reason {
+                        self.record(LogEvent::Dropped(reason));
+                        self.reject_voice(now);
+                        return Ok(None);
+                    }
                 }
                 self.clear();
             }
@@ -233,8 +261,30 @@ impl<M: Source> Listening<M> {
 }
 
 impl<M: Source> Input for Listening<M> {
+    fn record(&self, event: LogEvent) {
+        if let Some(path) = &self.log_path {
+            let _ = event.write(path);
+        }
+    }
+
+    fn echo_delay(&self) -> Duration {
+        if self.engine.enabled() && self.engine.voiceprint() && !self.words.apple {
+            Duration::from_millis(300)
+        } else {
+            super::AFTER_SPEECH
+        }
+    }
+
     fn tick(&mut self, now: Instant) -> Option<&'static str> {
         let event = self.engine.poll(now)?;
+        match &event {
+            Event::Done(text) => self.record(LogEvent::Done(text.chars().count())),
+            Event::NoSpeech => self.record(LogEvent::Rejected("no_speech")),
+            Event::SpeakerMismatch => self.record(LogEvent::Rejected("speaker_mismatch")),
+            Event::InvalidVoiceprint => self.record(LogEvent::Failed("invalid_voiceprint")),
+            Event::Failed(reason) => self.record(LogEvent::Failed(reason)),
+            Event::Pcm(_) => {}
+        }
         if event == Event::InvalidVoiceprint {
             static WARNED: AtomicBool = AtomicBool::new(false);
             return (!WARNED.swap(true, Ordering::Relaxed))
@@ -264,6 +314,7 @@ impl<M: Source> Input for Listening<M> {
                 self.append(chunk, now);
             }
             if changed {
+                self.words.pre_roll.clear();
                 self.words.last = None;
             }
             self.advance(now)
@@ -283,6 +334,7 @@ impl<M: Source> Input for Listening<M> {
             self.clear();
         } else {
             let words = &mut self.words;
+            words.pre_roll.clear();
             words.last = None;
             if words.state == State::Ready {
                 words.phrase.pause(false);
