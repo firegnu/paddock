@@ -10,7 +10,7 @@ use crate::{
     menu,
     voice::{
         Playback, Reader, Speaker,
-        engine::{self, Engine, Mode},
+        engine::{self, Engine, Mode, Status},
         hub::Hub,
         listen::{Audio, Listening, Microphone, SavedSwitch},
         output::Output,
@@ -155,10 +155,13 @@ impl Reading {
             hub.send(line);
         }
         let level = self.audio.input.mic.level();
+        let voice = (!self.program.is_empty() && self.playback.held())
+            .then(|| (self.audio.input.status(), self.audio.speaker.status()));
         self.ear.update(
             level,
             level > 0 && crate::reduce_motion::on(),
             self.audio.input.flashing(Instant::now()),
+            voice,
         )
     }
 
@@ -171,10 +174,41 @@ impl Reading {
 pub(crate) struct Ear {
     pub level: u8,
     pub flashing: bool,
+    /// Recognition and speech, while this window runs the local voice (P5-208).
+    pub voice: Option<(Status, Status)>,
 }
 
 impl Ear {
-    fn update(&mut self, level: u8, reduced: bool, flashing: bool) -> bool {
+    pub fn starting(&self) -> bool {
+        self.voice
+            .is_some_and(|(asr, tts)| asr == Status::Starting || tts == Status::Starting)
+    }
+
+    /// The ear's second hover line: which voice is in use.
+    pub fn voice_line(&self) -> Option<String> {
+        let (asr, tts) = self.voice?;
+        if self.starting() {
+            return Some("Voice starting…".into());
+        }
+        let mut line = match tts {
+            Status::Ready => "Voice: clone",
+            Status::Serena => "Voice: Serena (clone didn't start)",
+            Status::Off | Status::Starting => "Voice: Apple (local voice unavailable)",
+        }
+        .to_owned();
+        if asr == Status::Off {
+            line.push_str("\nListening: Apple (local recognition unavailable)");
+        }
+        Some(line)
+    }
+
+    fn update(
+        &mut self,
+        level: u8,
+        reduced: bool,
+        flashing: bool,
+        voice: Option<(Status, Status)>,
+    ) -> bool {
         let level = if flashing {
             0
         } else if reduced && level > 0 {
@@ -182,7 +216,11 @@ impl Ear {
         } else {
             level
         };
-        let next = Self { level, flashing };
+        let next = Self {
+            level,
+            flashing,
+            voice,
+        };
         std::mem::replace(self, next) != next
     }
 }
@@ -190,20 +228,49 @@ impl Ear {
 #[test]
 fn notify_sidebar_only_when_the_ear_changes() {
     let mut ear = Ear::default();
-    assert!(!ear.update(0, false, false));
-    assert!(ear.update(3, false, false));
-    assert!(!ear.update(3, false, false));
-    assert!(ear.update(4, true, false));
-    assert!(!ear.update(8, true, false));
-    assert!(ear.update(0, true, false));
+    assert!(!ear.update(0, false, false, None));
+    assert!(ear.update(3, false, false, None));
+    assert!(!ear.update(3, false, false, None));
+    assert!(ear.update(4, true, false, None));
+    assert!(!ear.update(8, true, false, None));
+    assert!(ear.update(0, true, false, None));
     for reduced in [true, false] {
-        assert!(ear.update(0, reduced, true));
-        assert!(!ear.update(7, reduced, true));
+        assert!(ear.update(0, reduced, true, None));
+        assert!(!ear.update(7, reduced, true, None));
         assert!(ear.flashing);
         assert_eq!(ear.level, 0);
-        assert!(ear.update(0, reduced, false));
+        assert!(ear.update(0, reduced, false, None));
         assert!(!ear.flashing);
     }
+}
+
+#[test]
+fn the_ear_says_when_the_local_voice_is_starting_and_which_voice_speaks() {
+    use Status::*;
+    let mut ear = Ear::default();
+    assert_eq!(ear.voice_line(), None);
+    assert!(!ear.starting());
+    assert!(ear.update(0, false, false, Some((Starting, Ready))));
+    assert!(ear.starting());
+    assert_eq!(ear.voice_line().as_deref(), Some("Voice starting…"));
+    assert!(ear.update(0, false, false, Some((Ready, Starting))));
+    assert!(ear.starting());
+    assert!(!ear.update(0, false, false, Some((Ready, Starting))));
+    for (voice, line) in [
+        ((Ready, Ready), "Voice: clone"),
+        ((Ready, Serena), "Voice: Serena (clone didn't start)"),
+        ((Ready, Off), "Voice: Apple (local voice unavailable)"),
+        (
+            (Off, Ready),
+            "Voice: clone\nListening: Apple (local recognition unavailable)",
+        ),
+    ] {
+        assert!(ear.update(0, false, false, Some(voice)));
+        assert!(!ear.starting());
+        assert_eq!(ear.voice_line().as_deref(), Some(line));
+    }
+    assert!(ear.update(0, false, false, None));
+    assert_eq!(ear.voice_line(), None);
 }
 
 pub(crate) fn muted(cx: &App) -> Option<bool> {

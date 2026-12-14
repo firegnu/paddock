@@ -170,6 +170,15 @@ impl Pipes {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Status {
+    /// Not configured, failed, or stopped: Apple takes over.
+    Off,
+    Starting,
+    Ready,
+    Serena,
+}
+
 #[derive(PartialEq)]
 enum Stage {
     Starting,
@@ -220,6 +229,19 @@ impl Engine {
 
     pub fn ready(&self) -> bool {
         self.enabled() && self.stage == Stage::Ready
+    }
+
+    /// For the sidebar ear. `Serena` is a TTS engine that fell back from the clone voice.
+    pub fn status(&self) -> Status {
+        if !self.enabled() {
+            Status::Off
+        } else if self.stage == Stage::Starting {
+            Status::Starting
+        } else if self.mode == Mode::Tts && self.fallback.is_none() {
+            Status::Serena
+        } else {
+            Status::Ready
+        }
     }
 
     pub fn voiceprint(&self) -> bool {

@@ -7,7 +7,9 @@ impl Sidebar {
         let ui = UiFont::get(cx);
         let ear = crate::voice_ui::ear(cx);
         let level = f32::from(ear.level) / 10.0;
-        let dim = muted || ear.flashing;
+        // Dim while the local voice starts, breathing unless motion is reduced (P5-208).
+        let starting = ear.starting();
+        let dim = muted || ear.flashing || starting;
         let ink: Pick = if dim {
             |t| t.agents_dim
         } else {
@@ -19,6 +21,11 @@ impl Sidebar {
         } else {
             "Listening · click to mute"
         };
+        let tip = match ear.voice_line() {
+            Some(line) => SharedString::from(format!("{tip}\n{line}")),
+            None => tip.into(),
+        };
+        let radius = ui.px(7.0);
         Some(
             button(
                 (&self.theme, color.opacity(0.25), ink),
@@ -35,6 +42,20 @@ impl Sidebar {
                     BoxShadow::new(px(0.0), px(0.0), color.opacity(0.12))
                         .spread_radius(ui.px(1.0 + 2.0 * level)),
                 ])
+            })
+            .when(starting && !reduce_motion::on(), |ear| {
+                ear.relative().child(
+                    div().absolute().inset_0().rounded(radius).with_animation(
+                        "voice-starting",
+                        Animation::new(Duration::from_millis(1600))
+                            .repeat_synced()
+                            .with_max_fps(30.0),
+                        move |glow, delta| {
+                            let rise = if delta < 0.5 { delta } else { 1.0 - delta };
+                            glow.bg(color.opacity(0.18 * ease_in_out(rise * 2.0)))
+                        },
+                    ),
+                )
             })
             .on_click(|_, _, cx| crate::voice_ui::toggle_mute(cx)),
         )

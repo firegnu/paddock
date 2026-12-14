@@ -361,6 +361,7 @@ fn failing_child_does_not_affect_its_sibling() {
             };
             assert_eq!(next(&mut bad), Some(Event::Failed(reason)));
             assert!(!bad.enabled());
+            assert_eq!(bad.status(), Status::Off);
             if mode == Mode::Tts {
                 // Startup failures try Serena once; failures after READY do not.
                 let tried = match fault {
@@ -371,6 +372,7 @@ fn failing_child_does_not_affect_its_sibling() {
             }
             assert!(!bad.request(vec![1; 3200], Instant::now()));
             assert_eq!(next(&mut good), None);
+            assert_eq!(good.status(), Status::Ready);
             for _ in 0..2 {
                 assert!(good.request(vec![1; 3200], Instant::now()));
                 assert!(!good.request(vec![1; 3200], Instant::now()));
@@ -392,8 +394,10 @@ fn speakers(program: &std::path::Path) -> String {
 fn tts_starts_the_clone_voice_and_falls_back_to_serena_only_before_ready() {
     let program = fake_program("serena-missing-tts");
     let mut engine = Engine::open(program.to_str().unwrap(), Mode::Tts);
+    assert_eq!(engine.status(), Status::Starting);
     assert_eq!(next(&mut engine), None);
     assert!(engine.ready());
+    assert_eq!(engine.status(), Status::Ready);
     assert_eq!(speakers(&program), "clone\n");
 
     for fault in ["missing", "exit", "version", "enrolled", "silent"] {
@@ -410,6 +414,7 @@ fn tts_starts_the_clone_voice_and_falls_back_to_serena_only_before_ready() {
         }
         assert_eq!(next(&mut engine), None, "{fault}");
         assert!(engine.ready(), "{fault}");
+        assert_eq!(engine.status(), Status::Serena, "{fault}");
         assert_eq!(speakers(&program), "clone\nserena\n", "{fault}");
         assert!(engine.request("好".as_bytes().to_owned(), Instant::now()));
         assert_eq!(next(&mut engine), Some(Event::Pcm(vec![1, 2])));
