@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>Voice hub folded into the ear</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+button{font:inherit;color:inherit;cursor:pointer;border:0;padding:0}
+</style>
+</helmet>
+<div style="width: 1200px; height: 820px; box-sizing: border-box; padding: 32px 36px; background: #0c1514; font-family: -apple-system, 'SF Pro Text', 'Helvetica Neue', sans-serif; color: #dfe9e5; display: flex; flex-direction: column; gap: 22px">
+  <div style="display: flex; flex-direction: column; gap: 6px">
+    <h1 style="margin: 0; font-size: 22px; font-weight: 650">大主控不占左侧栏，状态挂在耳朵上</h1>
+    <p style="margin: 0; font-size: 13.5px; line-height: 1.5; color: #a9bbb5; max-width: 900px">语音开着（耳朵在）时，<code>voice/hub</code> 不再单列一组，窄条里也没有，Agents 的数量不算它。单击耳朵照旧是静音开关。下面左右对照：现在和改后。</p>
+  </div>
+
+  <div style="display: flex; gap: 28px; align-items: flex-start">
+    <div style="display: flex; flex-direction: column; gap: 8px">
+      <div style="font-size: 12px; color: #8fa39d; letter-spacing: 0.04em">现在</div>
+      <div style="width: 300px; height: 380px; border-radius: 12px; background: #13211f; border: 1px solid rgba(255,255,255,0.06); overflow: hidden; display: flex; flex-direction: column">
+        <div style="display: flex; align-items: center; gap: 8px; height: 40px; padding: 0 12px">
+          <span style="font-size: 13px; font-weight: 600">Agents</span><span style="font-size: 11px; color: #8fa39d">4</span>
+          <span style="margin-left: auto; display: flex; gap: 4px">
+            <span style="width: 26px; height: 26px; border-radius: 7px; background: rgba(127,211,191,0.14); display: flex; align-items: center; justify-content: center"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#7fd3bf" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8.5a6.5 6.5 0 1 1 13 0c0 6-6 6-6 10a3.5 3.5 0 1 1-7 0"></path><path d="M15 8.5a2.5 2.5 0 0 0-5 0v1a2 2 0 1 1 0 4"></path></svg></span>
+            <span style="width: 26px; height: 26px; border-radius: 7px; background: rgba(255,255,255,0.10); display: flex; align-items: center; justify-content: center"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#dfe9e5" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"></path><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"></path></svg></span>
+          </span>
+        </div>
+        <div style="padding: 6px 10px 0; display: flex; flex-direction: column; gap: 6px">
+          <div style="font-size: 11.5px; color: #8fa39d; padding: 4px 4px 0">paddock <span style="opacity: 0.8">2</span></div>
+          <div style="height: 52px; border-radius: 9px; background: rgba(255,255,255,0.05)"></div>
+          <div style="height: 52px; border-radius: 9px; background: rgba(255,255,255,0.04)"></div>
+          <div style="font-size: 11.5px; color: #8fa39d; padding: 4px 4px 0">ranch <span style="opacity: 0.8">1</span></div>
+          <div style="height: 52px; border-radius: 9px; background: rgba(255,255,255,0.04)"></div>
+          <div style="font-size: 11.5px; color: #f0c674; padding: 4px 4px 0">voice <span style="opacity: 0.8">1</span></div>
+          <div style="border-radius: 9px; background: rgba(240,198,116,0.10); border: 1px dashed rgba(240,198,116,0.55); padding: 8px 10px; display: flex; flex-direction: column; gap: 3px">
+            <div style="display: flex; align-items: center; gap: 6px; font-size: 12.5px; font-weight: 600"><span style="width: 7px; height: 7px; border-radius: 4px; background: #8fa39d"></span>voice/hub<span style="margin-left: auto; font-size: 11px; font-weight: 400; color: #8fa39d">12m</span></div>
+            <div style="font-size: 11px; color: #a9bbb5">canter · Idle</div>
+          </div>
+        </div>
+      </div>
+      <div style="font-size: 12px; color: #a9bbb5; width: 300px; line-height: 1.5">平时不操作，却一直占一组、一张卡片（虚线框处）。</div>
+    </div>
+
+    <div style="display: flex; align-items: center; height: 380px; color: #8fa39d; font-size: 22px; margin-top: 22px">→</div>
+
+    <div style="display: flex; flex-direction: column; gap: 8px">
+      <div style="font-size: 12px; color: #8fa39d; letter-spacing: 0.04em">改后（大主控在干活）</div>
+      <div style="width: 300px; height: 380px; border-radius: 12px; background: #13211f; border: 1px solid rgba(255,255,255,0.06); overflow: hidden; display: flex; flex-direction: column">
+        <div style="display: flex; align-items: center; gap: 8px; height: 40px; padding: 0 12px">
+          <span style="font-size: 13px; font-weight: 600">Agents</span><span style="font-size: 11px; color: #8fa39d">3</span>
+          <span style="margin-left: auto; display: flex; gap: 4px">
+            <span style="position: relative; width: 26px; height: 26px; border-radius: 7px; background: rgba(127,211,191,0.14); display: flex; align-items: center; justify-content: center"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#7fd3bf" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8.5a6.5 6.5 0 1 1 13 0c0 6-6 6-6 10a3.5 3.5 0 1 1-7 0"></path><path d="M15 8.5a2.5 2.5 0 0 0-5 0v1a2 2 0 1 1 0 4"></path></svg><span style="position: absolute; right: -1px; bottom: -1px; width: 7px; height: 7px; border-radius: 5px; background: #7aa2f7; border: 2px solid #13211f"></span></span>
+            <span style="width: 26px; height: 26px; border-radius: 7px; background: rgba(255,255,255,0.10); display: flex; align-items: center; justify-content: center"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#dfe9e5" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"></path><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"></path></svg></span>
+          </span>
+        </div>
+        <div style="padding: 6px 10px 0; display: flex; flex-direction: column; gap: 6px">
+          <div style="font-size: 11.5px; color: #8fa39d; padding: 4px 4px 0">paddock <span style="opacity: 0.8">2</span></div>
+          <div style="height: 52px; border-radius: 9px; background: rgba(255,255,255,0.05)"></div>
+          <div style="height: 52px; border-radius: 9px; background: rgba(255,255,255,0.04)"></div>
+          <div style="font-size: 11.5px; color: #8fa39d; padding: 4px 4px 0">ranch <span style="opacity: 0.8">1</span></div>
+          <div style="height: 52px; border-radius: 9px; background: rgba(255,255,255,0.04)"></div>
+        </div>
+      </div>
+      <div style="font-size: 12px; color: #a9bbb5; width: 300px; line-height: 1.5"><code>voice</code> 组没了，数量 4 → 3。耳朵右下角的小点就是大主控的状态。</div>
+    </div>
+
+    <div style="flex: 1; display: flex; flex-direction: column; gap: 8px; min-width: 0">
+      <div style="font-size: 12px; color: #8fa39d; letter-spacing: 0.04em">耳朵上的小点（颜色同卡片的状态点）</div>
+      <div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px">
+        <div style="padding: 12px; border-radius: 10px; background: #13211f; border: 1px solid rgba(255,255,255,0.06); display: flex; gap: 12px; align-items: center">
+          <span style="flex-shrink: 0; width: 26px; height: 26px; border-radius: 7px; background: rgba(127,211,191,0.14); display: flex; align-items: center; justify-content: center"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#7fd3bf" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8.5a6.5 6.5 0 1 1 13 0c0 6-6 6-6 10a3.5 3.5 0 1 1-7 0"></path><path d="M15 8.5a2.5 2.5 0 0 0-5 0v1a2 2 0 1 1 0 4"></path></svg></span>
+          <div style="font-size: 12px; line-height: 1.45"><b>空闲／没在跑</b><br><span style="color: #a9bbb5">不画点，和现在的耳朵一样</span></div>
+        </div>
+        <div style="padding: 12px; border-radius: 10px; background: #13211f; border: 1px solid rgba(255,255,255,0.06); display: flex; gap: 12px; align-items: center">
+          <span style="flex-shrink: 0; position: relative; width: 26px; height: 26px; border-radius: 7px; background: rgba(127,211,191,0.14); display: flex; align-items: center; justify-content: center"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#7fd3bf" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8.5a6.5 6.5 0 1 1 13 0c0 6-6 6-6 10a3.5 3.5 0 1 1-7 0"></path><path d="M15 8.5a2.5 2.5 0 0 0-5 0v1a2 2 0 1 1 0 4"></path></svg><span style="position: absolute; right: -1px; bottom: -1px; width: 7px; height: 7px; border-radius: 5px; background: #7aa2f7; border: 2px solid #13211f"></span></span>
+          <div style="font-size: 12px; line-height: 1.45"><b>在干活</b><br><span style="color: #a9bbb5">工作色的点，和卡片一样会动</span></div>
+        </div>
+        <div style="padding: 12px; border-radius: 10px; background: #13211f; border: 1px solid rgba(255,255,255,0.06); display: flex; gap: 12px; align-items: center">
+          <span style="flex-shrink: 0; position: relative; width: 26px; height: 26px; border-radius: 7px; background: rgba(127,211,191,0.14); display: flex; align-items: center; justify-content: center"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#7fd3bf" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8.5a6.5 6.5 0 1 1 13 0c0 6-6 6-6 10a3.5 3.5 0 1 1-7 0"></path><path d="M15 8.5a2.5 2.5 0 0 0-5 0v1a2 2 0 1 1 0 4"></path></svg><span style="position: absolute; right: -1px; bottom: -1px; width: 7px; height: 7px; border-radius: 5px; background: #f0c674; border: 2px solid #13211f"></span></span>
+          <div style="font-size: 12px; line-height: 1.45"><b>等你／卡住</b><br><span style="color: #a9bbb5">琥珀色，提醒去看一眼</span></div>
+        </div>
+        <div style="padding: 12px; border-radius: 10px; background: #13211f; border: 1px solid rgba(255,255,255,0.06); display: flex; gap: 12px; align-items: center">
+          <span style="flex-shrink: 0; position: relative; width: 26px; height: 26px; border-radius: 7px; background: rgba(127,211,191,0.14); display: flex; align-items: center; justify-content: center"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#7fd3bf" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8.5a6.5 6.5 0 1 1 13 0c0 6-6 6-6 10a3.5 3.5 0 1 1-7 0"></path><path d="M15 8.5a2.5 2.5 0 0 0-5 0v1a2 2 0 1 1 0 4"></path></svg><span style="position: absolute; right: -1px; bottom: -1px; width: 7px; height: 7px; border-radius: 5px; background: #f7768e; border: 2px solid #13211f"></span></span>
+          <div style="font-size: 12px; line-height: 1.45"><b>出错／退出了</b><br><span style="color: #a9bbb5">红色</span></div>
+        </div>
+        <div style="padding: 12px; border-radius: 10px; background: #13211f; border: 1px solid rgba(255,255,255,0.06); display: flex; gap: 12px; align-items: center">
+          <span style="flex-shrink: 0; position: relative; width: 26px; height: 26px; border-radius: 7px; background: rgba(127,211,191,0.14); box-shadow: 0 0 0 1.5px #7fd3bf; display: flex; align-items: center; justify-content: center"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#7fd3bf" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8.5a6.5 6.5 0 1 1 13 0c0 6-6 6-6 10a3.5 3.5 0 1 1-7 0"></path><path d="M15 8.5a2.5 2.5 0 0 0-5 0v1a2 2 0 1 1 0 4"></path></svg></span>
+          <div style="font-size: 12px; line-height: 1.45"><b>正在看它</b><br><span style="color: #a9bbb5">当前窗格是大主控：强调色细圈</span></div>
+        </div>
+        <div style="padding: 12px; border-radius: 10px; background: #13211f; border: 1px solid rgba(255,255,255,0.06); display: flex; gap: 12px; align-items: center">
+          <span style="flex-shrink: 0; position: relative; width: 26px; height: 26px; border-radius: 7px; background: rgba(255,255,255,0.06); display: flex; align-items: center; justify-content: center"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#8fa39d" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8.5a6.5 6.5 0 1 1 13 0c0 6-6 6-6 10a3.5 3.5 0 1 1-7 0"></path><path d="M15 8.5a2.5 2.5 0 0 0-5 0v1a2 2 0 1 1 0 4"></path><path d="M3 3l18 18"></path></svg><span style="position: absolute; right: -1px; bottom: -1px; width: 7px; height: 7px; border-radius: 5px; background: #7aa2f7; border: 2px solid #13211f"></span></span>
+          <div style="font-size: 12px; line-height: 1.45"><b>静音 + 在干活</b><br><span style="color: #a9bbb5">静音照旧灰色划掉，点照样画</span></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div style="padding: 12px 16px; border-radius: 12px; background: rgba(255,255,255,0.03); border: 1px dashed rgba(255,255,255,0.10); font-size: 12.5px; line-height: 1.55; color: #a9bbb5">左侧栏收成窄条时，耳朵在铃铛上面，小点和细圈画法一样。“启动中”那种变暗呼吸（P5-208）照旧，和小点各管各的：呼吸说的是本机声音，小点说的是大主控。颜色、耳朵图形是示意，实现时从主题和卡片状态点取。</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1200,"height":820}}'>
+class Component extends DCLogic {
+  renderVals() {
+    return {};
+  }
+}
+</script>
+</body>
+</html>
