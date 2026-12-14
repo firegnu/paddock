@@ -95,6 +95,11 @@ pub enum SidebarEvent {
         name: String,
         metadata: AgentMetadata,
     },
+    /// Show the voice hub in a tab of its own, or where it is open already (P5-209).
+    ShowHub {
+        name: String,
+        metadata: AgentMetadata,
+    },
     /// Open the New Agent panel.
     NewAgent,
     /// Open the New Agent panel from a workspace, starting in `start_in` when it says: the
@@ -1035,8 +1040,8 @@ impl Sidebar {
             return row;
         }
         let fg = |pick: Pick| hsla(self.theme.fg(pick), 1.0);
-        // Every agent, those of folded groups too.
-        let agents = self.listing.panel.agents.len();
+        // Every agent, those of folded groups too, but a tucked voice hub (P5-209).
+        let agents = self.listing.panel.listed_count();
         let pause_all = self.pause_all_button(cx);
         let family = ui.family.clone().unwrap_or_else(|| ".SystemUIFont".into());
         let set = |words: String, size: f32, weight: FontWeight, features: FontFeatures| {
@@ -1083,7 +1088,7 @@ impl Sidebar {
                 )
             }),
         };
-        let ear = self.ear(cx);
+        let ear = self.ear(false, cx);
         let available = if ear.is_some() {
             self.width - ui.scale(COMPACT_BELL + PAUSE_GAP)
         } else {
@@ -1567,7 +1572,7 @@ impl Sidebar {
             // `New Workspace…` from the View menu or the palette opens over the strip too.
             .children(self.editor(window, cx))
             .children(self.switcher(true, cx))
-            .children(self.ear(cx).map(|ear| ear.mb(ui.px(2.0))))
+            .children(self.ear(true, cx).map(|ear| ear.mb(ui.px(2.0))))
             .child(self.rail_bell(cx).map({
                 let top = ui.px(2.0);
                 move |bell| bell.mt(top)
@@ -2498,6 +2503,8 @@ fn show(card: &Card, cx: &mut Context<Sidebar>) {
 impl Render for Sidebar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.tidy_delegates(window, cx);
+        // This Mac's ear stands for the voice hub, which leaves the list while it shows (P5-209).
+        self.listing.panel.tucked = self.remote.is_none() && crate::voice_ui::muted(cx).is_some();
         match self.fold {
             Some(folded) => self.folding(folded, window, cx),
             None if self.collapsed => {
@@ -2724,8 +2731,8 @@ impl Sidebar {
                 window.request_animation_frame();
             }
         }
-        // Every agent, those of folded groups too.
-        let agents = self.listing.panel.agents.len();
+        // Every agent, those of folded groups too, but a tucked voice hub (P5-209).
+        let agents = self.listing.panel.listed_count();
         // Workspaces stay when their agents have all stopped (P5-89): once corral has been read,
         // one opened is listed even with no agent at all; the rest lie on the `Idle` shelf at the
         // foot, under `No agents yet` while there is no agent (P5-134, P5-164).

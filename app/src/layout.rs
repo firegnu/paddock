@@ -615,6 +615,15 @@ impl Workspace {
         }
     }
 
+    /// Where an agent goes that keeps to a tab of its own (the voice hub, P5-209): where it is
+    /// open already, else a new tab, whatever the active pane shows.
+    pub fn place_apart(&self, agent: &str) -> Placement {
+        match self.place(agent, |_| true) {
+            existing @ Placement::Existing { .. } => existing,
+            _ => Placement::NewTab,
+        }
+    }
+
     /// The pane showing `agent`, if any.
     pub fn find(&self, agent: &str) -> Option<PaneId> {
         self.shown
@@ -727,6 +736,21 @@ mod tests {
         w.focus(a);
         assert_eq!(w.active_tab, 0);
         assert_eq!(w.active_agent(), Some("p/a"));
+    }
+
+    #[test]
+    fn an_agent_apart_never_takes_the_active_pane() {
+        let (mut w, pane) = Workspace::new(agent("p/b"));
+        assert_eq!(w.place_apart("voice/hub"), Placement::NewTab);
+        w.set_shown(pane, Shown::Empty);
+        assert_eq!(w.place_apart("voice/hub"), Placement::NewTab);
+        // Open already: brought forward where it is.
+        let hub = w.new_tab(agent("voice/hub"));
+        w.new_tab(Shown::Empty);
+        assert_eq!(
+            w.place_apart("voice/hub"),
+            Placement::Existing { tab: 1, pane: hub }
+        );
     }
 
     #[test]

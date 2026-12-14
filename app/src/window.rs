@@ -2900,6 +2900,11 @@ impl PaddockWindow {
             SidebarEvent::Attach { name, metadata } => {
                 self.show_agent(name, metadata.clone(), window, cx)
             }
+            // A tab of its own, so a look at it leaves the panes as they were (P5-209).
+            SidebarEvent::ShowHub { name, metadata } => {
+                let placement = self.workspace.place_apart(name);
+                self.show_at(name, metadata.clone(), placement, window, cx)
+            }
             SidebarEvent::NewAgent => self.open_new_agent(Place::Current, window, cx),
             SidebarEvent::NewAgentIn {
                 workspace,
@@ -3861,6 +3866,18 @@ impl PaddockWindow {
         let placement = self
             .workspace
             .place(name, |pane| panes[&pane].read(cx).shell_live());
+        self.show_at(name, metadata, placement, window, cx);
+    }
+
+    /// Shows the agent where `placement` says, and puts the keyboard in its pane.
+    fn show_at(
+        &mut self,
+        name: &str,
+        metadata: AgentMetadata,
+        placement: Placement,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match placement {
             Placement::Existing { pane, .. } => {
                 self.workspace.focus(pane);
@@ -8053,6 +8070,13 @@ impl Render for PaddockWindow {
             .on_action(cx.listener(|this, _: &menu::ShowAttention, window, cx| {
                 this.toggle_inbox(window, cx)
             }))
+            // Only while this Mac has a voice hub: the menu's item is off otherwise (P5-209).
+            .when(self.local_sidebar().read(cx).has_hub(), |root| {
+                root.on_action(cx.listener(|this, _: &menu::ShowVoiceHub, _, cx| {
+                    let sidebar = this.local_sidebar().clone();
+                    sidebar.update(cx, |sidebar, cx| sidebar.show_hub(cx));
+                }))
+            })
             .on_action(
                 cx.listener(|this, _: &menu::Search, window, cx| {
                     this.toggle_palette("", window, cx)

@@ -154,6 +154,44 @@ pub fn text_row(
         )
 }
 
+/// A [`text_row`] led by `mark` (a status dot, P5-209); `Off` fades it and leaves the mouse be.
+pub fn marked_row(
+    theme: &Theme,
+    ui: &UiFont,
+    id: impl Into<ElementId>,
+    mark: impl IntoElement,
+    label: impl Into<SharedString>,
+    tone: Tone,
+) -> Stateful<Div> {
+    let colors = Colors::of(theme);
+    let row = div()
+        .id(id)
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .gap(ui.px(ROW_GAP))
+        .h(ui.px(ROW))
+        .px(ui.px(ROW_X))
+        .rounded(ui.px(ROW_RADIUS))
+        .text_color(colors.text)
+        .child(mark)
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.0))
+                .overflow_hidden()
+                .text_ellipsis()
+                .child(label.into()),
+        );
+    match tone {
+        Tone::Off => row.opacity(0.4),
+        Tone::Plain | Tone::Danger => {
+            let hover = colors.hover;
+            row.cursor_pointer().hover(move |style| style.bg(hover))
+        }
+    }
+}
+
 /// A row that only holds what is on its right, such as a choice: it does not light up itself.
 pub fn line(
     theme: &Theme,
