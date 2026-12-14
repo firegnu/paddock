@@ -69,6 +69,30 @@ fn independent_deadlines_until_ready_first_pcm_progress_and_cancel_ack() {
     }
 }
 
+#[test]
+fn frames_already_received_count_before_the_deadline() {
+    // A caller that polls late (a busy thread, or a test waiting on the other
+    // engine first) must not time out on a frame that is already waiting.
+    let start = Instant::now();
+    let at = |s| start + Duration::from_secs(s);
+    for mode in [Mode::Asr, Mode::Tts] {
+        let (mut engine, output, _input) = connected(mode, start);
+        output.send(Frame(READY, 0, vec![1, 0, 0, 0])).unwrap();
+        assert_eq!(engine.poll(at(200)), None);
+        assert!(engine.ready());
+        assert!(engine.request(vec![1; 3200], at(200)));
+        if mode == Mode::Tts {
+            output.send(Frame(PCM, 1, vec![1, 2])).unwrap();
+            assert_eq!(engine.poll(at(210)), Some(Event::Pcm(vec![1, 2])));
+            output.send(Frame(DONE, 1, vec![])).unwrap();
+        } else {
+            output.send(Frame(DONE, 1, b"ok".to_vec())).unwrap();
+        }
+        assert!(matches!(engine.poll(at(220)), Some(Event::Done(_))));
+        assert!(engine.ready());
+    }
+}
+
 fn next(engine: &mut Engine) -> Option<Event> {
     loop {
         let event = engine.poll(Instant::now());

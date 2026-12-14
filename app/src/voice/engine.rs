@@ -272,20 +272,23 @@ impl Engine {
     pub fn poll(&mut self, now: Instant) -> Option<Event> {
         self.pipes.as_ref()?;
         let failure = loop {
-            let timeout = match self.stage {
-                // Core ML may compile the speaker model on the first ASR launch;
-                // a cold clone voice launched next to it took 47 s (P5-208).
-                Stage::Starting => 120,
-                Stage::Running => 3,
-                Stage::Cancelling => 5,
-                Stage::Ready => u64::MAX,
-            };
-            if now.duration_since(self.progress).as_secs() >= timeout {
-                break "timeout";
-            }
+            // Frames already received count first: a late poll is not a slow child.
             let frame = match self.pipes.as_ref()?.receive.try_recv() {
                 Ok(frame) => frame,
-                Err(mpsc::TryRecvError::Empty) => return None,
+                Err(mpsc::TryRecvError::Empty) => {
+                    let timeout = match self.stage {
+                        // Core ML may compile the speaker model on the first ASR
+                        // launch. TTS gets the same (user, P5-208).
+                        Stage::Starting => 120,
+                        Stage::Running => 3,
+                        Stage::Cancelling => 5,
+                        Stage::Ready => return None,
+                    };
+                    if now.duration_since(self.progress).as_secs() < timeout {
+                        return None;
+                    }
+                    break "timeout";
+                }
                 Err(mpsc::TryRecvError::Disconnected) => break "disconnected",
             };
             let Frame(kind, id, data) = frame;
