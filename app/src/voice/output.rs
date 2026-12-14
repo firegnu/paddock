@@ -63,6 +63,10 @@ impl<S, P> Output<S, P> {
             handoff: None,
         }
     }
+
+    pub fn status(&self) -> super::engine::Status {
+        self.engine.status()
+    }
 }
 
 impl<S: Speaker, P: Player> Output<S, P> {

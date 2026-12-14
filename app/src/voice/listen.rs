@@ -77,7 +77,7 @@ enum Speech {
 }
 
 pub(crate) struct Audio<S, I: Input> {
-    speaker: S,
+    pub speaker: S,
     pub input: I,
     speech: Speech,
     audible: bool,

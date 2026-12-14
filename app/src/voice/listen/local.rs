@@ -93,6 +93,10 @@ impl<M> Listening<M> {
     pub fn flashing(&self, now: Instant) -> bool {
         self.flash_until.is_some_and(|until| now < until)
     }
+
+    pub fn status(&self) -> crate::voice::engine::Status {
+        self.engine.status()
+    }
 }
 
 impl<M: Source> Listening<M> {

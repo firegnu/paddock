@@ -3504,7 +3504,7 @@ fn button(
     ui: &UiFont,
     id: &'static str,
     (icon, pose, glyph): (Icon, Pose, f32),
-    tip: &'static str,
+    tip: impl Into<SharedString>,
     (width, height, radius): (f32, f32, f32),
     lit: bool,
 ) -> gpui::Stateful<Div> {

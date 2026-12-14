@@ -102,7 +102,8 @@ impl Drop for Pipes {
         reapers.retain(|handle| !handle.is_finished());
         // Dropping send closes the writer's channel and hence the child's stdin.
         reapers.push(thread::spawn(move || {
-            let until = Instant::now() + Duration::from_secs(1);
+            // The clone voice finishes its current segment (about 2 s) after stdin closes.
+            let until = Instant::now() + Duration::from_secs(3);
             while Instant::now() < until {
                 if let Ok(Some(_)) = child.try_wait() {
                     return;
@@ -115,8 +116,11 @@ impl Drop for Pipes {
     }
 }
 
+const CLONE: [&str; 4] = ["--speaker", "clone", "--effects", "off"];
+const SERENA: [&str; 4] = ["--speaker", "serena", "--effects", "on"];
+
 impl Pipes {
-    fn open(program: &str, mode: Mode) -> Option<Self> {
+    fn open(program: &str, mode: Mode, speaker: [&str; 4]) -> Option<Self> {
         let home = std::env::home_dir()?;
         let path = Path::new(program);
         let path = path
@@ -129,7 +133,7 @@ impl Pipes {
             .arg("--models")
             .arg(home.join(".local/share/paddock-voice/models"));
         if mode == Mode::Tts {
-            command.args(["--speaker", "serena", "--effects", "on"]);
+            command.args(speaker);
         }
         command
             .stdin(Stdio::piped())
@@ -166,6 +170,15 @@ impl Pipes {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Status {
+    /// Not configured, failed, or stopped: Apple takes over.
+    Off,
+    Starting,
+    Ready,
+    Serena,
+}
+
 #[derive(PartialEq)]
 enum Stage {
     Starting,
@@ -182,6 +195,8 @@ pub(crate) struct Engine {
     progress: Instant,
     pcm: bool,
     voiceprint: bool,
+    /// Program to restart with Serena if the clone voice fails before READY.
+    fallback: Option<String>,
 }
 
 impl Engine {
@@ -190,10 +205,11 @@ impl Engine {
         let pipes = if program.is_empty() {
             None
         } else {
-            Pipes::open(program, mode)
+            Pipes::open(program, mode, CLONE)
         };
         Self {
             mode,
+            fallback: (mode == Mode::Tts && pipes.is_some()).then(|| program.to_owned()),
             pipes,
             stage: Stage::Starting,
             id: 0,
@@ -213,6 +229,19 @@ impl Engine {
 
     pub fn ready(&self) -> bool {
         self.enabled() && self.stage == Stage::Ready
+    }
+
+    /// For the sidebar ear. `Serena` is a TTS engine that fell back from the clone voice.
+    pub fn status(&self) -> Status {
+        if !self.enabled() {
+            Status::Off
+        } else if self.stage == Stage::Starting {
+            Status::Starting
+        } else if self.mode == Mode::Tts && self.fallback.is_none() {
+            Status::Serena
+        } else {
+            Status::Ready
+        }
     }
 
     pub fn voiceprint(&self) -> bool {
@@ -265,20 +294,23 @@ impl Engine {
     pub fn poll(&mut self, now: Instant) -> Option<Event> {
         self.pipes.as_ref()?;
         let failure = loop {
-            let timeout = match self.stage {
-                // Core ML may compile the speaker model on the first ASR launch.
-                Stage::Starting if self.mode == Mode::Asr => 120,
-                Stage::Starting => 30,
-                Stage::Running => 3,
-                Stage::Cancelling => 5,
-                Stage::Ready => u64::MAX,
-            };
-            if now.duration_since(self.progress).as_secs() >= timeout {
-                break "timeout";
-            }
+            // Frames already received count first: a late poll is not a slow child.
             let frame = match self.pipes.as_ref()?.receive.try_recv() {
                 Ok(frame) => frame,
-                Err(mpsc::TryRecvError::Empty) => return None,
+                Err(mpsc::TryRecvError::Empty) => {
+                    let timeout = match self.stage {
+                        // Core ML may compile the speaker model on the first ASR
+                        // launch. TTS gets the same (user, P5-208).
+                        Stage::Starting => 120,
+                        Stage::Running => 3,
+                        Stage::Cancelling => 5,
+                        Stage::Ready => return None,
+                    };
+                    if now.duration_since(self.progress).as_secs() < timeout {
+                        return None;
+                    }
+                    break "timeout";
+                }
                 Err(mpsc::TryRecvError::Disconnected) => break "disconnected",
             };
             let Frame(kind, id, data) = frame;
@@ -352,6 +384,17 @@ impl Engine {
                 _ => break "protocol",
             }
         };
+        if self.stage == Stage::Starting
+            && let Some(program) = self.fallback.take()
+        {
+            eprintln!("Clone voice did not start ({failure}); trying Serena");
+            self.pipes = None;
+            self.pipes = Pipes::open(&program, self.mode, SERENA);
+            self.progress = now;
+            if self.pipes.is_some() {
+                return None;
+            }
+        }
         self.pipes = None;
         Some(Event::Failed(failure))
     }
