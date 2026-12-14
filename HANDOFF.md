@@ -8,7 +8,7 @@
 
 ## 本机安装
 
-- 现装：`~/Applications/paddock.app` 是 P5-207c 分支 `5310789` 打包的（12-13 装，用户已验收），代码和合并后的 main `913f11a` 相同，加了 P5-207c（开头补前置声音、开声纹时播报后 0.3 秒开麦、语音事件日志 `~/Library/Logs/paddock/voice.log`），本机 Apple Development 证书签名。`Info.plist` 多了麦克风、语音识别两条授权说明。退回照下面的办法从 main 打包。
+- 现装：`~/Applications/paddock.app` 是 P5-208 分支 `4231aa0` 打包的（12-14 装，等用户试），main `d52e7ae` 加 P5-208：播报先起克隆声（`--speaker clone --effects off`），READY 前失败退回 Serena，再失败退回苹果；启动超时两边 120 秒、先读完已收到的帧再判超时；回收语音进程最多等 3 秒；侧栏麦克风按钮显示语音启动中和用的哪个声音。克隆声要 paddock-voice 2.1.0 及以上，入口还是 2.0.0 时会退回 Serena。本机 Apple Development 证书签名。退回照下面的办法从 main 打包（main 是 P5-207c，播报用 Serena）。
 - 重新打包安装：在 `app/` 下 `cargo build --release`，再 `cargo run --release --example bundle -- --install`（编译目录 `.target/main`）。默认选本机 Apple Development 身份，可用 `PADDOCK_SIGN_IDENTITY` 指定；退回 ad-hoc 时会提示屏幕录制授权会失效。release 很快结束时，核对产物时间晚于合并再装。
 - 退回：不留旧版。在临时 worktree 检出要退回的提交，照上面打包安装（编译目录用这个 worktree 自己的子目录）。旧版读不了新配置：P5-90 之前不认 `[[machines]]`，P5-120 之前不认预设里的 `sandbox` 字段，P5-205a 之前不认 `read_replies_aloud`、`voice_summary_command`，退回前先从 `~/.config/paddock/config.toml` 去掉。
 - paddock ctl：`~/.local/bin/paddock` 链到 app 里的程序，重新打包不用重建。技能正文改了要重跑 `paddock install-skills`（装在 `~/.claude/skills/paddock`、`~/.agents/skills/paddock`、`~/.gemini/config/skills/paddock`），开着的 agent 重开才看到。
