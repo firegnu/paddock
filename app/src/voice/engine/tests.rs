@@ -41,7 +41,7 @@ fn independent_deadlines_until_ready_first_pcm_progress_and_cancel_ack() {
     for mode in [Mode::Asr, Mode::Tts] {
         let (mut engine, _output, _input) = connected(mode, start);
         assert!(!engine.request(vec![], start));
-        let startup = if mode == Mode::Asr { 120 } else { 30 };
+        let startup = 120;
         assert_eq!(engine.poll(at(startup - 1)), None);
         assert_eq!(engine.poll(at(startup)), Some(Event::Failed("timeout")));
         assert!(!engine.enabled());
@@ -380,9 +380,9 @@ fn tts_starts_the_clone_voice_and_falls_back_to_serena_only_before_ready() {
                 thread::sleep(Duration::from_millis(5));
             }
             let start = engine.progress;
-            assert_eq!(engine.poll(start + Duration::from_secs(29)), None);
-            assert!(engine.starting());
-            assert_eq!(engine.poll(start + Duration::from_secs(30)), None);
+            assert_eq!(engine.poll(start + Duration::from_secs(119)), None);
+            assert!(engine.starting() && engine.fallback.is_some());
+            assert_eq!(engine.poll(start + Duration::from_secs(120)), None);
         }
         assert_eq!(next(&mut engine), None, "{fault}");
         assert!(engine.ready(), "{fault}");

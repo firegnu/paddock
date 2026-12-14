@@ -273,9 +273,9 @@ impl Engine {
         self.pipes.as_ref()?;
         let failure = loop {
             let timeout = match self.stage {
-                // Core ML may compile the speaker model on the first ASR launch.
-                Stage::Starting if self.mode == Mode::Asr => 120,
-                Stage::Starting => 30,
+                // Core ML may compile the speaker model on the first ASR launch;
+                // a cold clone voice launched next to it took 47 s (P5-208).
+                Stage::Starting => 120,
                 Stage::Running => 3,
                 Stage::Cancelling => 5,
                 Stage::Ready => u64::MAX,
