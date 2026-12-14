@@ -141,7 +141,7 @@ impl Sidebar {
             .when_some(hub.cloned(), |row, hub| {
                 row.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                     this.close_floating(window, cx);
-                    cx.emit(SidebarEvent::Attach {
+                    cx.emit(SidebarEvent::ShowHub {
                         name: hub.name.clone(),
                         metadata: AgentMetadata {
                             cwd: hub.cwd.clone(),
@@ -178,13 +178,13 @@ impl Sidebar {
             .child(mute)
     }
 
-    /// Shows the voice hub as a click on its card would, when this Mac has one (P5-209): the
-    /// Agent menu's `Show Voice Hub`.
+    /// Shows the voice hub in a tab of its own, or where it is open already, when this Mac has
+    /// one (P5-209): the Agent menu's `Show Voice Hub`.
     pub fn show_hub(&mut self, cx: &mut Context<Self>) {
         let Some(hub) = self.listing.panel.hub().filter(|_| self.remote.is_none()) else {
             return;
         };
-        cx.emit(SidebarEvent::Attach {
+        cx.emit(SidebarEvent::ShowHub {
             name: hub.name.clone(),
             metadata: AgentMetadata {
                 cwd: hub.cwd.clone(),

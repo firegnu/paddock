@@ -2900,6 +2900,11 @@ impl PaddockWindow {
             SidebarEvent::Attach { name, metadata } => {
                 self.show_agent(name, metadata.clone(), window, cx)
             }
+            // A tab of its own, so a look at it leaves the panes as they were (P5-209).
+            SidebarEvent::ShowHub { name, metadata } => {
+                let placement = self.workspace.place_apart(name);
+                self.show_at(name, metadata.clone(), placement, window, cx)
+            }
             SidebarEvent::NewAgent => self.open_new_agent(Place::Current, window, cx),
             SidebarEvent::NewAgentIn {
                 workspace,
@@ -3861,6 +3866,18 @@ impl PaddockWindow {
         let placement = self
             .workspace
             .place(name, |pane| panes[&pane].read(cx).shell_live());
+        self.show_at(name, metadata, placement, window, cx);
+    }
+
+    /// Shows the agent where `placement` says, and puts the keyboard in its pane.
+    fn show_at(
+        &mut self,
+        name: &str,
+        metadata: AgentMetadata,
+        placement: Placement,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match placement {
             Placement::Existing { pane, .. } => {
                 self.workspace.focus(pane);

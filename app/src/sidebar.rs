@@ -95,6 +95,11 @@ pub enum SidebarEvent {
         name: String,
         metadata: AgentMetadata,
     },
+    /// Show the voice hub in a tab of its own, or where it is open already (P5-209).
+    ShowHub {
+        name: String,
+        metadata: AgentMetadata,
+    },
     /// Open the New Agent panel.
     NewAgent,
     /// Open the New Agent panel from a workspace, starting in `start_in` when it says: the
