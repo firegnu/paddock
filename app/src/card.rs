@@ -45,6 +45,59 @@ pub fn look(status: Status) -> Look {
     }
 }
 
+/// The voice hub as the ear shows it (P5-209): enough to show it in a pane, its status in
+/// words and colour, how long it has been so, and whether the ear wears its dot.
+#[derive(Clone, Debug)]
+pub struct HubMark {
+    pub name: String,
+    pub cwd: Option<String>,
+    pub instance: Option<String>,
+    pub look: Look,
+    pub time: String,
+    pub dot: bool,
+}
+
+/// The hub's mark, when there is a hub. The ear wears a dot only while the hub works, waits,
+/// stalls, starts or fails: an idle or paused hub leaves the ear as it was.
+pub fn hub_mark(panel: &Panel, now: f64) -> Option<HubMark> {
+    let hub = panel.hub()?;
+    let status = panel.shown(hub, now);
+    let time = match origin(hub, status) {
+        Some(since) => short_time(Some(now - since)),
+        None => String::new(),
+    };
+    Some(HubMark {
+        name: hub.name.clone(),
+        cwd: hub.cwd.clone(),
+        instance: hub.instance.clone(),
+        look: look(status),
+        time,
+        dot: !matches!(status, Status::Idle | Status::Paused | Status::Unknown),
+    })
+}
+
+/// The hub's line in the ear's hover note: its status, and for how long when the card says.
+pub fn hub_tip(hub: Option<&HubMark>) -> String {
+    match hub {
+        None => "Hub: Not running".into(),
+        Some(hub) if hub.time.is_empty() => format!("Hub: {}", hub.look.label),
+        Some(hub) => format!("Hub: {} · {}", hub.look.label, hub.time),
+    }
+}
+
+/// Since when the card's age counts: the turn while it works, the state while it is idle or
+/// waits, the pause while paused; none otherwise.
+fn origin(a: &Agent, status: Status) -> Option<f64> {
+    match status {
+        Status::Working | Status::Stalled if a.state.as_deref() == Some("working") => {
+            a.turn_started
+        }
+        Status::Idle | Status::Waiting => a.state_started,
+        Status::Paused => a.paused_at,
+        _ => None,
+    }
+}
+
 /// Which agent program runs it, in the program's colour.
 #[derive(Clone, Debug)]
 pub struct Brand {
@@ -948,7 +1001,10 @@ fn listed(
         .map(|e| Line::Error(e.to_owned()))
         .into_iter()
         .collect();
-    let ordered = panel.ordered(now);
+    // A tucked voice hub has no card and no group (P5-209).
+    let ordered: Vec<&Agent> = (panel.ordered(now).into_iter())
+        .filter(|a| panel.listed(a))
+        .collect();
     let mut short_counts = std::collections::HashMap::new();
     for agent in &ordered {
         let short = &agent.name[group(&agent.name).len()..];
@@ -1117,14 +1173,7 @@ fn card(
     let status = panel.shown(a, now);
     let look = look(status);
     let short = a.name.strip_prefix(prefix).unwrap_or(&a.name).to_owned();
-    let origin = match status {
-        Status::Working | Status::Stalled if a.state.as_deref() == Some("working") => {
-            a.turn_started
-        }
-        Status::Idle | Status::Waiting => a.state_started,
-        Status::Paused => a.paused_at,
-        _ => None,
-    };
+    let origin = origin(a, status);
     let git = a.cwd.as_ref().and_then(|cwd| panel.git.get(cwd));
     let place = match &a.cwd {
         Some(cwd) => Place::new(tilde(cwd, home), git),
@@ -2272,5 +2321,80 @@ mod tests {
                 ("p/dev".to_owned(), None)
             ]
         );
+    }
+
+    fn hub(state: &str) -> Agent {
+        let mut hub = agent("voice/hub", state);
+        hub.labels.insert("voice".into(), "hub".into());
+        hub
+    }
+
+    #[test]
+    fn a_tucked_voice_hub_leaves_the_list_the_strip_and_the_count_alone() {
+        let mut panel = panel(vec![agent("p/a", "idle"), hub("working")]);
+        let names = |lines: &[Line]| {
+            cards(lines)
+                .iter()
+                .map(|card| card.name.clone())
+                .collect::<Vec<_>>()
+        };
+        let voice_group = |lines: &[Line]| {
+            lines
+                .iter()
+                .any(|line| matches!(line, Line::Group(h) if h.group == "voice"))
+        };
+        // Voice off: the hub has its own group, as before.
+        let open = lines(&panel, None, None, &[], None, 100.0);
+        assert_eq!(names(&open), ["p/a", "voice/hub"]);
+        assert!(voice_group(&open));
+        assert_eq!(panel.listed_count(), 2);
+
+        panel.tucked = true;
+        let open = lines(&panel, None, None, &[], None, 100.0);
+        assert_eq!(names(&open), ["p/a"]);
+        assert!(!voice_group(&open));
+        assert_eq!(
+            names(&unfolded(&panel, None, None, &[], None, 100.0)),
+            ["p/a"]
+        );
+        assert_eq!(panel.listed_count(), 1);
+        // Still there for the rest: the tabs, Search, the ear.
+        assert_eq!(panel.agents.len(), 2);
+        assert_eq!(panel.hub().map(|a| a.name.as_str()), Some("voice/hub"));
+        // The arrows pass it by.
+        panel.select(Some("p/a".into()));
+        panel.move_selection(1, 100.0);
+        assert_eq!(panel.selected.as_deref(), Some("p/a"));
+    }
+
+    #[test]
+    fn the_ear_marks_the_hub_while_it_works_waits_or_fails_and_says_how_long() {
+        assert_eq!(hub_tip(None), "Hub: Not running");
+        assert!(hub_mark(&panel(vec![agent("p/a", "working")]), 100.0).is_none());
+
+        let mut idle = hub("idle");
+        idle.state_started = Some(40.0);
+        let mark = hub_mark(&panel(vec![idle]), 100.0).unwrap();
+        assert!(!mark.dot);
+        assert_eq!(mark.look.label, "Idle");
+        assert_eq!(hub_tip(Some(&mark)), "Hub: Idle · 1m");
+
+        let mut working = hub("working");
+        working.turn_started = Some(-20.0);
+        let mark = hub_mark(&panel(vec![working]), 100.0).unwrap();
+        assert!(mark.dot);
+        assert_eq!(mark.name, "voice/hub");
+        assert_eq!(hub_tip(Some(&mark)), "Hub: Working · 2m");
+
+        let mut failed = hub("idle");
+        failed.error = Some("gone".into());
+        for (hub, label) in [(hub("blocked"), "Waiting"), (failed, "Error")] {
+            let state = hub.state.clone().unwrap_or_default();
+            let mark = hub_mark(&panel(vec![hub]), 100.0).unwrap();
+            assert!(mark.dot, "{state}");
+            assert_eq!(mark.look.label, label);
+            // No time to tell: the status alone.
+            assert_eq!(hub_tip(Some(&mark)), format!("Hub: {label}"));
+        }
     }
 }

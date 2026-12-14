@@ -59,6 +59,9 @@ pub struct Panel {
     pub fence: crate::fence::Seen,
     /// The controllers' Delegates choices being saved or refused (DESIGN §13 P5-141).
     pub delegates: crate::delegates::Saves,
+    /// The voice hub is kept off the list, as the ear stands for it (P5-209): set while this
+    /// Mac's sidebar shows the ear.
+    pub tucked: bool,
 }
 
 /// The groups folded to their heading and the workspaces folded to their title, their cards out
@@ -461,10 +464,12 @@ impl Panel {
         self.select(Some(in_view[at].name.clone()));
     }
 
-    /// Whether the agent's card shows: neither its group nor its workspace is folded.
+    /// Whether the agent's card shows: it is listed (P5-209), and neither its group nor its
+    /// workspace is folded.
     fn in_view(&self, agent: &Agent) -> bool {
         let workspace = self.workspace(agent);
-        !workspace.is_some_and(|name| self.folded.workspace(name))
+        self.listed(agent)
+            && !workspace.is_some_and(|name| self.folded.workspace(name))
             && !self.folded.group(workspace, self.group(agent))
     }
 
@@ -564,6 +569,21 @@ impl Panel {
             .and_then(|main| main.file_name())
             .and_then(|name| name.to_str())
             .unwrap_or_else(|| group(&agent.name).trim_end_matches('/'))
+    }
+
+    /// The voice hub (P5-209), whether listed or not.
+    pub fn hub(&self) -> Option<&Agent> {
+        self.agents.iter().find(|a| crate::voice::hub::is_hub(a))
+    }
+
+    /// Whether the agent has a card in the list: all but a tucked voice hub (P5-209).
+    pub fn listed(&self, agent: &Agent) -> bool {
+        !(self.tucked && crate::voice::hub::is_hub(agent))
+    }
+
+    /// How many agents the list has: all of them but a tucked voice hub (P5-209).
+    pub fn listed_count(&self) -> usize {
+        self.agents.iter().filter(|a| self.listed(a)).count()
     }
 
     /// The agents as listed: those of the workspaces first, a workspace after another by name

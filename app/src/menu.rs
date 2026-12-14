@@ -56,6 +56,8 @@ actions!(
         /// Open or close the Inbox, the bell's panel (the Attention list before P5-87).
         ShowAttention,
         MuteMicrophone,
+        /// Show the voice hub, kept off the list while the ear stands for it (P5-209).
+        ShowVoiceHub,
         StopSpeaking,
         /// Open or close the command palette: agents, tabs, Settings pages and commands by typing.
         Search,
@@ -261,6 +263,9 @@ pub fn menus(fold: bool, by_name: bool, collapsed: bool, right_open: bool) -> Ve
             },
             MuteMicrophone,
         ));
+        agent
+            .items
+            .push(MenuItem::action("Show Voice Hub", ShowVoiceHub));
         agent
             .items
             .push(MenuItem::action("Stop Speaking", StopSpeaking));
@@ -526,12 +531,14 @@ mod tests {
             let stop = on.iter().find(|c| c.title == "Stop Speaking").unwrap();
             assert_eq!(stop.keys, ["⌥", "⌘", "S"]);
             assert!(!on.iter().any(|c| c.title == "Read Replies Aloud"));
+            assert!(on.iter().any(|c| c.title == "Show Voice Hub"));
             assert_eq!(actions().last(), Some(&StopSpeaking.name()));
             set_voice(false, cx);
             assert_eq!(actions(), before);
             assert!(keys(&StopSpeaking).is_empty());
             assert!(!commands().iter().any(|c| c.title == "Stop Speaking"));
             assert!(!commands().iter().any(|c| c.title == "Mute Microphone"));
+            assert!(!commands().iter().any(|c| c.title == "Show Voice Hub"));
         });
     }
 

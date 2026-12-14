@@ -175,6 +175,8 @@ pub(super) enum Floating {
         name: String,
         instance: Option<String>,
     },
+    /// The ear, right-clicked (P5-209): the voice hub and the microphone.
+    Ear,
 }
 
 impl Floating {
@@ -187,6 +189,7 @@ impl Floating {
             Floating::Machine(name) => format!("machine {name}"),
             Floating::Denials(name) => format!("denials {name}"),
             Floating::Delegates { name, .. } => format!("delegates {name}"),
+            Floating::Ear => "ear".into(),
             Floating::Rename { .. } | Floating::Editor(_) => String::new(),
         }
     }

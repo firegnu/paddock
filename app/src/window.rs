@@ -8053,6 +8053,13 @@ impl Render for PaddockWindow {
             .on_action(cx.listener(|this, _: &menu::ShowAttention, window, cx| {
                 this.toggle_inbox(window, cx)
             }))
+            // Only while this Mac has a voice hub: the menu's item is off otherwise (P5-209).
+            .when(self.local_sidebar().read(cx).has_hub(), |root| {
+                root.on_action(cx.listener(|this, _: &menu::ShowVoiceHub, _, cx| {
+                    let sidebar = this.local_sidebar().clone();
+                    sidebar.update(cx, |sidebar, cx| sidebar.show_hub(cx));
+                }))
+            })
             .on_action(
                 cx.listener(|this, _: &menu::Search, window, cx| {
                     this.toggle_palette("", window, cx)
