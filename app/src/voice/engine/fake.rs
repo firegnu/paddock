@@ -22,12 +22,27 @@ fn main() {
             .unwrap()
             .join(".local/share/paddock-voice/models")
     );
-    if mode == "tts" {
-        assert_eq!(args[4..], ["--speaker", "serena", "--effects", "on"]);
+    let speaker = if mode == "tts" {
+        let rest: Vec<&str> = args[4..].iter().map(String::as_str).collect();
+        let speaker = match rest[..] {
+            ["--speaker", "clone", "--effects", "off"] => "clone",
+            ["--speaker", "serena", "--effects", "on"] => "serena",
+            _ => panic!("{rest:?}"),
+        };
+        // One write per line: a fallback may start while the clone process is still alive.
+        std::fs::File::options()
+            .append(true)
+            .create(true)
+            .open(program.with_extension("speakers"))
+            .unwrap()
+            .write_all(format!("{speaker}\n").as_bytes())
+            .unwrap();
+        speaker
     } else {
         assert_eq!(mode, "asr");
         assert_eq!(args.len(), 4);
-    }
+        ""
+    };
     if name == "lock" {
         writeln!(
             std::fs::File::options()
@@ -41,6 +56,17 @@ fn main() {
         .unwrap();
     }
     let fault = name.strip_suffix(mode).unwrap_or("");
+    // "clone-<fault>" and "serena-<fault>" apply the fault to that speaker only.
+    let fault = match fault.split_once('-') {
+        Some((only @ ("clone" | "serena"), rest)) => {
+            if only == speaker {
+                rest
+            } else {
+                ""
+            }
+        }
+        _ => fault,
+    };
     let ready: &[u8] = match fault {
         "missing-" => {
             send(8, 0, b"missing_files");
@@ -51,6 +77,10 @@ fn main() {
             std::process::exit(1);
         }
         "exit-" => return,
+        "silent-" => {
+            std::thread::sleep(std::time::Duration::from_secs(10));
+            return;
+        }
         "version-" => &[3, 0, 0, 0],
         "v2-" | "unexpected-" => &[2, 0, 0, 0],
         "enrolled-" | "reject-" | "unknown-" | "empty-" => &[2, 0, 0, 0, 1, 0, 0, 0],
@@ -91,5 +121,10 @@ fn main() {
                 send(6, id, &[]);
             }
         }
+    }
+    if fault == "linger-" {
+        // Like the clone voice finishing its current segment after stdin closes.
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        std::fs::write(program.with_extension("exited"), "").unwrap();
     }
 }

@@ -102,7 +102,8 @@ impl Drop for Pipes {
         reapers.retain(|handle| !handle.is_finished());
         // Dropping send closes the writer's channel and hence the child's stdin.
         reapers.push(thread::spawn(move || {
-            let until = Instant::now() + Duration::from_secs(1);
+            // The clone voice finishes its current segment (about 2 s) after stdin closes.
+            let until = Instant::now() + Duration::from_secs(3);
             while Instant::now() < until {
                 if let Ok(Some(_)) = child.try_wait() {
                     return;
@@ -115,8 +116,11 @@ impl Drop for Pipes {
     }
 }
 
+const CLONE: [&str; 4] = ["--speaker", "clone", "--effects", "off"];
+const SERENA: [&str; 4] = ["--speaker", "serena", "--effects", "on"];
+
 impl Pipes {
-    fn open(program: &str, mode: Mode) -> Option<Self> {
+    fn open(program: &str, mode: Mode, speaker: [&str; 4]) -> Option<Self> {
         let home = std::env::home_dir()?;
         let path = Path::new(program);
         let path = path
@@ -129,7 +133,7 @@ impl Pipes {
             .arg("--models")
             .arg(home.join(".local/share/paddock-voice/models"));
         if mode == Mode::Tts {
-            command.args(["--speaker", "serena", "--effects", "on"]);
+            command.args(speaker);
         }
         command
             .stdin(Stdio::piped())
@@ -182,6 +186,8 @@ pub(crate) struct Engine {
     progress: Instant,
     pcm: bool,
     voiceprint: bool,
+    /// Program to restart with Serena if the clone voice fails before READY.
+    fallback: Option<String>,
 }
 
 impl Engine {
@@ -190,10 +196,11 @@ impl Engine {
         let pipes = if program.is_empty() {
             None
         } else {
-            Pipes::open(program, mode)
+            Pipes::open(program, mode, CLONE)
         };
         Self {
             mode,
+            fallback: (mode == Mode::Tts && pipes.is_some()).then(|| program.to_owned()),
             pipes,
             stage: Stage::Starting,
             id: 0,
@@ -352,6 +359,17 @@ impl Engine {
                 _ => break "protocol",
             }
         };
+        if self.stage == Stage::Starting
+            && let Some(program) = self.fallback.take()
+        {
+            eprintln!("Clone voice did not start ({failure}); trying Serena");
+            self.pipes = None;
+            self.pipes = Pipes::open(&program, self.mode, SERENA);
+            self.progress = now;
+            if self.pipes.is_some() {
+                return None;
+            }
+        }
         self.pipes = None;
         Some(Event::Failed(failure))
     }

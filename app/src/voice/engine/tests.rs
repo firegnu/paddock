@@ -93,7 +93,14 @@ fn installed_voice_silent_smoke() {
         assert!(engine.ready());
         eprintln!("READY after {:?}", start.elapsed());
     }
-    for _ in 0..2 {
+    assert!(
+        tts.fallback.is_some(),
+        "the clone voice started, not Serena"
+    );
+    for text in [
+        "这是无声测试。",
+        "这是无声测试的第二句，分成几段合成，用来量相邻两帧之间最长等了多久。",
+    ] {
         assert!(asr.request(vec![0; 32000], Instant::now()));
         if asr.voiceprint() {
             assert_eq!(next(&mut asr), Some(Event::NoSpeech));
@@ -101,11 +108,13 @@ fn installed_voice_silent_smoke() {
             assert!(matches!(next(&mut asr), Some(Event::Done(_))));
         }
         let at = Instant::now();
-        assert!(tts.request("这是无声测试。".as_bytes().to_owned(), at));
-        let mut blocks = 0;
+        assert!(tts.request(text.as_bytes().to_owned(), at));
+        let (mut blocks, mut last, mut gap) = (0, at, Duration::ZERO);
         while let Some(event) = next(&mut tts) {
             if matches!(event, Event::Pcm(_)) {
                 blocks += 1;
+                gap = gap.max(last.elapsed());
+                last = Instant::now();
                 if blocks == 1 {
                     eprintln!("first PCM after {:?}", at.elapsed());
                 }
@@ -116,7 +125,7 @@ fn installed_voice_silent_smoke() {
         }
         assert!(blocks > 0 && tts.ready());
         eprintln!(
-            "ASR settled, TTS {blocks} blocks then DONE after {:?}",
+            "ASR settled, TTS {blocks} blocks then DONE after {:?}, longest wait {gap:?}",
             at.elapsed()
         );
     }
@@ -328,6 +337,14 @@ fn failing_child_does_not_affect_its_sibling() {
             };
             assert_eq!(next(&mut bad), Some(Event::Failed(reason)));
             assert!(!bad.enabled());
+            if mode == Mode::Tts {
+                // Startup failures try Serena once; failures after READY do not.
+                let tried = match fault {
+                    "crash" | "busy" => "clone\n",
+                    _ => "clone\nserena\n",
+                };
+                assert_eq!(speakers(&program), tried, "{fault}");
+            }
             assert!(!bad.request(vec![1; 3200], Instant::now()));
             assert_eq!(next(&mut good), None);
             for _ in 0..2 {
@@ -341,6 +358,53 @@ fn failing_child_does_not_affect_its_sibling() {
         }
     }
     wait_for_exit();
+}
+
+fn speakers(program: &std::path::Path) -> String {
+    std::fs::read_to_string(program.with_extension("speakers")).unwrap_or_default()
+}
+
+#[test]
+fn tts_starts_the_clone_voice_and_falls_back_to_serena_only_before_ready() {
+    let program = fake_program("serena-missing-tts");
+    let mut engine = Engine::open(program.to_str().unwrap(), Mode::Tts);
+    assert_eq!(next(&mut engine), None);
+    assert!(engine.ready());
+    assert_eq!(speakers(&program), "clone\n");
+
+    for fault in ["missing", "exit", "version", "enrolled", "silent"] {
+        let program = fake_program(&format!("clone-{fault}-tts"));
+        let mut engine = Engine::open(program.to_str().unwrap(), Mode::Tts);
+        if fault == "silent" {
+            while speakers(&program).is_empty() {
+                thread::sleep(Duration::from_millis(5));
+            }
+            let start = engine.progress;
+            assert_eq!(engine.poll(start + Duration::from_secs(29)), None);
+            assert!(engine.starting());
+            assert_eq!(engine.poll(start + Duration::from_secs(30)), None);
+        }
+        assert_eq!(next(&mut engine), None, "{fault}");
+        assert!(engine.ready(), "{fault}");
+        assert_eq!(speakers(&program), "clone\nserena\n", "{fault}");
+        assert!(engine.request("好".as_bytes().to_owned(), Instant::now()));
+        assert_eq!(next(&mut engine), Some(Event::Pcm(vec![1, 2])));
+        assert_eq!(next(&mut engine), Some(Event::Done(String::new())));
+    }
+
+    // Both voices failing at startup, and failures after READY, are in
+    // failing_child_does_not_affect_its_sibling.
+    wait_for_exit();
+}
+
+#[test]
+fn shutdown_lets_the_clone_voice_finish_its_segment() {
+    let program = fake_program("linger-tts");
+    let mut engine = Engine::open(program.to_str().unwrap(), Mode::Tts);
+    assert_eq!(next(&mut engine), None);
+    drop(engine);
+    wait_for_exit();
+    assert!(program.with_extension("exited").exists());
 }
 
 #[test]
