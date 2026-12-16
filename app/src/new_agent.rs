@@ -7,7 +7,7 @@
 //! the kind, model, effort and role at once, and are kept in the config file.
 use crate::{config::Config, corral::Client, layout::Direction, models::Lists};
 use anyhow::{Context, Result, bail};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::{
     path::{Path, PathBuf},
     sync::atomic::AtomicBool,
@@ -24,8 +24,10 @@ const FALLBACK_PREFIX: &str = "agents";
 const CORRAL_TIMEOUT: Duration = Duration::from_secs(120);
 /// How many recently used projects are remembered.
 const RECENT: usize = 8;
+/// How many projects the agent last started in is remembered for (P5-210).
+const LAST: usize = 32;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Tool {
     Codex,
@@ -320,6 +322,81 @@ pub fn save_recent(path: &Path, recent: &[String]) -> std::io::Result<()> {
         std::fs::create_dir_all(dir)?;
     }
     let bytes = serde_json::to_vec_pretty(recent).map_err(std::io::Error::other)?;
+    let temporary = path.with_extension("json.saving");
+    std::fs::write(&temporary, bytes)?;
+    std::fs::rename(&temporary, path)
+}
+
+/// What was last started in a project from the form (P5-210): its kind, and its model and effort
+/// for a kind that has them. Only shown, to recall it by; it chooses nothing.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LastAgent {
+    /// The directory, as [`project_key`] writes it.
+    pub project: String,
+    pub kind: Tool,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub effort: Option<String>,
+}
+
+impl LastAgent {
+    /// `Codex · gpt-6.3-astra · high`, or only the kind.
+    pub fn describe(&self) -> String {
+        [
+            Some(self.kind.label()),
+            self.model.as_deref(),
+            self.effort.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" · ")
+    }
+}
+
+/// A project directory as the last agents are kept by: `~` expanded, without a trailing `/`.
+fn project_key(project: &str) -> String {
+    let path = expand_home(project.trim());
+    match path.trim_end_matches('/') {
+        "" => path,
+        trimmed => trimmed.to_owned(),
+    }
+}
+
+/// Where what was last started in each project is kept, beside the recent projects.
+pub fn last_path() -> Option<PathBuf> {
+    crate::layout_state::default_path().map(|path| path.with_file_name("last-agents.json"))
+}
+
+/// What was last started in each project, latest first; none when there is no list or it cannot
+/// be read.
+pub fn load_last(path: &Path) -> Vec<LastAgent> {
+    std::fs::read(path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+
+/// Puts `agent` first in `last`, in place of what was there for its project, keeping the latest
+/// few projects.
+pub fn remember_last(last: &mut Vec<LastAgent>, agent: LastAgent) {
+    last.retain(|known| known.project != agent.project);
+    last.insert(0, agent);
+    last.truncate(LAST);
+}
+
+/// What was last started in `project`, however it is written.
+pub fn last_in<'a>(last: &'a [LastAgent], project: &str) -> Option<&'a LastAgent> {
+    let key = project_key(project);
+    last.iter().find(|agent| agent.project == key)
+}
+
+pub fn save_last(path: &Path, last: &[LastAgent]) -> std::io::Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let bytes = serde_json::to_vec_pretty(last).map_err(std::io::Error::other)?;
     let temporary = path.with_extension("json.saving");
     std::fs::write(&temporary, bytes)?;
     std::fs::rename(&temporary, path)
@@ -776,6 +853,17 @@ impl Form {
             .find(|preset| preset.role == Role::Controller)
         {
             self.apply(preset);
+        }
+    }
+
+    /// What the form starts, to remember for its project (P5-210).
+    pub fn last_agent(&self) -> LastAgent {
+        let models = self.tool.has_models();
+        LastAgent {
+            project: project_key(&self.project),
+            kind: self.tool,
+            model: self.model.clone().filter(|_| models),
+            effort: self.effort.clone().filter(|_| models),
         }
     }
 
@@ -2007,6 +2095,67 @@ mod tests {
         save_recent(&path, &recent).unwrap();
         assert_eq!(load_recent(&path), recent);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_last_agent_is_kept_once_per_project_latest_first() {
+        let agent = |project: &str, kind| LastAgent {
+            project: project.into(),
+            kind,
+            model: None,
+            effort: None,
+        };
+        let mut last = vec![agent("/a", Tool::Claude), agent("/b", Tool::Codex)];
+        remember_last(&mut last, agent("/b", Tool::Pi));
+        assert_eq!(last, [agent("/b", Tool::Pi), agent("/a", Tool::Claude)]);
+        for n in 0..LAST + 5 {
+            remember_last(&mut last, agent(&format!("/p{n}"), Tool::Omp));
+        }
+        assert_eq!(last.len(), LAST);
+        assert_eq!(last[0].project, format!("/p{}", LAST + 4));
+        assert!(last_in(&last, "/a").is_none());
+        assert_eq!(last_in(&last, "/p7").map(|a| a.kind), Some(Tool::Omp));
+
+        let dir = std::env::temp_dir().join(format!("paddock-last-{}", std::process::id()));
+        let path = dir.join("last-agents.json");
+        assert!(load_last(&path).is_empty());
+        save_last(&path, &last).unwrap();
+        assert_eq!(load_last(&path), last);
+        // A file it can't read is no record at all.
+        std::fs::write(&path, b"not json").unwrap();
+        assert!(load_last(&path).is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_last_agent_is_found_however_the_project_was_written() {
+        let home = std::env::var("HOME").unwrap();
+        let mut form = Form::new("~/code/demo/ ".into(), Place::Tab);
+        form.pick_tool(Tool::Codex);
+        let mut last = Vec::new();
+        remember_last(&mut last, form.last_agent());
+        assert_eq!(last[0].project, format!("{home}/code/demo"));
+        assert!(last_in(&last, &format!("{home}/code/demo/")).is_some());
+        assert!(last_in(&last, "~/code/demo").is_some());
+        assert!(last_in(&last, "~/code/demo2").is_none());
+    }
+
+    #[test]
+    fn the_last_agent_has_a_model_and_effort_only_for_a_kind_that_has_them() {
+        let mut form = Form::new("/tmp/demo".into(), Place::Tab);
+        form.pick_tool(Tool::Codex);
+        form.set_model("gpt-6.3-astra");
+        form.set_effort("high");
+        let codex = form.last_agent();
+        assert_eq!(
+            (codex.kind, codex.model.as_deref(), codex.effort.as_deref()),
+            (Tool::Codex, Some("gpt-6.3-astra"), Some("high"))
+        );
+        assert_eq!(codex.describe(), "Codex · gpt-6.3-astra · high");
+        form.pick_tool(Tool::Pi);
+        let pi = form.last_agent();
+        assert_eq!((pi.kind, pi.model, pi.effort), (Tool::Pi, None, None));
+        assert_eq!(form.last_agent().describe(), "pi");
     }
 
     #[test]

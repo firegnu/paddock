@@ -16,7 +16,7 @@ use crate::{
     kind_icon,
     layout::Direction,
     menu, models,
-    new_agent::{self, Form, Offer, Place, Preset, Started, Tool},
+    new_agent::{self, Form, LastAgent, Offer, Place, Preset, Started, Tool},
     popover::{self, Hang},
     right_panel::Tip,
     text_input::{self, Changed, TextInput},
@@ -257,6 +257,9 @@ pub struct NewAgentView {
     projects: Vec<String>,
     recent: Vec<String>,
     recent_path: Option<PathBuf>,
+    /// What was last started in each project, to show for the one chosen (P5-210).
+    last: Vec<LastAgent>,
+    last_path: Option<PathBuf>,
     form: Form,
     presets: Vec<Preset>,
     /// `[agent_models]` in the config, to offer codex's models over when it answers.
@@ -419,6 +422,11 @@ impl NewAgentView {
             .as_deref()
             .map(new_agent::load_recent)
             .unwrap_or_default();
+        let last_path = new_agent::last_path();
+        let last = last_path
+            .as_deref()
+            .map(new_agent::load_last)
+            .unwrap_or_default();
         let colors = input_colors(&seed.theme);
         let field = |text: String, placeholder: &str, cx: &mut Context<Self>| {
             let placeholder = placeholder.to_owned();
@@ -472,6 +480,8 @@ impl NewAgentView {
             projects,
             recent,
             recent_path,
+            last,
+            last_path,
             form,
             presets,
             agent_models: config.agent_models,
@@ -643,6 +653,12 @@ impl NewAgentView {
         if place != Place::Current {
             self.form.place = place;
         }
+        // Another window may have started an agent meanwhile.
+        self.last = self
+            .last_path
+            .as_deref()
+            .map(new_agent::load_last)
+            .unwrap_or_default();
         self.sync_name(cx);
         // The config may have been edited by hand, and codex asked from Settings, meanwhile.
         self.agent_models = Config::load(&self.config_path)
@@ -899,6 +915,7 @@ impl NewAgentView {
                 match result {
                     Ok(started) => {
                         this.remember_project(cx);
+                        this.remember_last(cx);
                         let cwd = this.form.args().map(|a| a[3].clone()).unwrap_or_default();
                         let place = this.form.place;
                         cx.emit(NewAgentEvent::Started {
@@ -927,6 +944,26 @@ impl NewAgentView {
             })
             .detach();
         }
+    }
+
+    /// Keeps what was just started as the project's last (P5-210), merged into the file as it is
+    /// now, which another window may have written meanwhile.
+    fn remember_last(&mut self, cx: &mut Context<Self>) {
+        let agent = self.form.last_agent();
+        new_agent::remember_last(&mut self.last, agent.clone());
+        if let Some(path) = self.last_path.clone() {
+            cx.background_spawn(async move {
+                let mut last = new_agent::load_last(&path);
+                new_agent::remember_last(&mut last, agent);
+                let _ = new_agent::save_last(&path, &last);
+            })
+            .detach();
+        }
+    }
+
+    /// What was last started in the project chosen, if anything was (P5-210).
+    fn last_here(&self) -> Option<&LastAgent> {
+        new_agent::last_in(&self.last, &self.form.project)
     }
 
     /// Return in a small field: the name is done, or the new preset is saved.
@@ -2005,6 +2042,7 @@ impl NewAgentView {
         let dimmer = self.fg(|t| t.agents_dimmer);
         let accent = self.fg(|t| t.agents_accent);
         let lit = popover::lit(&self.theme);
+        let last = self.last_here().map(|last| last.kind);
         Tool::ALL
             .into_iter()
             .enumerate()
@@ -2035,6 +2073,17 @@ impl NewAgentView {
                             .text_color(if on { text } else { branch })
                             .child(kind.label()),
                     )
+                    .when(last == Some(kind), |row| {
+                        row.child(
+                            div()
+                                .px(ui.px(6.0))
+                                .rounded(ui.px(5.0))
+                                .bg(text.opacity(0.06))
+                                .text_size(ui.px(11.0))
+                                .text_color(dimmer)
+                                .child("Last"),
+                        )
+                    })
                     .when(!kind.has_models(), |row| {
                         row.child(
                             div()
@@ -2959,6 +3008,21 @@ impl Render for NewAgentView {
                 .text_color(dim)
                 .child(line)
         });
+        // What was last started here, to recall it by; it chooses nothing (P5-210).
+        let last_here = self.last_here().map(|last| {
+            div()
+                .flex_shrink_0()
+                .px(ui.px(26.0))
+                .pb(ui.px(8.0))
+                .flex()
+                .items_center()
+                .gap(ui.px(6.0))
+                .text_size(ui.px(12.0))
+                .text_color(dim)
+                .child("Last here:")
+                .child(self.kind_icon(last.kind, 14.0, &ui))
+                .child(last.describe())
+        });
         let unplugged = self
             .plugin
             .as_ref()
@@ -3044,6 +3108,7 @@ impl Render for NewAgentView {
             .child(header)
             .child(prompt)
             .children(later)
+            .children(last_here)
             .children(unplugged)
             .children(status.map(|status| {
                 div()
