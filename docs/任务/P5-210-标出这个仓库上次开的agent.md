@@ -43,3 +43,17 @@
 - 不读 corral 的内部状态，不靠 `corral ls` 推算；不记主控派出的、命令行开的 agent。
 - 不改远程 agent 表单。
 - 实测不对用户现有的 agent 做任何操作；需要真实开 agent 时用自己的 `paddock/test-<名字>`，用完 `corral stop`。
+
+## 完成记录（主控，12-16）
+- 做了什么：
+  - `new_agent.rs`：`LastAgent`（项目、种类，Claude、Codex 再带模型和强度）、`last_path`（`~/.local/state/paddock/last-agents.json`）、`load_last`、`remember_last`（同目录只留最新、最多 32 个目录）、`last_in`、`save_last`；`Form::last_agent` 取表单当前的种类、模型、强度。`Tool` 加了 `Serialize`。
+  - `new_agent_view.rs`：开面板时读记录，重开时重读（别的窗口可能记过）；`corral start` 成功后记下，后台写文件时先读文件再合并。当前目录有记录时，底边上方一行淡色 `Last here: <图标> <种类 · 模型 · 强度>`，种类菜单里那一项后面一个小 `Last` 标签。默认值、预设规则都没动。
+  - DESIGN 在 P5-99 后面补了 P5-210 一条。
+- 验证：新增 3 个测试（同目录覆盖、上限、存读、文件坏了当没有；`~`、末尾 `/` 写法不同也认得出；没有模型的种类只记种类，`describe` 的写法）。先跑确认因为没有实现而编译失败，实现后通过。`cargo test --all-targets`（1026 个，全部通过）、`cargo clippy --all-targets -- -D warnings`、`cargo fmt --check`、`git diff --check` 都过。
+- 拿主意的地方：
+  - 目录的写法：任务文件写“和 `recent-projects.json` 同一个写法”，实际改成展开 `~`、去掉末尾 `/` 再比，免得 `~/x` 和 `/Users/…/x` 被当成两个仓库。
+  - 那一行放在提示框和底边之间（amp、agy 的那句提示后面），和那句提示同样的字号、颜色；有记录时面板高出一行。
+  - 上限 32 个目录。
+- 没做的：界面上的位置和样式没有截图核对。打开 New Agent 面板要按键或点击，按规矩不模拟，留给用户装好后实际看。
+- 验收：12-16 装上分支版本，用户：「我打开了，满足我的要求。」
+- 以后可能做：用户接着问「能否直接改为上次的，这样我就直接点击确定就行了」。主控问到没有 `main` 时是照旧选 Controller 预设还是也按上次，用户：「算了，先这样吧」。没做，要做另开一件。
