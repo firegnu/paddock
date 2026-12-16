@@ -214,6 +214,11 @@ impl Fake {
             .send(Frame(FAILED, id, b"inference".to_vec()))
             .unwrap();
     }
+    pub fn busy(&self, id: u32) {
+        self.output
+            .send(Frame(FAILED, id, b"busy".to_vec()))
+            .unwrap();
+    }
     pub fn request(&self, id: u32) -> Vec<u8> {
         let Frame(kind, sent, data) = self.input.try_recv().unwrap();
         assert_eq!(id, sent);
