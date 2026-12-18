@@ -97,6 +97,10 @@ fn main() {
             std::thread::sleep(std::time::Duration::from_secs(10));
             return;
         }
+        // Never exits by itself: only the reaper's kill ends it.
+        "stuck-" => loop {
+            std::thread::sleep(std::time::Duration::from_secs(60));
+        },
         // Gone while idle, by itself or by a signal.
         "idle-" => std::process::exit(3),
         "term-" => {

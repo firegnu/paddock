@@ -600,7 +600,7 @@ fn failures_log_the_side_stage_reason_and_how_the_child_ended() {
 
 #[test]
 fn a_timed_out_child_is_killed_and_logged_as_killed() {
-    let (mut engine, log) = logged("hang-tts", Mode::Tts);
+    let (mut engine, log) = logged("stuck-tts", Mode::Tts);
     assert_eq!(next(&mut engine), None);
     let start = Instant::now();
     assert!(engine.request("好".as_bytes().to_owned(), start));
