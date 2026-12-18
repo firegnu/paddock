@@ -473,9 +473,11 @@ fn voiceprint_marker_tracks_only_valid_asr_ready_from_the_lock_holder() {
             ..Config::default()
         };
         let mut holder = Reading::start(&config, lock.clone()).unwrap();
+        // A hang guard only: under the full parallel suite both fake children
+        // queue behind the shared launch lock and can take over 3 s together.
         let start = Instant::now();
         while holder.audio.input.status() == Status::Starting {
-            assert!(start.elapsed() < Duration::from_secs(3));
+            assert!(start.elapsed() < Duration::from_secs(30));
             holder.audio.input.tick(Instant::now());
             std::thread::sleep(Duration::from_millis(5));
         }
@@ -485,8 +487,9 @@ fn voiceprint_marker_tracks_only_valid_asr_ready_from_the_lock_holder() {
             "{name}"
         );
         // A later TTS READY must not erase the ASR marker.
+        let start = Instant::now();
         while holder.audio.speaker.status() == Status::Starting {
-            assert!(start.elapsed() < Duration::from_secs(3));
+            assert!(start.elapsed() < Duration::from_secs(30));
             holder.audio.speaker.tick(Instant::now());
             std::thread::sleep(Duration::from_millis(5));
         }
