@@ -1,0 +1,506 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>P5-206 样稿 · 桌面上的语音光团</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #000; }
+  body { font-family: -apple-system, "SF Pro Text", "PingFang SC", "Helvetica Neue", sans-serif; color: #e8edf2; user-select: none; }
+
+  /* ---------- 假桌面（占位） ---------- */
+  #desk { position: fixed; inset: 0;
+    background:
+      radial-gradient(1200px 700px at 20% 110%, #3a2a6b 0%, transparent 60%),
+      radial-gradient(1000px 600px at 90% 100%, #1b4f6b 0%, transparent 60%),
+      radial-gradient(900px 500px at 60% 0%, #1d2547 0%, transparent 70%),
+      linear-gradient(180deg, #0e1226 0%, #161a36 55%, #241b3f 100%); }
+  #menubar { position: fixed; top: 0; left: 0; right: 0; height: 26px; display: flex; align-items: center; gap: 18px;
+    padding: 0 14px; font-size: 13px; background: rgba(20,22,34,.45); backdrop-filter: blur(20px); -webkit-backdrop-filter: blur(20px); z-index: 2; }
+  #menubar .sp { flex: 1; }
+  #menubar b { font-weight: 600; }
+  .win { position: fixed; border-radius: 11px; overflow: hidden; box-shadow: 0 24px 70px rgba(0,0,0,.45), 0 0 0 .5px rgba(255,255,255,.12); z-index: 1; }
+  .win .bar { height: 30px; display: flex; align-items: center; gap: 8px; padding: 0 12px; }
+  .win .dot { width: 12px; height: 12px; border-radius: 50%; }
+  .win .ttl { flex: 1; text-align: center; font-size: 12.5px; opacity: .7; margin-right: 52px; }
+  .line { height: 9px; border-radius: 5px; margin: 0 0 11px; }
+  #w-code { left: 5%; top: 9%; width: 46%; height: 62%; background: #1b1d27; }
+  #w-code .bar { background: #23252f; color: #cfd3dc; }
+  #w-code .body { padding: 18px 22px; }
+  #w-doc { right: 4%; top: 15%; width: 44%; height: 64%; background: #f6f5f1; color: #222; }
+  #w-doc .bar { background: #e9e7e2; color: #333; }
+  #w-doc .body { padding: 26px 34px; }
+  #w-doc h3 { margin: 0 0 14px; font-size: 20px; color: #222; }
+  #w-light { left: 12%; top: 8%; width: 76%; height: 76%; background: #fbfbfa; color: #222; display: none; }
+  #w-light .bar { background: #ecebe8; color: #333; }
+  #w-light .body { padding: 30px 40px; }
+
+  #dock { position: fixed; left: 50%; bottom: 6px; transform: translateX(-50%); height: 62px; padding: 0 10px; display: flex; align-items: center; gap: 9px;
+    border-radius: 18px; background: rgba(40,42,60,.38); backdrop-filter: blur(24px); -webkit-backdrop-filter: blur(24px);
+    box-shadow: 0 0 0 .5px rgba(255,255,255,.18); z-index: 2; }
+  #dock .ic { width: 46px; height: 46px; border-radius: 11px; position: relative; }
+  #dock .ic.run::after { content: ""; position: absolute; left: 50%; bottom: -6px; width: 4px; height: 4px; margin-left: -2px; border-radius: 50%; background: rgba(255,255,255,.8); }
+  #dock .tip { position: absolute; bottom: 58px; left: 50%; transform: translateX(-50%); white-space: nowrap; font-size: 11px; padding: 2px 7px;
+    border-radius: 6px; background: rgba(0,0,0,.55); color: #ddd; }
+
+  /* ---------- 浮在最上面、鼠标能穿过去的两层 ---------- */
+  .orbwin { position: fixed; left: 50%; transform: translateX(-50%); bottom: 72px; width: 760px; height: 640px; pointer-events: none; z-index: 5; }
+  .orbwin.dbg { outline: 1px dashed rgba(255,255,255,.35); }
+
+  /* ---------- 样稿控制面板（不是成品的一部分） ---------- */
+  #panel { position: fixed; top: 40px; right: 16px; width: 300px; z-index: 10; padding: 14px 14px 12px; border-radius: 14px;
+    background: rgba(16,18,28,.78); backdrop-filter: blur(24px); -webkit-backdrop-filter: blur(24px);
+    box-shadow: 0 16px 50px rgba(0,0,0,.45), 0 0 0 .5px rgba(255,255,255,.14); font-size: 12.5px; }
+  #panel h2 { margin: 0 0 2px; font-size: 14px; font-weight: 650; }
+  #panel .sub { color: #9aa3b2; font-size: 11.5px; margin-bottom: 10px; line-height: 1.45; }
+  #panel .grp { margin: 10px 0 0; }
+  #panel .lab { color: #9aa3b2; font-size: 11px; margin-bottom: 5px; letter-spacing: .03em; }
+  #panel .row { display: flex; flex-wrap: wrap; gap: 5px; }
+  #panel button { font: inherit; font-size: 12px; color: #dfe5ee; background: rgba(255,255,255,.07); border: 0; border-radius: 7px; padding: 5px 9px; cursor: pointer; }
+  #panel button:hover { background: rgba(255,255,255,.13); }
+  #panel button.on { background: #e8edf2; color: #10131c; }
+  #panel button.hold { width: 100%; padding: 9px; margin-top: 6px; font-size: 12.5px; background: rgba(120,200,255,.14); }
+  #panel button.hold.on { background: #7fd0ff; color: #0b1420; }
+  #panel label { display: flex; align-items: center; gap: 6px; color: #c8cfda; cursor: pointer; margin-top: 4px; }
+  #now { margin-top: 10px; padding: 8px 9px; border-radius: 8px; background: rgba(255,255,255,.05); line-height: 1.45; min-height: 36px; }
+  #now b { font-weight: 650; }
+  #meter { height: 4px; border-radius: 2px; background: rgba(255,255,255,.08); margin-top: 7px; overflow: hidden; }
+  #meter i { display: block; height: 100%; width: 0; background: #8fd8ff; border-radius: 2px; }
+  #panel .foot { color: #7f8898; font-size: 11px; margin-top: 10px; line-height: 1.45; }
+  #reopen { position: fixed; top: 40px; right: 16px; z-index: 10; display: none; font: inherit; font-size: 12px; color: #dfe5ee;
+    background: rgba(16,18,28,.6); border: 0; border-radius: 8px; padding: 5px 10px; cursor: pointer; }
+</style>
+</head>
+<body>
+
+<div id="desk"></div>
+
+<div id="menubar"><b>●</b><b>编辑器</b><span>文件</span><span>编辑</span><span>显示</span><span>窗口</span><span class="sp"></span><span>12:30</span></div>
+
+<!-- 占位窗口：表示你正在用别的程序，paddock 在后台 -->
+<div class="win" id="w-code">
+  <div class="bar"><span class="dot" style="background:#ff5f57"></span><span class="dot" style="background:#febc2e"></span><span class="dot" style="background:#28c840"></span><span class="ttl">main.rs</span></div>
+  <div class="body" id="codebody"></div>
+</div>
+<div class="win" id="w-doc">
+  <div class="bar"><span class="dot" style="background:#ff5f57"></span><span class="dot" style="background:#febc2e"></span><span class="dot" style="background:#28c840"></span><span class="ttl">文档</span></div>
+  <div class="body"><h3>一篇浅色背景的文章</h3><div id="docbody"></div></div>
+</div>
+<div class="win" id="w-light">
+  <div class="bar"><span class="dot" style="background:#ff5f57"></span><span class="dot" style="background:#febc2e"></span><span class="dot" style="background:#28c840"></span><span class="ttl">一个铺满的浅色窗口</span></div>
+  <div class="body" id="lightbody"></div>
+</div>
+
+<div id="dock"></div>
+
+<canvas id="gl" class="orbwin"></canvas>
+<canvas id="fx" class="orbwin"></canvas>
+
+<button id="reopen">显示面板 (H)</button>
+<div id="panel">
+  <h2>P5-206 样稿 · 极光光团（加强版）</h2>
+  <div class="sub">paddock 在后台，桌面上只有这团光。全是模拟数据，不开麦克风、不出声。</div>
+
+  <div class="grp"><div class="lab">状态（点了就停在那个状态）</div>
+    <div class="row" id="states">
+      <button data-st="idle">平时</button>
+      <button data-st="you">你在说</button>
+      <button data-st="think">在想</button>
+      <button data-st="speak">在念</button>
+      <button data-st="awake">刚念完</button>
+      <button data-st="muted">静音</button>
+    </div>
+    <div class="row" style="margin-top:6px"><button id="demo" class="on">▶ 自动演示（循环）</button></div>
+    <button class="hold" id="hold">按住这里或空格 = 你开口说话<br><span style="opacity:.7;font-size:11px">松开后自动走：在想 → 在念 → 刚念完 → 缩回</span></button>
+  </div>
+
+  <div class="grp"><div class="lab">特效开关（看看各层分别是什么）</div>
+    <label><input type="checkbox" id="fx-ring" checked> 声波环</label>
+    <label><input type="checkbox" id="fx-hud" checked> 在想时的刻度弧和彗星</label>
+    <label><input type="checkbox" id="fx-burst" checked> 冲击波和火花</label>
+    <label><input type="checkbox" id="fx-ray" checked> 光芒</label>
+  </div>
+
+  <div class="grp"><div class="lab">背后是什么</div>
+    <div class="row" id="bgs">
+      <button data-bg="mixed" class="on">深浅窗口</button>
+      <button data-bg="light">铺满浅色</button>
+      <button data-bg="desktop">只有桌面</button>
+    </div>
+    <label><input type="checkbox" id="reduce"> 系统要求减弱动态效果（只亮暗，不动）</label>
+    <label><input type="checkbox" id="dbg"> 显示光团浮窗边界（鼠标能穿过去）</label>
+  </div>
+
+  <div id="now"></div>
+  <div id="meter"><i></i></div>
+  <div class="foot">H 隐藏面板，只看桌面效果。窗口、Dock、菜单栏都是占位。</div>
+</div>
+
+<script>
+"use strict";
+// ---------------- 占位内容 ----------------
+(function fill() {
+  const code = document.getElementById("codebody");
+  const cc = ["#c678dd", "#61afef", "#98c379", "#e5c07b", "#56b6c2", "#abb2bf"];
+  for (let i = 0; i < 26; i++) {
+    const d = document.createElement("div"); d.style.display = "flex"; d.style.gap = "8px"; d.style.marginLeft = (i % 5 === 0 ? 0 : (i % 3 + 1) * 18) + "px";
+    for (let j = 0; j < 1 + (i * 7) % 4; j++) { const s = document.createElement("div"); s.className = "line"; s.style.width = (30 + ((i * 13 + j * 29) % 110)) + "px"; s.style.background = cc[(i + j) % cc.length]; s.style.opacity = .55; d.appendChild(s); }
+    code.appendChild(d);
+  }
+  for (const [id, n] of [["docbody", 22], ["lightbody", 34]]) {
+    const el = document.getElementById(id);
+    for (let i = 0; i < n; i++) { const s = document.createElement("div"); s.className = "line"; s.style.background = "#cfcdc6"; s.style.width = (i % 6 === 5 ? 40 + (i * 11) % 30 : 82 + (i * 7) % 18) + "%"; if (i % 6 === 5) s.style.marginBottom = "22px"; el.appendChild(s); }
+  }
+  const dock = document.getElementById("dock");
+  const g = ["#5b8cff,#7a5cff", "#2ecc9a,#1b8f7a", "#ffb347,#ff7a59", "#e0e0e0,#9aa0a8", "#ff6b8b,#c4407a", "#4ac6ff,#2b7bd6", "#20232c,#0b0d12", "#f5d061,#e09b2d"];
+  g.forEach((c, i) => {
+    const d = document.createElement("div"); d.className = "ic" + (i === 0 || i === 6 ? " run" : ""); d.style.background = "linear-gradient(160deg," + c + ")";
+    if (i === 6) { d.style.boxShadow = "inset 0 0 0 1px rgba(255,255,255,.15)"; const t = document.createElement("div"); t.className = "tip"; t.textContent = "paddock（在后台）"; d.appendChild(t); }
+    dock.appendChild(d);
+  });
+})();
+
+// ---------------- 状态与模拟数据 ----------------
+// R：光团半径（CSS px）；active：外围特效有多亮
+const STATES = {
+  idle:  { R: 30,  spread: .55, spin: .45, swirl: .15, bright: .7,  sat: .95, active: 0, text: "<b>平时</b>：缩成一小团暗光，慢慢呼吸。看得出它开着、在听，不挡东西。" },
+  you:   { R: 100, spread: 1.0, spin: .9,  swirl: .35, bright: 1.05, sat: 1,  active: 1, text: "<b>你在说</b>：一开口就浮出来、长大；球里是一片星空，星云跟着你的声音变亮，声波环跟着起伏。" },
+  think: { R: 92,  spread: .72, spin: 2.8, swirl: 2.0, bright: .95, sat: 1,   active: .8, text: "<b>在想</b>：话已经送给大主控，等回复。星云和银河旋臂打漩，外圈刻度弧转起来，彗星绕着飞，换成紫色。" },
+  speak: { R: 104, spread: 1.05, spin: 1.0, swirl: .4,  bright: 1.1, sat: 1,  active: 1, text: "<b>在念</b>：跟着念出来的声音律动，重音时有一圈柔和的光波往外扩，暖色。" },
+  awake: { R: 72,  spread: .8,  spin: .6,  swirl: .3,  bright: .85, sat: 1,   active: .35, text: "<b>刚念完</b>：保持中等大小几秒，等你接话；没人说话就缩回平时。" },
+  muted: { R: 24,  spread: .5,  spin: .15, swirl: .1,  bright: .35, sat: .05, active: 0, text: "<b>静音</b>：缩到最小、褪成灰色，不听。" },
+};
+const PAL = {
+  idle:  [[.15, .7, .85], [.2, .4, .9], [.25, .85, .75], [.7, .95, 1]],
+  you:   [[.05, .85, 1], [.25, .35, 1], [.1, 1, .75], [.85, 1, 1]],
+  think: [[.65, .25, 1], [1, .25, .8], [.3, .35, 1], [.95, .85, 1]],
+  speak: [[1, .55, .12], [1, .25, .45], [1, .4, .85], [1, .95, .8]],
+  awake: [[.15, .7, .95], [.35, .35, 1], [.25, .9, .8], [.85, .95, 1]],
+  muted: [[.5, .5, .55], [.45, .45, .5], [.55, .55, .6], [.7, .7, .72]],
+};
+
+// 模拟“说话”的音量：一串音节，有起伏、有停顿。你说话乱一些，念回复匀一些。
+class Babble {
+  constructor(kind) { this.kind = kind; this.start = 0; this.end = 0; this.amp = 0; this.gap = true; this.n = 0; }
+  level(now) {
+    if (now >= this.end) {
+      this.start = now; this.n++;
+      if (this.kind === "you") { this.gap = Math.random() < .18; this.end = now + (this.gap ? .15 + Math.random() * .35 : .1 + Math.random() * .2); this.amp = .35 + Math.random() * .65; }
+      else { this.gap = this.n % 8 === 0; this.end = now + (this.gap ? .38 : .16 + Math.random() * .06); this.amp = .55 + Math.random() * .3; }
+    }
+    if (this.gap) return .02 * Math.random();
+    const u = (now - this.start) / (this.end - this.start);
+    return Math.min(1, this.amp * Math.pow(Math.sin(Math.PI * u), 1.4) + .05 * Math.random());
+  }
+}
+const youVoice = new Babble("you"), ttsVoice = new Babble("tts");
+
+const sim = { state: "idle", voiceOn: false, queue: [], qEnd: 0, loop: null, demo: false };
+const DEMO = [["idle", 2.6], ["you", 3.2, true], ["you", .6], ["think", 3], ["speak", 5.4], ["awake", 3], ["idle", 2.4], ["muted", 2.4], ["idle", 1.6]];
+const AFTER_TALK = [["you", .6], ["think", 2.8], ["speak", 5], ["awake", 3], ["idle", Infinity]];
+const BIG = new Set(["you", "think", "speak"]);
+
+function enter(st, voice) {
+  const prev = sim.state; sim.state = st; sim.voiceOn = !!voice; ui();
+  if (st === prev) return;
+  if (BIG.has(st) && !BIG.has(prev)) wake(1);          // 从小变大：炸开
+  else if (st === "speak" || st === "think") wake(.5); // 换到在想、在念：小一点的冲击
+}
+function run(seq, loop, now) { sim.queue = seq.slice(); sim.loop = loop ? seq : null; sim.qEnd = now; step(now); }
+function step(now) {
+  if (!sim.queue.length) { if (sim.loop) sim.queue = sim.loop.slice(); else return; }
+  const [st, dur, voice] = sim.queue.shift(); enter(st, voice); sim.qEnd = now + dur;
+}
+function tickQueue(now) { if ((sim.queue.length || sim.loop) && now >= sim.qEnd) step(now); }
+function manual(st) { setDemo(false); sim.queue = []; sim.loop = null; enter(st, st === "you"); }
+function setDemo(on) { sim.demo = on; document.getElementById("demo").classList.toggle("on", on); if (on) run(DEMO, true, clock()); }
+function talkDown() { if (sim.state === "muted") return; setDemo(false); sim.queue = []; sim.loop = null; enter("you", true); document.getElementById("hold").classList.add("on"); }
+function talkUp() { document.getElementById("hold").classList.remove("on"); if (sim.state === "you" && sim.voiceOn && !sim.demo) run(AFTER_TALK, false, clock()); }
+
+function targetLevel(now) {
+  switch (sim.state) {
+    case "you": return sim.voiceOn ? youVoice.level(now) : 0;
+    case "speak": return ttsVoice.level(now);
+    case "think": return .16 + .1 * Math.sin(now * 2.4);
+    default: return 0;
+  }
+}
+
+// ---------------- 当前参数（平滑过渡） ----------------
+let reduce = false;
+const FX = { ring: true, hud: true, burst: true, ray: true };
+const cur = { R: 30, vR: 0, spread: .55, spin: .45, swirl: .15, bright: .7, sat: .95, active: 0, think: 0, flash: 0, level: 0, cols: PAL.idle.map(c => c.slice()) };
+const ph = { spin: 0, swirl: 0, t: 0 };
+const pulses = [-9, -9, -9, -9]; let pulseIdx = 0, lastPulse = -9, prevLevel = 0;
+const sparks = [];
+
+function pulse(now) { pulses[pulseIdx] = now; pulseIdx = (pulseIdx + 1) % 4; lastPulse = now; }
+function burst(n, speed) {
+  for (let i = 0; i < n; i++) sparks.push({ a: Math.random() * Math.PI * 2, r: .95 + Math.random() * .15, v: speed * (.4 + Math.random()), life: 0, max: .6 + Math.random() * .7, c: i % 4, w: .6 + Math.random() });
+}
+function wake(k) {
+  if (reduce || !FX.burst) return;
+  const now = clock(); pulse(now); cur.flash = Math.max(cur.flash, k);
+  burst(Math.round(28 * k), 2.6);
+}
+
+function update(dt, now) {
+  tickQueue(now);
+  const S = STATES[sim.state];
+  const raw = targetLevel(now);
+  const rate = raw > cur.level ? 12 : 6;
+  cur.level += (raw - cur.level) * (1 - Math.exp(-dt * rate));
+  // 每个重音一道冲击波、几颗火花
+  if (!reduce && FX.burst && (sim.state === "you" || sim.state === "speak") && cur.level > .5 && prevLevel <= .5 && now - lastPulse > .55) pulse(now);
+  prevLevel = cur.level;
+  const ease = k => 1 - Math.exp(-dt * k);
+  const tR = S.R * (sim.state === "idle" || sim.state === "awake" ? 1 + .07 * Math.sin(now * 1.7) : 1) * (1 + cur.level * .08);
+  if (reduce) { cur.R = S.R; cur.vR = 0; }
+  else { cur.vR += (tR - cur.R) * 80 * dt; cur.vR *= Math.exp(-8.5 * dt); cur.R += cur.vR * dt; }
+  for (const k of ["spread", "spin", "swirl", "sat", "active"]) cur[k] += (S[k] - cur[k]) * ease(3.5);
+  cur.think += ((sim.state === "think" ? 1 : 0) - cur.think) * ease(3);
+  const tb = S.bright + (reduce ? cur.level * .55 : cur.level * .15);
+  cur.bright += (tb - cur.bright) * ease(reduce ? 12 : 4);
+  cur.flash *= Math.exp(-dt * 3.5);
+  const P = PAL[sim.state];
+  for (let i = 0; i < 4; i++) for (let j = 0; j < 3; j++) cur.cols[i][j] += (P[i][j] - cur.cols[i][j]) * ease(3);
+  if (!reduce) { ph.t += dt; ph.spin += dt * cur.spin; ph.swirl += dt * cur.swirl; }
+  for (let i = sparks.length - 1; i >= 0; i--) { const s = sparks[i]; s.life += dt; s.r += s.v * dt; s.v *= Math.exp(-2.2 * dt); if (s.life > s.max) sparks.splice(i, 1); }
+}
+
+// ---------------- WebGL 小工具 ----------------
+const VS = "attribute vec2 a; void main(){ gl_Position = vec4(a,0.,1.); }";
+const NOISE = `
+float hash(vec2 p){ p = fract(p*vec2(123.34,456.21)); p += dot(p, p+45.32); return fract(p.x*p.y); }
+float noise(vec2 p){ vec2 i=floor(p), f=fract(p); vec2 u=f*f*(3.-2.*f);
+  return mix(mix(hash(i),hash(i+vec2(1,0)),u.x), mix(hash(i+vec2(0,1)),hash(i+vec2(1,1)),u.x), u.y); }
+float fbm(vec2 p){ float v=0., a=.5; for(int i=0;i<4;i++){ v+=a*noise(p); p=p*2.03+vec2(1.7,9.2); a*=.5; } return v; }
+mat2 rot(float a){ float c=cos(a), s=sin(a); return mat2(c,-s,s,c); }
+`;
+function program(gl, fs, names) {
+  const sh = (type, src) => { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) console.error("shader:", gl.getShaderInfoLog(s)); return s; };
+  const p = gl.createProgram(); gl.attachShader(p, sh(gl.VERTEX_SHADER, VS)); gl.attachShader(p, sh(gl.FRAGMENT_SHADER, fs)); gl.linkProgram(p);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) console.error("link:", gl.getProgramInfoLog(p));
+  gl.useProgram(p);
+  gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+  const a = gl.getAttribLocation(p, "a"); gl.enableVertexAttribArray(a); gl.vertexAttribPointer(a, 2, gl.FLOAT, false, 0, 0);
+  const U = {}; for (const n of names) U[n] = gl.getUniformLocation(p, n); return U;
+}
+function sizeCanvas(c, scale) { const w = Math.round(c.clientWidth * scale), h = Math.round(c.clientHeight * scale); if (c.width !== w || c.height !== h) { c.width = w; c.height = h; } }
+
+// ---------------- 光团本体 + 声波环 + 刻度弧 + 彗星 + 光芒 + 冲击波 ----------------
+const gl = document.getElementById("gl").getContext("webgl", { premultipliedAlpha: true, alpha: true, antialias: false });
+const FS = `
+precision highp float;
+uniform vec2 uCenter, uRes; uniform float uRadius, uTime, uSpin, uSwirlPh, uSwirl, uSpread, uLevel, uBright, uSat, uActive, uThink, uFlash, uRing, uHud, uRay;
+uniform vec4 uPulse;
+uniform vec3 uC0, uC1, uC2, uC3;
+#define TAU 6.2831853
+${NOISE}
+vec3 hue(vec3 c, float h){ vec3 k = vec3(.57735); float ca = cos(h); return c*ca + cross(k,c)*sin(h) + k*dot(k,c)*(1.-ca); }
+float ringN(vec2 u, float t, float seed){ return .7*noise(u*1.3 + vec2(seed, t)) + .3*noise(u*2.6 + vec2(seed*1.7, t*1.3)); }
+float shock(float age, float r){ if (age < 0. || age > 1.) return 0.; float rr = 1.05 + age*2.3; float w = .05 + age*.18; return (1.-age)*(1.-age)*exp(-abs(r-rr)/w); }
+void main(){
+  vec2 p = (gl_FragCoord.xy - uCenter) / uRadius;
+  float r = length(p);
+  if (r > 3.6) { gl_FragColor = vec4(0.); return; }
+  float a = atan(p.y, p.x);
+  vec2 u = vec2(cos(a), sin(a));
+  float t = uTime;
+
+  // 本体：一颗几乎正圆的球，随声音轻轻胀缩
+  float edge = 1. + .008*sin(2.*a + t*.6) + uLevel*.04
+             + uLevel*.012*sin(2.*a - t*1.3);
+  float aa = 1.5 / uRadius;
+  float body = 1. - smoothstep(edge - aa, edge + aa, r);
+  float rn = clamp(r / edge, 0., 1.);
+  float z = sqrt(max(1. - rn*rn, 0.));
+  vec2 sp = rot(uSpin*.12) * (p / edge) / (.45 + z);   // 透过球面看进去：边上的被压扁，有纵深
+
+  // 几团彩色光云，当星云的颜色
+  vec3 col = vec3(0.); float ws = 0.;
+  for (int i = 0; i < 6; i++) {
+    float fi = float(i);
+    float ang = fi*1.0472 + uSpin*(.6+.15*fi) + sin(t*.37+fi)*.6;
+    float orbit = (.35 + .15*sin(t*.53 + fi*1.7)) * uSpread * (1. + uLevel*.25);
+    vec2 d = p - vec2(cos(ang), sin(ang))*orbit;
+    float w = 1. / (dot(d,d) + .05); w *= w;
+    col += ((i==0||i==3) ? uC0 : ((i==1||i==4) ? uC1 : uC2)) * w; ws += w;
+  }
+  col /= ws;
+
+  // 星云和暗尘带
+  vec2 q = rot(uSwirlPh*.6 + 1.4*(1.-rn)*uSwirl) * sp;
+  float n1 = fbm(q*1.3 + vec2(t*.04, -t*.03));
+  float n2 = fbm(q*2.7 - vec2(t*.05, t*.02) + 4.);
+  float neb = smoothstep(.35, .85, n1) * (.5 + .8*n2);
+  float dust = smoothstep(.55, .75, fbm(q*4.5 + 9.));
+  // 银河的旋臂和亮核
+  float qr = length(q);
+  float arm = pow(.5 + .5*cos(2.*(atan(q.y, q.x) - log(qr + .05)*2.4 - uSwirlPh*.4)), 4.) * exp(-qr*1.6) * smoothstep(0., .25, qr);
+  float coreG = exp(-qr*qr*35.);
+  // 星星：三层，远的小、密、转得慢
+  float stars = 0.;
+  for (int k = 0; k < 3; k++) {
+    float fk = float(k);
+    vec2 g = rot(uSpin*(.05 + fk*.04)) * sp * (14. + fk*14.) + fk*17.3;
+    vec2 cell = floor(g); vec2 fr = fract(g) - .5;
+    float h = hash(cell);
+    if (h > .8 - fk*.05) {
+      vec2 off = vec2(hash(cell + 3.1), hash(cell + 7.7)) - .5;
+      float tw = .55 + .45*sin(t*(1.5 + h*3.) + h*40.);
+      stars += smoothstep(.13 - fk*.03, 0., length(fr - off*.7)) * tw * (1.2 - fk*.3);
+    }
+  }
+  vec3 space = vec3(.006, .01, .03) + col*neb*(.32 + .35*uLevel) + hue(col, .8)*arm*(.45 + .4*uLevel) + uC3*coreG*(.35 + .6*uLevel);
+  space *= 1. - dust*.55;
+  space += vec3(.85, .9, 1.) * stars * (.7 + .3*z);
+
+  // 光滑的极光色亮边，外面一圈柔光
+  float fres = pow(rn, 14.);
+  vec3 rimCol = hue(col, .5*sin(a*2. + t*.6));
+  float outside = max(r - edge, 0.);
+  float glow = exp(-outside*5.) * (1. - body);
+  vec3 C = space*body*(1. - fres*.6) + rimCol*fres*body*1.6 + rimCol*exp(-outside*14.)*(1. - body)*.8;
+
+  // 声波环：三道彩色波形线
+  float amp = .03 + uLevel*.22 + uThink*.06;
+  float base = 1.2 + .06*uActive;
+  float w1 = base + amp*(ringN(u, t*.9, 0.) - .45)*1.6;
+  float w2 = base + .05 + amp*(ringN(u, t*1.1 + 3., 7.3) - .45)*1.6;
+  float w3 = base - .04 + amp*(ringN(u, t*.8 + 6., 3.1) - .45)*1.6;
+  float lw = max(.012 + .005*uLevel, 1.2 / uRadius);
+  vec3 rings = uC0*exp(-abs(r-w1)/lw) + uC1*exp(-abs(r-w2)/lw) + uC2*exp(-abs(r-w3)/lw);
+  rings += (uC0*exp(-abs(r-w1)/.09) + uC1*exp(-abs(r-w2)/.09)) * .22;
+  C += rings * uRing * (.15 + .95*uActive);
+
+  // 刻度弧（在想时转起来、变亮）
+  float s0 = a/TAU + .5;
+  float g0 = fract((s0 + uSpin*.04 + t*.05*(1.+uThink*3.))*6.);
+  float arcs = smoothstep(0., .02, g0)*smoothstep(.62, .6, g0)*exp(-abs(r-1.62)/.006);
+  float g1 = fract((s0 - t*.04*(1.+uThink*4.))*48.);
+  arcs += smoothstep(0., .02, g1)*smoothstep(.3, .28, g1)*exp(-abs(r-1.8)/.014)*.8;
+  float g2 = fract((s0 + t*.1*(1.+uThink*2.))*2.);
+  arcs += smoothstep(0., .03, g2)*smoothstep(.3, .27, g2)*exp(-abs(r-1.98)/.005)*.9;
+  float g3 = fract((s0 - t*.07*(1.+uThink*2.5))*3.);
+  arcs += smoothstep(0., .02, g3)*smoothstep(.18, .16, g3)*exp(-abs(r-2.12)/.004)*.7;
+  C += mix(uC0, uC3, .6) * arcs * uHud * (.03 + .08*uActive + .9*uThink);
+
+  // 彗星（在想）
+  float com = 0.;
+  for (int i = 0; i < 3; i++) {
+    float fi = float(i); float ca = t*(2.2 + fi*.7) + fi*2.1; float rr = 1.42 + .13*fi;
+    float da = mod(ca - a, TAU);
+    com += exp(-da*2.2)*exp(-abs(r-rr)/.014)*.9 + exp(-length(p - rr*vec2(cos(ca), sin(ca)))/.028)*1.6;
+  }
+  C += mix(uC1, uC3, .5) * com * uThink * uHud;
+
+  // 光芒
+  float ray = pow(noise(u*5. + vec2(t*.15, -t*.1)), 3.) + .3*pow(noise(u*11. - t*.2), 4.);
+  ray *= (1. - body) * smoothstep(1., 1.2, r) * exp(-(r-1.)*2.1) * (.3*uActive + .35*uLevel);
+  C += mix(uC0, uC2, .5) * ray * uRay;
+
+  // 冲击波
+  float sw = shock(uPulse.x, r) + shock(uPulse.y, r) + shock(uPulse.z, r) + shock(uPulse.w, r);
+  C += hue(mix(uC0, uC3, .4), .6*sin(a*3.)) * sw * .6;
+
+  // 大光晕和唤醒时的闪光
+  C += uC0 * exp(-outside*2.) * (1. - body) * (.06 + .15*uActive + .2*uLevel);
+  C += uC3 * uFlash * exp(-r*1.6) * .8;
+
+  vec2 gp = gl_FragCoord.xy; float bx = min(min(gp.x, uRes.x - gp.x), min(gp.y, uRes.y - gp.y));
+  float fade = smoothstep(0., uRes.x*.12, bx) * smoothstep(3.6, 2.6, r);                   // 浮窗四边淡出，不露出矩形
+  C *= fade;
+  vec3 rgb = vec3(1.) - exp(-C*uBright*1.9);
+  float lum = dot(rgb, vec3(.3,.59,.11));
+  rgb = mix(vec3(lum), rgb, uSat);
+  float alpha = clamp(body*.96 + glow*.2, 0., 1.) * fade;
+  gl_FragColor = vec4(rgb, alpha);
+}`;
+const U = program(gl, FS, ["uCenter", "uRes", "uRadius", "uTime", "uSpin", "uSwirlPh", "uSwirl", "uSpread", "uLevel", "uBright", "uSat", "uActive", "uThink", "uFlash", "uRing", "uHud", "uRay", "uPulse", "uC0", "uC1", "uC2", "uC3"]);
+
+const PAD = 22; // 光团离浮窗底边（Dock 上方）的距离，CSS px
+const orbY = () => PAD + cur.R * 2.0; // 光团中心离浮窗底边多高：变大时往上浮
+function drawGL(now) {
+  const c = gl.canvas, d = devicePixelRatio || 1; sizeCanvas(c, d);
+  gl.viewport(0, 0, c.width, c.height); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
+  gl.uniform2f(U.uCenter, c.width / 2, orbY() * d); gl.uniform2f(U.uRes, c.width, c.height);
+  gl.uniform1f(U.uRadius, cur.R * d); gl.uniform1f(U.uTime, ph.t); gl.uniform1f(U.uSpin, ph.spin); gl.uniform1f(U.uSwirlPh, ph.swirl);
+  gl.uniform1f(U.uSwirl, cur.swirl); gl.uniform1f(U.uSpread, cur.spread); gl.uniform1f(U.uLevel, cur.level); gl.uniform1f(U.uBright, cur.bright); gl.uniform1f(U.uSat, cur.sat);
+  gl.uniform1f(U.uActive, cur.active); gl.uniform1f(U.uThink, cur.think); gl.uniform1f(U.uFlash, cur.flash);
+  gl.uniform1f(U.uRing, FX.ring ? 1 : 0); gl.uniform1f(U.uHud, FX.hud ? 1 : 0); gl.uniform1f(U.uRay, FX.ray ? 1 : 0);
+  const age = s => { const x = (now - s) / 1.15; return x < 0 || x > 1 ? -1 : x; };
+  gl.uniform4f(U.uPulse, age(pulses[0]), age(pulses[1]), age(pulses[2]), age(pulses[3]));
+  ["uC0", "uC1", "uC2", "uC3"].forEach((n, i) => gl.uniform3fv(U[n], cur.cols[i]));
+  gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+}
+
+// ---------------- 火花（Canvas 2D，叠在光团上） ----------------
+const fx = document.getElementById("fx"), fctx = fx.getContext("2d");
+const rgba = (c, a) => `rgba(${Math.min(255, c[0] * 255) | 0},${Math.min(255, c[1] * 255) | 0},${Math.min(255, c[2] * 255) | 0},${a.toFixed(3)})`;
+function drawSparks() {
+  const d = Math.min(devicePixelRatio || 1, 2); sizeCanvas(fx, d);
+  fctx.clearRect(0, 0, fx.width, fx.height);
+  if (!sparks.length) return;
+  fctx.globalCompositeOperation = "lighter"; fctx.lineCap = "round";
+  const cx = fx.width / 2, cy = fx.height - orbY() * d, R = cur.R * d;
+  for (const s of sparks) {
+    const k = 1 - s.life / s.max, ca = Math.cos(s.a), sa = Math.sin(s.a);
+    const r1 = s.r * R, r0 = Math.max(0, (s.r - s.v * .07) * R);
+    const col = cur.cols[s.c];
+    fctx.strokeStyle = rgba(col, .9 * k); fctx.lineWidth = (1 + 1.8 * s.w * k) * d;
+    fctx.beginPath(); fctx.moveTo(cx + ca * r0, cy - sa * r0); fctx.lineTo(cx + ca * r1, cy - sa * r1); fctx.stroke();
+    fctx.fillStyle = rgba(cur.cols[3], k); fctx.beginPath(); fctx.arc(cx + ca * r1, cy - sa * r1, (1.2 + 1.5 * s.w * k) * d, 0, 6.283); fctx.fill();
+  }
+}
+
+// ---------------- 面板 ----------------
+function ui() {
+  document.querySelectorAll("#states button").forEach(b => b.classList.toggle("on", b.dataset.st === sim.state && !sim.demo));
+  document.getElementById("now").innerHTML = STATES[sim.state].text;
+}
+document.getElementById("states").onclick = e => { const b = e.target.closest("button"); if (b) manual(b.dataset.st); };
+document.getElementById("bgs").onclick = e => {
+  const b = e.target.closest("button"); if (!b) return; const v = b.dataset.bg;
+  document.querySelectorAll("#bgs button").forEach(x => x.classList.toggle("on", x === b));
+  document.getElementById("w-code").style.display = v === "mixed" ? "" : "none";
+  document.getElementById("w-doc").style.display = v === "mixed" ? "" : "none";
+  document.getElementById("w-light").style.display = v === "light" ? "block" : "none";
+};
+for (const k of Object.keys(FX)) document.getElementById("fx-" + k).onchange = e => { FX[k] = e.target.checked; };
+document.getElementById("demo").onclick = () => setDemo(!sim.demo);
+document.getElementById("reduce").onchange = e => { reduce = e.target.checked; sparks.length = 0; };
+document.getElementById("dbg").onchange = e => document.getElementById("gl").classList.toggle("dbg", e.target.checked);
+const hold = document.getElementById("hold");
+hold.onpointerdown = e => { e.preventDefault(); talkDown(); };
+hold.onpointerup = hold.onpointerleave = () => { if (hold.classList.contains("on")) talkUp(); };
+addEventListener("keydown", e => {
+  if (e.code === "Space") { e.preventDefault(); if (!e.repeat) talkDown(); }
+  if (e.code === "KeyH") { const p = document.getElementById("panel"), r = document.getElementById("reopen"); const hide = p.style.display !== "none"; p.style.display = hide ? "none" : ""; r.style.display = hide ? "block" : "none"; }
+});
+addEventListener("keyup", e => { if (e.code === "Space") { e.preventDefault(); talkUp(); } });
+document.getElementById("reopen").onclick = () => { document.getElementById("panel").style.display = ""; document.getElementById("reopen").style.display = "none"; };
+
+// ---------------- 主循环 ----------------
+const t0 = performance.now(); const clock = () => (performance.now() - t0) / 1000;
+let last = clock(), frame = 0;
+function loop() {
+  const now = clock(), dt = Math.min(.05, now - last); last = now; frame++;
+  update(dt, now);
+  document.querySelector("#meter i").style.width = (cur.level * 100).toFixed(1) + "%";
+  // 平时、静音时没人说话：隔一帧画一次，省电（成品里可以降得更低）
+  const calm = (sim.state === "idle" || sim.state === "muted") && Math.abs(cur.vR) < 2 && !sparks.length;
+  if (!calm || frame % 2 === 0) { drawGL(now); drawSparks(); }
+  requestAnimationFrame(loop);
+}
+// 网址后加 #状态 可直接停在某个状态，例如 orb.html#think
+const hs = location.hash.slice(1);
+if (STATES[hs]) {
+  manual(hs); const S = STATES[hs];
+  for (const k of ["R", "spread", "spin", "swirl", "bright", "sat", "active"]) cur[k] = S[k];
+  cur.think = hs === "think" ? 1 : 0; cur.cols = PAL[hs].map(c => c.slice());
+} else setDemo(true);
+ui(); requestAnimationFrame(loop);
+</script>
+</body>
+</html>
