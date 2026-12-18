@@ -1,7 +1,8 @@
 //! The v1/v2 pipe protocol. Each side owns a separate child and a single request slot.
 use std::{
+    fs,
     io::{self, Read, Write},
-    path::Path,
+    path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{Mutex, mpsc},
     thread,
@@ -172,8 +173,10 @@ impl Pipes {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Status {
-    /// Not configured, failed, or stopped: Apple takes over.
+    /// Apple takes over.
     Off,
+    /// Local recognition stopped and enrollment rules out Apple.
+    Stopped,
     Starting,
     Ready,
     Serena,
@@ -195,6 +198,7 @@ pub(crate) struct Engine {
     progress: Instant,
     pcm: bool,
     voiceprint: bool,
+    voiceprint_marker: Option<PathBuf>,
     /// Program to restart with Serena if the clone voice fails before READY.
     fallback: Option<String>,
 }
@@ -216,7 +220,14 @@ impl Engine {
             progress,
             pcm: false,
             voiceprint: false,
+            voiceprint_marker: None,
         }
+    }
+
+    /// The lock holder uses the last ASR handshake until this one succeeds.
+    pub(super) fn remember_voiceprint(&mut self, path: PathBuf) {
+        self.voiceprint = path.try_exists().unwrap_or(true);
+        self.voiceprint_marker = Some(path);
     }
 
     pub fn enabled(&self) -> bool {
@@ -233,7 +244,9 @@ impl Engine {
 
     /// For the sidebar ear. `Serena` is a TTS engine that fell back from the clone voice.
     pub fn status(&self) -> Status {
-        if !self.enabled() {
+        if !self.enabled() && self.voiceprint {
+            Status::Stopped
+        } else if !self.enabled() {
             Status::Off
         } else if self.stage == Stage::Starting {
             Status::Starting
@@ -320,6 +333,7 @@ impl Engine {
                     && id == 0
                     && data == b"invalid_voiceprint"
                 {
+                    self.voiceprint = true;
                     self.pipes = None;
                     return Some(Event::InvalidVoiceprint);
                 }
@@ -335,6 +349,13 @@ impl Engine {
                     break "protocol";
                 }
                 self.voiceprint = data.len() == 8;
+                if let Some(path) = self.voiceprint_marker.take() {
+                    if self.voiceprint {
+                        let _ = fs::File::create_new(path);
+                    } else {
+                        let _ = fs::remove_file(path);
+                    }
+                }
                 self.stage = Stage::Ready;
                 continue;
             }

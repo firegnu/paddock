@@ -108,6 +108,9 @@ impl Reading {
         if !self.program.is_empty() {
             let muted = self.audio.muted();
             self.audio = new_audio(&self.program);
+            self.audio
+                .input
+                .remember_voiceprint(self.mute_path.with_file_name("voice.voiceprint"));
             self.audio.mute(muted);
         }
         // Another main window closed. Start with fresh arrivals only.
@@ -193,7 +196,9 @@ impl Ear {
         let mut line = match tts {
             Status::Ready => "Voice: clone",
             Status::Serena => "Voice: Serena (clone didn't start)",
-            Status::Off | Status::Starting => "Voice: Apple (local voice unavailable)",
+            Status::Off | Status::Stopped | Status::Starting => {
+                "Voice: Apple (local voice unavailable)"
+            }
         }
         .to_owned();
         if asr == Status::Off {
@@ -443,6 +448,64 @@ impl Speaker for Mac {
             unsafe { synth.stopSpeakingAtBoundary(AVSpeechBoundary::Immediate) };
         }
     }
+}
+
+#[test]
+fn voiceprint_marker_tracks_only_valid_asr_ready_from_the_lock_holder() {
+    use crate::voice::listen::Input;
+    use std::time::Duration;
+
+    let fake = engine::tests::fake_program("marker");
+    let dir = fake.with_extension("config");
+    fs::create_dir(&dir).unwrap();
+    let lock = dir.join("voice.lock");
+    let marker = dir.join("voice.voiceprint");
+    for (name, ready, enrolled) in [
+        ("enrolled-asr", true, true),
+        ("zero-flag-asr", false, true),
+        ("v2-asr", true, false),
+    ] {
+        let program = dir.join(name);
+        std::os::unix::fs::symlink(&fake, &program).unwrap();
+        let mut config = Config {
+            voice_engine: program.to_str().unwrap().to_owned(),
+            read_replies_aloud: true,
+            ..Config::default()
+        };
+        let mut holder = Reading::start(&config, lock.clone()).unwrap();
+        let start = Instant::now();
+        while holder.audio.input.status() == Status::Starting {
+            assert!(start.elapsed() < Duration::from_secs(3));
+            holder.audio.input.tick(Instant::now());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(
+            holder.audio.input.status() == Status::Ready,
+            ready,
+            "{name}"
+        );
+        // A later TTS READY must not erase the ASR marker.
+        while holder.audio.speaker.status() == Status::Starting {
+            assert!(start.elapsed() < Duration::from_secs(3));
+            holder.audio.speaker.tick(Instant::now());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let ear = Ear {
+            voice: Some((holder.audio.input.status(), holder.audio.speaker.status())),
+            ..Ear::default()
+        };
+        assert_eq!(ear.voice_line().as_deref(), Some("Voice: clone"), "{name}");
+        assert_eq!(marker.exists(), enrolled, "{name}");
+        if enrolled {
+            assert_eq!(fs::metadata(&marker).unwrap().len(), 0);
+            drop(holder);
+            config.voice_engine.clear();
+            let apple = Reading::start(&config, lock.clone()).unwrap();
+            assert_eq!(apple.audio.input.status(), Status::Off);
+            assert!(marker.exists());
+        }
+    }
+    engine::wait_for_exit();
 }
 
 #[test]

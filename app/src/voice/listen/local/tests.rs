@@ -14,6 +14,7 @@ struct Mic {
     open: bool,
     retried: Vec<usize>,
     answer: Option<String>,
+    pending: bool,
 }
 
 impl Input for Mic {
@@ -40,6 +41,9 @@ impl Source for Mic {
     }
     fn retry(&mut self, pcm: &[u8]) -> Result<Option<String>, &'static str> {
         self.retried.push(pcm.len());
+        if self.pending {
+            return Ok(None);
+        }
         self.answer.take().map(Some).ok_or("请重说")
     }
     fn cancel_retry(&mut self) {}
@@ -63,8 +67,18 @@ impl Listening<Mic> {
             voiced: voice,
             pcm: vec![if voice { 1 } else { 0 }; 3200],
         });
-        self.tick(now);
-        self.poll(now)
+        let notice = self.tick(now).map(Heard::Notice);
+        notice.or(self.poll(now))
+    }
+
+    fn assert_stopped(&mut self, start: Instant) {
+        assert!(self.step(start, false).is_none());
+        assert!(matches!(self.step(start, true), Some(Heard::Pending)));
+        let end = start + SILENCE;
+        assert!(self.step(end, false).is_none());
+        assert!(self.mic.open && !self.mic.apple && self.mic.retried.is_empty());
+        assert!(self.flashing(end + Duration::from_millis(599)));
+        assert!(!self.flashing(end + Duration::from_millis(600)));
     }
 }
 
@@ -246,15 +260,17 @@ fn onset_log_rotates_over_one_megabyte_replacing_the_old_copy() {
 }
 
 #[test]
-fn invalid_voiceprint_switches_to_apple_and_speaks_once_across_restarts() {
+fn invalid_voiceprint_blocks_apple_and_speaks_once_across_restarts() {
     let program = engine::tests::fake_program("invalid-asr");
+    let marker = program.with_extension("voiceprint");
     for first in [true, false] {
         let engine = Engine::open(program.to_str().unwrap(), Mode::Asr);
-        let input = Listening::new(Mic::default(), engine);
+        let mut input = Listening::new(Mic::default(), engine);
+        input.remember_voiceprint(marker.clone());
         let mut audio = Audio::new(Speaker::default(), input);
         let mut reader = Reader::default();
         let start = Instant::now();
-        while !audio.input.mic.apple {
+        while audio.input.status() == engine::Status::Starting {
             assert!(start.elapsed() < Duration::from_secs(3));
             assert!(audio.poll(&mut reader, "").is_none());
             std::thread::sleep(Duration::from_millis(5));
@@ -264,6 +280,10 @@ fn invalid_voiceprint_switches_to_apple_and_speaks_once_across_restarts() {
         } else {
             assert!(audio.speaker.heard.is_empty());
         }
+        audio
+            .input
+            .assert_stopped(Instant::now() + Duration::from_secs(2));
+        assert!(!marker.exists());
     }
     engine::wait_for_exit();
 }
@@ -331,14 +351,14 @@ fn voiceprint_late_rejection_after_continuation_does_not_flash_or_drop_new_speec
 }
 
 #[test]
-fn voiceprint_filters_only_filler_phrases_and_never_filters_apple_or_unenrolled_text() {
+fn voiceprint_filters_only_filler_phrases_and_leaves_unenrolled_text_alone() {
     for (enrolled, apple, text, filtered) in [
         (Some(true), false, "嗯", true),
         (Some(true), false, "  啊，呃、哦…「唔」！\n", true),
         (Some(true), false, "嗯, ... 啊?!", true),
         (Some(true), false, "嗯，可以。", false),
         (Some(true), false, "那个。", false),
-        (Some(true), true, "嗯。", false),
+        (Some(false), true, "嗯。", false),
         (Some(false), false, "嗯。", false),
         (None, false, "嗯。", false),
     ] {
@@ -601,6 +621,33 @@ fn mute_and_unexpected_playback_discard_text_and_pcm_in_flight() {
 }
 
 #[test]
+fn voiceprint_failed_request_drops_the_phrase_and_keeps_listening_locally() {
+    let (engine, child) = Fake::new(Mode::Asr);
+    child.ready_v2(true);
+    let mut audio = Audio::new(Speaker::default(), Listening::new(Mic::default(), engine));
+    let mut reader = Reader::default();
+    let start = Instant::now();
+    let at = |ms| start + Duration::from_millis(ms);
+    audio.input.step(at(100), true);
+    audio.input.step(at(700), false);
+    child.request(1);
+    child.fail(1);
+    audio.input.mic.answer = Some("嗯。".into());
+    assert!(audio.poll_at(&mut reader, "", at(1100)).is_none());
+    assert!(audio.input.mic.retried.is_empty());
+    assert!(!audio.input.mic.apple);
+    assert_eq!(audio.speaker.heard, ["没听清，请再说一遍。"]);
+
+    let input = &mut audio.input;
+    input.step(at(2000), true);
+    input.step(at(2600), false);
+    assert_eq!(child.request(2).len(), 6400);
+    child.done(2, "可以。");
+    assert!(input.step(at(3000), false).is_none());
+    assert!(input.flashing(at(3000)));
+}
+
+#[test]
 fn failed_recognition_retries_complete_audio_once_or_asks_for_repetition() {
     for recover in [true, false] {
         let (mut input, child, start) = setup();
@@ -625,6 +672,65 @@ fn failed_recognition_retries_complete_audio_once_or_asks_for_repetition() {
         input.step(at(4100), true);
         input.step(at(4700), false);
         child.request(2);
+    }
+}
+
+#[test]
+fn voiceprint_drops_each_warmup_phrase_even_if_ready_arrives_mid_phrase() {
+    let marker = std::env::temp_dir().join(format!("paddock-warmup-{}", std::process::id()));
+    std::fs::File::create_new(&marker).unwrap();
+    let (engine, child) = Fake::new(Mode::Asr);
+    let mut input = Listening::new(Mic::default(), engine);
+    input.remember_voiceprint(marker.clone());
+    let start = Instant::now();
+    let at = |ms| start + Duration::from_millis(ms);
+    assert!(input.step(at(0), false).is_none());
+    for ms in [100, 1100] {
+        input.step(at(ms), true);
+        if ms == 1100 {
+            child.ready_v2(true);
+        }
+        let heard = input.step(at(ms + 600), false);
+        assert!(input.mic.retried.is_empty() && !input.mic.apple);
+        assert!(matches!(
+            heard,
+            Some(Heard::Notice("声纹还没就绪，这段没送。"))
+        ));
+        child.quiet();
+    }
+    std::fs::remove_file(marker).unwrap();
+    input.step(at(2000), true);
+    input.step(at(2600), false);
+    assert_eq!(child.request(1).len(), 6400);
+    child.done(1, "嗯。");
+    assert!(input.step(at(3000), false).is_none());
+    assert!(input.flashing(at(3000)));
+}
+
+#[test]
+fn voiceprint_ready_discards_a_pending_apple_retry_or_result() {
+    for pending in [true, false] {
+        let (engine, child) = Fake::new(Mode::Asr);
+        let mut input = Listening::new(Mic::default(), engine);
+        let start = Instant::now();
+        input.mic.pending = pending;
+        input.mic.answer = Some("苹果。".into());
+        input.step(start, true);
+        assert!(matches!(
+            input.step(start + SILENCE, false),
+            Some(Heard::Pending)
+        ));
+        assert_eq!(input.mic.retried.len(), 1);
+        child.ready_v2(true);
+        input.mic.pending = false;
+        let heard = input.step(start + Duration::from_secs(1), false);
+        assert_eq!(input.mic.retried.len(), 1);
+        assert!(matches!(
+            heard,
+            Some(Heard::Notice("声纹还没就绪，这段没送。"))
+        ));
+        assert!(!input.mic.apple);
+        child.quiet();
     }
 }
 
@@ -687,17 +793,68 @@ fn failure_after_a_cut_never_submits_a_partial_phrase() {
 }
 
 #[test]
-fn process_timeout_retries_once_and_then_routes_new_speech_to_dictation() {
-    let (mut input, child, start) = setup();
-    input.step(start, true);
-    input.step(start + Duration::from_millis(600), false);
-    child.request(1);
-    input.mic.answer = Some("完整重试。".into());
-    assert!(matches!(
-        input.step(start + Duration::from_secs(4), false),
-        Some(Heard::Words(_))
-    ));
-    input.step(start + Duration::from_secs(5), false);
-    assert_eq!(input.mic.retried.len(), 1);
-    assert!(input.mic.apple);
+fn voiceprint_blocks_retry_and_live_dictation_when_asr_stops_during_a_request() {
+    for failure in ["timeout", "busy", "exit"] {
+        for enrolled in [Some(true), Some(false), None] {
+            let (engine, child) = Fake::new(Mode::Asr);
+            match enrolled {
+                Some(enabled) => child.ready_v2(enabled),
+                None => child.ready(),
+            }
+            let mut input = Listening::new(Mic::default(), engine);
+            let start = Instant::now();
+            input.step(start, true);
+            input.step(start + SILENCE, false);
+            child.request(1);
+            match failure {
+                "busy" => child.busy(1),
+                "exit" => drop(child),
+                _ => {}
+            }
+            input.mic.answer = Some("完整重试。".into());
+            let heard = input.step(start + Duration::from_secs(4), false);
+            let next = start + Duration::from_secs(5);
+            if enrolled == Some(true) {
+                assert!(
+                    matches!(
+                        heard,
+                        Some(Heard::Notice("本机识别停了，重开 Voice 再试。"))
+                    ),
+                    "{failure}"
+                );
+                input.assert_stopped(next);
+            } else {
+                assert!(matches!(heard, Some(Heard::Words(line)) if line.text == "完整重试。"));
+                input.step(next, false);
+                assert_eq!(input.mic.retried.len(), 1);
+                assert!(input.mic.apple);
+            }
+        }
+    }
+}
+
+#[test]
+fn voiceprint_marker_blocks_live_dictation_if_asr_cannot_start() {
+    let marker = std::env::temp_dir().join(format!("paddock-asr-{}", std::process::id()));
+    for enrolled in [false, true] {
+        let engine = Engine::open("/nonexistent/paddock-voice", Mode::Asr);
+        if enrolled {
+            std::fs::File::create_new(&marker).unwrap();
+        }
+        let mut input = Listening::new(Mic::default(), engine);
+        input.remember_voiceprint(marker.clone());
+        let start = Instant::now();
+        assert!(input.step(start, false).is_none());
+        assert_eq!(input.mic.apple, !enrolled);
+        if enrolled {
+            std::fs::remove_file(&marker).unwrap();
+            input.step(start, true);
+            assert!(matches!(
+                input.step(start + SILENCE, false),
+                Some(Heard::Notice("本机识别停了，重开 Voice 再试。"))
+            ));
+            input.close();
+            input.assert_stopped(start + Duration::from_secs(2));
+        }
+    }
 }
