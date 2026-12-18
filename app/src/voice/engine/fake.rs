@@ -89,11 +89,26 @@ fn main() {
         "short-flag-" => &[2, 0, 0, 0, 1],
         _ => &[1, 0, 0, 0],
     };
+    writeln!(io::stderr(), "fake {mode} ready").unwrap();
     io::stderr().write_all(&vec![b'x'; 256 * 1024]).unwrap();
     send(4, 0, ready);
-    if fault == "hang-" {
-        std::thread::sleep(std::time::Duration::from_secs(10));
-        return;
+    match fault {
+        "hang-" => {
+            std::thread::sleep(std::time::Duration::from_secs(10));
+            return;
+        }
+        // Gone while idle, by itself or by a signal.
+        "idle-" => std::process::exit(3),
+        "term-" => {
+            // SIGTERM, not abort: no crash report on the developer's machine.
+            std::process::Command::new("kill")
+                .arg(std::process::id().to_string())
+                .status()
+                .unwrap();
+            std::thread::sleep(std::time::Duration::from_secs(10));
+            return;
+        }
+        _ => {}
     }
     let mut input = io::stdin().lock();
     let mut header = [0; 12];

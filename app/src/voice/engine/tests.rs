@@ -30,6 +30,7 @@ fn connected(mode: Mode, now: Instant) -> (Engine, mpsc::Sender<Frame>, mpsc::Re
         send,
         receive,
         child: None,
+        report: None,
     });
     (engine, responses, requests)
 }
@@ -185,6 +186,11 @@ impl Fake {
     pub fn new(mode: Mode) -> (Engine, Self) {
         let (engine, output, input) = connected(mode, Instant::now());
         (engine, Self { output, input })
+    }
+    pub fn logged(mode: Mode, log: PathBuf) -> (Engine, Self) {
+        let (mut engine, child) = Self::new(mode);
+        engine.log = Some(log);
+        (engine, child)
     }
     pub fn ready(&self) {
         self.output.send(Frame(READY, 0, vec![1, 0, 0, 0])).unwrap();
@@ -453,4 +459,245 @@ fn shutdown_reaps_a_child_even_when_the_stdin_writer_is_blocked() {
     // SAFETY: signal zero checks only the child we launched.
     assert_eq!(unsafe { libc::kill(pid as _, 0) }, -1);
     assert_eq!(io::Error::last_os_error().raw_os_error(), Some(libc::ESRCH));
+}
+
+/// Fault names repeat other tests', so these live in a directory of their own.
+fn logged(name: &str, mode: Mode) -> (Engine, PathBuf) {
+    let binary = fs::read_link(fake_program(&format!("logged-{name}"))).unwrap();
+    let dir = binary.with_file_name(format!("logged-{name}.d"));
+    fs::create_dir(&dir).unwrap();
+    let program = dir.join(name);
+    std::os::unix::fs::symlink(&binary, &program).unwrap();
+    let log = program.with_extension("logs").join("voice.log");
+    let engine = Engine::open_logged(program.to_str().unwrap(), mode, Some(log.clone()));
+    (engine, log)
+}
+
+fn read(path: &Path) -> String {
+    fs::read_to_string(path).unwrap_or_default()
+}
+
+fn eventually(what: &str, done: impl Fn() -> bool) {
+    let start = Instant::now();
+    while !done() {
+        assert!(start.elapsed() < Duration::from_secs(30), "{what}");
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn failures_log_the_side_stage_reason_and_how_the_child_ended() {
+    let cases: [(&str, Mode, bool, &[&str]); 8] = [
+        (
+            "missing-asr",
+            Mode::Asr,
+            false,
+            &[
+                "DOWN side=asr stage=starting reason=missing_files",
+                "EXIT side=asr code=1",
+            ],
+        ),
+        (
+            "missing-tts",
+            Mode::Tts,
+            false,
+            &[
+                "SERENA side=tts reason=missing_files",
+                "EXIT side=tts code=1",
+                "DOWN side=tts speaker=serena stage=starting reason=missing_files",
+                "EXIT side=tts code=1",
+            ],
+        ),
+        (
+            "idle-tts",
+            Mode::Tts,
+            false,
+            &[
+                "DOWN side=tts speaker=clone stage=idle reason=disconnected",
+                "EXIT side=tts code=3",
+            ],
+        ),
+        (
+            "term-asr",
+            Mode::Asr,
+            false,
+            &[
+                "DOWN side=asr stage=idle reason=disconnected",
+                "EXIT side=asr signal=15",
+            ],
+        ),
+        (
+            "crash-tts",
+            Mode::Tts,
+            true,
+            &[
+                "DOWN side=tts speaker=clone stage=request reason=disconnected",
+                "EXIT side=tts code=0",
+            ],
+        ),
+        (
+            "busy-asr",
+            Mode::Asr,
+            true,
+            &[
+                "DOWN side=asr stage=request reason=busy",
+                "EXIT side=asr code=0",
+            ],
+        ),
+        (
+            "invalid-asr",
+            Mode::Asr,
+            false,
+            &[
+                "DOWN side=asr stage=starting reason=invalid_voiceprint",
+                "EXIT side=asr code=1",
+            ],
+        ),
+        (
+            "clone-exit-tts",
+            Mode::Tts,
+            false,
+            &[
+                "SERENA side=tts reason=disconnected",
+                "EXIT side=tts code=0",
+            ],
+        ),
+    ];
+    for (name, mode, request, expected) in cases {
+        let (mut engine, log) = logged(name, mode);
+        if request {
+            assert_eq!(next(&mut engine), None, "{name}");
+            assert!(engine.request(vec![1; 3200], Instant::now()));
+        }
+        while engine.enabled() && !(name == "clone-exit-tts" && engine.ready()) {
+            engine.poll(Instant::now());
+            thread::sleep(Duration::from_millis(5));
+        }
+        drop(engine);
+        // Another test may be joining this reaper: wait for its line, not for the handle.
+        let exits = expected.iter().filter(|l| l.starts_with("EXIT")).count();
+        eventually(name, || read(&log).matches(" EXIT ").count() == exits);
+        let text = read(&log);
+        // A reaper writes EXIT on its own thread, so only DOWN and SERENA are in order.
+        let mut lines: Vec<&str> = text
+            .lines()
+            .map(|line| line.split_once(' ').unwrap().1)
+            .collect();
+        let mut expected = expected.to_vec();
+        let order = |lines: &[&str]| -> Vec<String> {
+            lines
+                .iter()
+                .filter(|l| !l.starts_with("EXIT"))
+                .map(|l| l.to_string())
+                .collect()
+        };
+        assert_eq!(order(&lines), order(&expected), "{name}");
+        lines.sort();
+        expected.sort();
+        assert_eq!(lines, expected, "{name}");
+    }
+}
+
+#[test]
+fn a_timed_out_child_is_killed_and_logged_as_killed() {
+    let (mut engine, log) = logged("hang-tts", Mode::Tts);
+    assert_eq!(next(&mut engine), None);
+    let start = Instant::now();
+    assert!(engine.request("好".as_bytes().to_owned(), start));
+    assert_eq!(
+        engine.poll(start + Duration::from_secs(3)),
+        Some(Event::Failed("timeout"))
+    );
+    eventually("killed", || read(&log).contains(" EXIT "));
+    let text = read(&log);
+    assert!(
+        text.contains("DOWN side=tts speaker=clone stage=request reason=timeout\n"),
+        "{text}"
+    );
+    assert!(text.ends_with(" EXIT side=tts killed\n"), "{text}");
+}
+
+#[test]
+fn normal_shutdown_logs_no_failure_but_keeps_the_child_stderr() {
+    for mode in [Mode::Asr, Mode::Tts] {
+        let side = if mode == Mode::Asr { "asr" } else { "tts" };
+        let (mut engine, log) = logged(&format!("linger-{side}"), mode);
+        assert_eq!(next(&mut engine), None);
+        assert!(engine.ready());
+        drop(engine);
+        wait_for_exit();
+        assert_eq!(read(&log), "", "{side}");
+        let stderr = log.with_file_name("voice-engine.log");
+        eventually("stderr saved", || read(&stderr).len() > 256 * 1024);
+        let text = read(&stderr);
+        let first = text.lines().next().unwrap();
+        assert!(
+            first.ends_with(&format!(" {side} fake {side} ready")),
+            "{first}"
+        );
+        // Long output without line breaks is split, never held whole in memory.
+        assert!(text.lines().all(|line| line.len() < 4200));
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(&stderr).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+}
+
+#[test]
+fn saved_stderr_rotates_past_one_megabyte() {
+    let program = fake_program("rotate-asr");
+    let dir = program.with_extension("logs");
+    fs::create_dir(&dir).unwrap();
+    let stderr = dir.join("voice-engine.log");
+    fs::write(&stderr, vec![b'o'; 1024 * 1024 + 1]).unwrap();
+    let mut engine = Engine::open_logged(
+        program.to_str().unwrap(),
+        Mode::Asr,
+        Some(dir.join("voice.log")),
+    );
+    assert_eq!(next(&mut engine), None);
+    eventually("rotated", || {
+        dir.join("voice-engine.log.1").exists() && read(&stderr).contains("fake asr ready")
+    });
+    assert_eq!(
+        fs::metadata(dir.join("voice-engine.log.1")).unwrap().len(),
+        1024 * 1024 + 1
+    );
+    drop(engine);
+    wait_for_exit();
+}
+
+#[test]
+fn without_a_program_nothing_is_logged() {
+    let program = fake_program("unused-asr");
+    let log = program.with_extension("logs").join("voice.log");
+    for mode in [Mode::Asr, Mode::Tts] {
+        let mut engine = Engine::open_logged("", mode, Some(log.clone()));
+        assert!(!engine.request(vec![1], Instant::now()));
+        assert_eq!(engine.poll(Instant::now()), None);
+    }
+    assert!(!log.parent().unwrap().exists());
+}
+
+#[test]
+fn a_program_that_cannot_start_is_logged() {
+    let log = fake_program("nospawn-asr")
+        .with_extension("logs")
+        .join("voice.log");
+    for mode in [Mode::Asr, Mode::Tts] {
+        let engine = Engine::open_logged("/nonexistent/paddock-voice", mode, Some(log.clone()));
+        assert!(!engine.enabled());
+        assert_eq!(engine.status(), Status::Off);
+    }
+    let lines: Vec<String> = read(&log)
+        .lines()
+        .map(|line| line.split_once(' ').unwrap().1.to_owned())
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            "DOWN side=asr stage=starting reason=spawn",
+            "DOWN side=tts speaker=clone stage=starting reason=spawn",
+        ]
+    );
 }

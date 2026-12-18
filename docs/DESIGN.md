@@ -1037,4 +1037,12 @@ paddock 与 Saddle 在代码上完全分开：用到的 Saddle 代码迁入 padd
     没录声纹时，除版本号外和 v1 一样。
   - 开口和播报后（P5-207c，只在声纹生效时）：开口前最近 0.5 秒的声音补在这一段开头，但这段不算进开口时刻和有声时长。播报结束后 0.3 秒就重新开麦（其他情况仍是 1 秒）。
   - 日志：配了 `voice_engine` 才写 `~/Library/Logs/paddock/voice.log`（目录 0700、文件 0600），只记事件、原因、毫秒数和字数，不记识别文字和声音。超过 1 MB 改名为 `voice.log.1`，只留这一份旧的。
+    - 故障（P5-213，用户 12-18：「两边一起记吧」）：识别、播报两侧都记。`SERENA`、`DOWN`、`EXIT` 带 `side=asr|tts`，播报的 `DOWN` 再带 `speaker=clone|serena`；`SPEAK_…` 只有播报才有，不带 `side`。
+      - `SERENA reason=…`：克隆声 `READY` 前失败，改起 Serena。
+      - `DOWN stage=starting|idle|request|cancelling reason=…`：这一侧不用了，退回苹果到下次开 Voice。空闲时进程退出也算；程序起不来是 `reason=spawn`。
+      - `EXIT code=…|signal=…|killed`：上面两种之后，回收到的子进程怎么结束的；`killed` 是 paddock 等了 3 秒后结束的。
+      - `SPEAK_FAILED reason=… then=apple|skip`：一条播报失败，还没出声交给苹果、出声了就跳过。paddock-voice 回的原因照抄，paddock 自己的播放器出错写 `player`。
+      - `SPEAK_APPLE reason=starting|busy|down`：本该本机念的一条交给了苹果：还在启动、上一条还没取消完、这一侧已经不用了。
+      - 正常关掉（关 Voice、退出、失锁）不记。
+    - paddock-voice 的 stderr 原样存到同目录 `voice-engine.log`（0600），每行前加时间和 `asr`/`tts`，超过 1 MB 改名为 `voice-engine.log.1`。按协议它只写状态、耗时和错误类别，不含正文和声音。
   - 耳朵（P5-208）：只在这个窗口跑着本机语音时，识别或播报还没 `READY` 就变暗、慢慢呼吸（减弱动效时只变暗），悬停第二行写 `Voice starting…`。都就绪后第二行写在用哪个声音：`Voice: clone`、`Voice: Serena (clone didn't start)`、`Voice: Apple (local voice unavailable)`；识别退回苹果时再加 `Listening: Apple (local recognition unavailable)`。

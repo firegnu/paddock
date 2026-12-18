@@ -42,18 +42,22 @@ pub(crate) struct Reading {
 }
 
 fn new_audio(program: &str) -> Audio<Output<Mac, player::Playback>, Listening<Microphone>> {
+    let log = (!program.is_empty() && !cfg!(test))
+        .then(std::env::home_dir)
+        .flatten()
+        .map(|home| home.join("Library/Logs/paddock/voice.log"));
     let mut audio = Audio::new(
         Output::new(
             Mac(None),
             player::Playback::default(),
-            Engine::open(program, Mode::Tts),
+            Engine::open_logged(program, Mode::Tts, log.clone()),
         ),
-        Listening::new(Microphone::default(), Engine::open(program, Mode::Asr)),
+        Listening::new(
+            Microphone::default(),
+            Engine::open_logged(program, Mode::Asr, log.clone()),
+        ),
     );
-    if !program.is_empty() && !cfg!(test) {
-        audio.input.log_path =
-            std::env::home_dir().map(|home| home.join("Library/Logs/paddock/voice.log"));
-    }
+    audio.input.log_path = log;
     audio
 }
 

@@ -1,7 +1,9 @@
 //! The v1/v2 pipe protocol. Each side owns a separate child and a single request slot.
+use super::listen::log::{self, LogEvent};
 use std::{
     fs,
-    io::{self, Read, Write},
+    io::{self, BufRead, Read, Write},
+    os::unix::process::ExitStatusExt,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{Mutex, mpsc},
@@ -69,6 +71,15 @@ pub(crate) enum Mode {
     Tts,
 }
 
+impl Mode {
+    fn side(self) -> &'static str {
+        match self {
+            Self::Asr => "asr",
+            Self::Tts => "tts",
+        }
+    }
+}
+
 #[derive(Debug, PartialEq)]
 pub(crate) enum Event {
     Pcm(Vec<u8>),
@@ -83,6 +94,8 @@ struct Pipes {
     send: mpsc::Sender<Frame>,
     receive: mpsc::Receiver<Frame>,
     child: Option<Child>,
+    /// Set when the child failed: the reaper logs how it ended. A normal shutdown stays quiet.
+    report: Option<(PathBuf, Mode)>,
 }
 
 // Never wait for stdin (possibly full) or for process teardown on an audio/UI tick.
@@ -99,20 +112,37 @@ impl Drop for Pipes {
         let Some(mut child) = self.child.take() else {
             return;
         };
+        let report = self.report.take();
         let mut reapers = REAPERS.lock().unwrap();
         reapers.retain(|handle| !handle.is_finished());
         // Dropping send closes the writer's channel and hence the child's stdin.
         reapers.push(thread::spawn(move || {
             // The clone voice finishes its current segment (about 2 s) after stdin closes.
             let until = Instant::now() + Duration::from_secs(3);
+            let mut ended = None;
             while Instant::now() < until {
-                if let Ok(Some(_)) = child.try_wait() {
-                    return;
+                if let Ok(Some(status)) = child.try_wait() {
+                    ended = Some(status);
+                    break;
                 }
                 thread::sleep(Duration::from_millis(10));
             }
-            let _ = child.kill();
-            let _ = child.wait();
+            let how = match ended {
+                Some(status) => match (status.code(), status.signal()) {
+                    (Some(code), _) => format!("code={code}"),
+                    (_, Some(signal)) => format!("signal={signal}"),
+                    _ => "unknown".into(),
+                },
+                None => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    "killed".into()
+                }
+            };
+            if let Some((path, mode)) = report {
+                let side = mode.side();
+                let _ = LogEvent::Exit { side, how }.write(&path);
+            }
         }));
     }
 }
@@ -121,7 +151,9 @@ const CLONE: [&str; 4] = ["--speaker", "clone", "--effects", "off"];
 const SERENA: [&str; 4] = ["--speaker", "serena", "--effects", "on"];
 
 impl Pipes {
-    fn open(program: &str, mode: Mode, speaker: [&str; 4]) -> Option<Self> {
+    /// With `log`, the child's stderr (status, timings and error kinds only, per the
+    /// protocol) is kept beside it in `voice-engine.log`.
+    fn open(program: &str, mode: Mode, speaker: [&str; 4], log: Option<&Path>) -> Option<Self> {
         let home = std::env::home_dir()?;
         let path = Path::new(program);
         let path = path
@@ -143,7 +175,7 @@ impl Pipes {
         let mut child = crate::command::start(&mut command).ok()?;
         let mut input = child.stdin.take().unwrap();
         let mut output = child.stdout.take().unwrap();
-        let mut errors = child.stderr.take().unwrap();
+        let errors = child.stderr.take().unwrap();
         let (send, requests) = mpsc::channel::<Frame>();
         let (responses, receive) = mpsc::sync_channel(16);
         thread::spawn(move || {
@@ -160,13 +192,29 @@ impl Pipes {
                 }
             }
         });
+        let saved = log.map(|path| path.with_file_name("voice-engine.log"));
+        let side = mode.side();
         thread::spawn(move || {
-            let _ = io::copy(&mut errors, &mut io::sink());
+            let mut errors = io::BufReader::new(errors);
+            let mut line = Vec::new();
+            loop {
+                line.clear();
+                // Bounded: a child that never ends a line is split, not buffered whole.
+                match (&mut errors).take(4096).read_until(b'\n', &mut line) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {}
+                }
+                if let Some(path) = &saved {
+                    let text = String::from_utf8_lossy(&line);
+                    let _ = log::append(path, &format!("{side} {}", text.trim_end()));
+                }
+            }
         });
         Some(Self {
             send,
             receive,
             child: Some(child),
+            report: None,
         })
     }
 }
@@ -201,19 +249,27 @@ pub(crate) struct Engine {
     voiceprint_marker: Option<PathBuf>,
     /// Program to restart with Serena if the clone voice fails before READY.
     fallback: Option<String>,
+    log: Option<PathBuf>,
 }
 
 impl Engine {
+    #[cfg(test)]
     pub fn open(program: &str, mode: Mode) -> Self {
+        Self::open_logged(program, mode, None)
+    }
+
+    /// `log` is `voice.log`; failures go there. Without a program nothing is logged.
+    pub fn open_logged(program: &str, mode: Mode, log: Option<PathBuf>) -> Self {
         let progress = Instant::now();
+        let log = log.filter(|_| !program.is_empty());
         let pipes = if program.is_empty() {
             None
         } else {
-            Pipes::open(program, mode, CLONE)
+            Pipes::open(program, mode, CLONE, log.as_deref())
         };
-        Self {
+        let mut engine = Self {
             mode,
-            fallback: (mode == Mode::Tts && pipes.is_some()).then(|| program.to_owned()),
+            fallback: (mode == Mode::Tts).then(|| program.to_owned()),
             pipes,
             stage: Stage::Starting,
             id: 0,
@@ -221,6 +277,53 @@ impl Engine {
             pcm: false,
             voiceprint: false,
             voiceprint_marker: None,
+            log,
+        };
+        if !engine.enabled() {
+            if !program.is_empty() {
+                engine.record(engine.down_event("spawn"));
+            }
+            engine.fallback = None;
+        }
+        engine
+    }
+
+    pub(super) fn record(&self, event: LogEvent) {
+        if let Some(path) = &self.log {
+            let _ = event.write(path);
+        }
+    }
+
+    fn down_event(&self, reason: &'static str) -> LogEvent {
+        LogEvent::Down {
+            side: self.mode.side(),
+            speaker: (self.mode == Mode::Tts).then(|| {
+                // `fallback` is the program kept for Serena, so it is set only while the clone runs.
+                if self.fallback.is_some() {
+                    "clone"
+                } else {
+                    "serena"
+                }
+            }),
+            stage: match self.stage {
+                Stage::Starting => "starting",
+                Stage::Ready => "idle",
+                Stage::Running => "request",
+                Stage::Cancelling => "cancelling",
+            },
+            reason,
+        }
+    }
+
+    /// The child failed: drop it (the reaper logs how it ended); this side is off.
+    fn down(&mut self, reason: &'static str) {
+        self.record(self.down_event(reason));
+        self.drop_failed();
+    }
+
+    fn drop_failed(&mut self) {
+        if let Some(mut pipes) = self.pipes.take() {
+            pipes.report = self.log.clone().map(|path| (path, self.mode));
         }
     }
 
@@ -266,7 +369,7 @@ impl Engine {
             return false;
         }
         let Some(id) = self.id.checked_add(1) else {
-            self.pipes = None;
+            self.down("request_id");
             return false;
         };
         self.id = id;
@@ -284,14 +387,14 @@ impl Engine {
     }
 
     fn send(&mut self, kind: u32, data: Vec<u8>) -> bool {
-        if self
-            .pipes
-            .as_ref()
-            .is_some_and(|pipes| pipes.send.send(Frame(kind, self.id, data)).is_ok())
-        {
+        // Already down (and logged): a later cancel is not a new failure.
+        let Some(pipes) = &self.pipes else {
+            return false;
+        };
+        if pipes.send.send(Frame(kind, self.id, data)).is_ok() {
             true
         } else {
-            self.pipes = None;
+            self.down("stdin_closed");
             false
         }
     }
@@ -334,7 +437,7 @@ impl Engine {
                     && data == b"invalid_voiceprint"
                 {
                     self.voiceprint = true;
-                    self.pipes = None;
+                    self.down("invalid_voiceprint");
                     return Some(Event::InvalidVoiceprint);
                 }
                 if kind == FAILED {
@@ -408,15 +511,17 @@ impl Engine {
         if self.stage == Stage::Starting
             && let Some(program) = self.fallback.take()
         {
-            eprintln!("Clone voice did not start ({failure}); trying Serena");
-            self.pipes = None;
-            self.pipes = Pipes::open(&program, self.mode, SERENA);
+            self.record(LogEvent::Serena(failure));
+            self.drop_failed();
+            self.pipes = Pipes::open(&program, self.mode, SERENA, self.log.as_deref());
             self.progress = now;
             if self.pipes.is_some() {
                 return None;
             }
+            self.record(self.down_event("spawn"));
+            return Some(Event::Failed(failure));
         }
-        self.pipes = None;
+        self.down(failure);
         Some(Event::Failed(failure))
     }
 }
