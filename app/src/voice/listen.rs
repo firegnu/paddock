@@ -1,6 +1,6 @@
 //! P5-205b: one input for the process that owns voice playback.
 mod local;
-mod log;
+pub(super) mod log;
 mod mac;
 pub(crate) use local::Listening;
 use log::LogEvent;

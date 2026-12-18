@@ -2,6 +2,7 @@
 use super::{
     Speaker,
     engine::{Engine, Event},
+    listen::log::LogEvent,
 };
 use std::time::Instant;
 
@@ -70,9 +71,11 @@ impl<S, P> Output<S, P> {
 }
 
 impl<S: Speaker, P: Player> Output<S, P> {
-    fn fail(&mut self, now: Instant) -> bool {
+    fn fail(&mut self, now: Instant, reason: &'static str) -> bool {
         let line = self.line.take().unwrap();
         let audible = self.player.audible();
+        let then = if audible { "skip" } else { "apple" };
+        self.engine.record(LogEvent::SpeakFailed { reason, then });
         self.engine.cancel(now);
         self.player.stop();
         if audible {
@@ -105,6 +108,17 @@ impl<S: Speaker, P: Player> Speaker for Output<S, P> {
                 return;
             }
         }
+        if !text.trim().is_empty() {
+            self.engine
+                .record(LogEvent::SpeakApple(if !self.engine.enabled() {
+                    "down"
+                } else if self.engine.starting() {
+                    "starting"
+                } else {
+                    // The previous reply is still being cancelled.
+                    "busy"
+                }));
+        }
         self.apple.speak(text);
         self.handoff = local.then_some(start);
     }
@@ -121,24 +135,27 @@ impl<S: Speaker, P: Player> Speaker for Output<S, P> {
         }
         while let Some(event) = self.engine.poll(now) {
             let Some(line) = &mut self.line else { continue };
-            match event {
+            let reason = match event {
                 Event::Pcm(data) if self.player.push(&data) => continue,
+                Event::Pcm(_) => "player",
                 Event::Done(_) => {
                     if let Some(data) = line.next() {
                         if self.engine.request(data, now) {
                             continue;
                         }
+                        "down"
                     } else {
                         line.done = true;
                         continue;
                     }
                 }
-                _ => {}
-            }
-            return self.fail(now);
+                Event::Failed(reason) => reason,
+                _ => "protocol",
+            };
+            return self.fail(now, reason);
         }
         if self.line.is_some() && self.player.failed() {
-            return self.fail(now);
+            return self.fail(now, "player");
         }
         if self.line.as_ref().is_some_and(|line| line.done) && self.player.drained() {
             self.line = None;

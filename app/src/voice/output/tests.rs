@@ -21,11 +21,12 @@ impl Speaker for Apple {
 struct Queue {
     pending: usize,
     started: bool,
+    refuse: bool,
 }
 impl Player for Queue {
     fn push(&mut self, _: &[u8]) -> bool {
         self.pending += 1;
-        true
+        !self.refuse
     }
     fn audible(&self) -> bool {
         self.started
@@ -190,4 +191,100 @@ fn apple_handoff_respects_the_original_start_deadline_even_during_cancel() {
         assert!(output.tick(now + Duration::from_secs(10)));
         assert!(output.finished() && !output.speaking());
     }
+}
+
+fn log_dir(name: &str) -> std::path::PathBuf {
+    std::env::temp_dir().join(format!(
+        "paddock-output-log-{name}-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ))
+}
+
+fn logged() -> (Output<Apple, Queue>, Fake, std::path::PathBuf) {
+    let log = log_dir("speak").join("voice.log");
+    let (engine, child) = Fake::logged(Mode::Tts, log.clone());
+    let output = Output::new(Apple::default(), Queue::default(), engine);
+    (output, child, log)
+}
+
+fn events(log: &std::path::Path) -> Vec<String> {
+    std::fs::read_to_string(log)
+        .unwrap_or_default()
+        .lines()
+        .map(|line| line.split_once(' ').unwrap().1.to_owned())
+        .collect()
+}
+
+#[test]
+fn each_reply_that_misses_the_local_voice_says_why() {
+    let (mut output, child, log) = logged();
+    output.speak("加载");
+    output.stop();
+    output.speak("  ");
+    output.stop();
+    child.ready();
+    output.tick(Instant::now());
+    for audible in [false, true] {
+        output.speak("请确认");
+        let id = if audible { 2 } else { 1 };
+        child.request(id);
+        child.block(id);
+        output.tick(Instant::now());
+        output.player.started = audible;
+        child.fail(id);
+        output.tick(Instant::now());
+        output.stop();
+    }
+    output.speak("停");
+    child.request(3);
+    output.stop();
+    child.cancelled(3);
+    output.speak("取消中");
+    output.stop();
+    child.done(3, "");
+    output.tick(Instant::now());
+    output.player.refuse = true;
+    output.speak("放不出");
+    child.request(4);
+    child.block(4);
+    output.tick(Instant::now());
+    output.stop();
+    child.cancelled(4);
+    child.done(4, "");
+    output.tick(Instant::now());
+    output.player.refuse = false;
+    output.speak("超时");
+    child.request(5);
+    output.tick(Instant::now() + Duration::from_secs(3));
+    output.stop();
+    output.speak("之后");
+    assert_eq!(
+        events(&log),
+        [
+            "SPEAK_APPLE reason=starting",
+            "SPEAK_FAILED reason=inference then=apple",
+            "SPEAK_FAILED reason=inference then=skip",
+            "SPEAK_APPLE reason=busy",
+            "SPEAK_FAILED reason=player then=apple",
+            "DOWN side=tts speaker=serena stage=request reason=timeout",
+            "SPEAK_FAILED reason=timeout then=apple",
+            "SPEAK_APPLE reason=down",
+        ]
+    );
+    let _ = std::fs::remove_dir_all(log.parent().unwrap());
+}
+
+#[test]
+fn without_a_configured_engine_speech_writes_no_log() {
+    let log = log_dir("off").join("voice.log");
+    let engine = crate::voice::engine::Engine::open_logged("", Mode::Tts, Some(log.clone()));
+    let mut output = Output::new(Apple::default(), Queue::default(), engine);
+    output.speak("苹果");
+    assert_eq!(output.apple.0.as_deref(), Some("苹果"));
+    output.tick(Instant::now());
+    assert!(!log.parent().unwrap().exists());
 }
