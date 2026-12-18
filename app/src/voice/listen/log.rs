@@ -78,6 +78,9 @@ impl LogEvent {
 
 /// One timestamped line, rotating to `<name>.1` past 1 MB.
 pub(crate) fn append(path: &Path, line: &str) -> io::Result<()> {
+    // Rotation is check-then-rename: two writers past 1 MB must not both rotate.
+    static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
     let now = SystemTime::now();
     let time = crate::diagnostics::clock(now);
     let ms = now
@@ -99,5 +102,46 @@ pub(crate) fn append(path: &Path, line: &str) -> io::Result<()> {
         .mode(0o600)
         .custom_flags(libc::O_NOFOLLOW)
         .open(path)?;
-    writeln!(file, "{time}.{ms:03} {line}")
+    // One write per line: with O_APPEND, concurrent writers (both sides' stderr, the
+    // reapers) cannot interleave inside a line.
+    file.write_all(format!("{time}.{ms:03} {line}\n").as_bytes())
+}
+
+#[test]
+fn lines_from_concurrent_writers_never_interleave() {
+    // The ASR and TTS stderr readers and the reapers append to the same files.
+    let dir = std::env::temp_dir().join(format!(
+        "paddock-log-interleave-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let path = dir.join("voice-engine.log");
+    let writers: Vec<_> = ["asr", "tts", "asr2", "tts2"]
+        .into_iter()
+        .map(|side| {
+            let path = path.clone();
+            std::thread::spawn(move || {
+                for n in 0..300 {
+                    append(&path, &format!("{side} line {n} end")).unwrap();
+                }
+            })
+        })
+        .collect();
+    for writer in writers {
+        writer.join().unwrap();
+    }
+    let text = fs::read_to_string(&path).unwrap();
+    assert_eq!(text.lines().count(), 1200);
+    for line in text.lines() {
+        let (_, rest) = line.split_once(' ').unwrap();
+        let words: Vec<&str> = rest.split(' ').collect();
+        assert!(
+            matches!(words[..], [_, "line", _, "end"]),
+            "interleaved: {line:?}"
+        );
+    }
+    let _ = fs::remove_dir_all(dir);
 }
