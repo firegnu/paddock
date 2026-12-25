@@ -35,7 +35,7 @@ use std::{
     path::PathBuf,
     rc::Rc,
     sync::atomic::{AtomicBool, Ordering},
-    time::{Duration, SystemTime},
+    time::{Duration, Instant, SystemTime},
 };
 
 /// The key context of the New Agent panel: ⌘↩ starts, Esc steps back, ⌘W closes.
@@ -936,11 +936,12 @@ impl NewAgentView {
         let task = cx.background_spawn(async move {
             let started = new_agent::start(&corral, &args)?;
             if resume {
-                executor.timer(Duration::from_secs(4)).await;
-                new_agent::check_resume(&corral, started)
-            } else {
-                Ok(started)
+                let since = Instant::now();
+                while let Some(delay) = new_agent::check_resume(&corral, &started, since)? {
+                    executor.timer(delay).await;
+                }
             }
+            Ok::<_, anyhow::Error>(started)
         });
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await;

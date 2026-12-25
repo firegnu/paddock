@@ -717,7 +717,8 @@ paddock 与 Saddle 在代码上完全分开：用到的 Saddle 代码迁入 padd
 - **New Agent 开主控时选接着哪个会话（P5-214）**（用户 12-25：“我觉得需要用户自己选。”“这个我觉得如果不选就是现在的流程吧”）：
   - 只在本机开 Claude、Codex 主控时显示 `Continue from`。第一项也是默认值 `New session`，照旧启动，cairn 注入照旧。换项目目录、换种类、切回普通 agent、重开面板都重置；预设和 Last here 都不记会话。
   - 点开时在后台读已采用 cairn 的项目的 `list --json`，只列 `line_path` 和项目目录相同、`agent` 和种类相同、有 `session_id` 的 checkpoint。每个会话取最新一条，按时间倒序最多 20 条，时间照 Cairn 页，摘要只露一行。末项 `Choose in Claude…` 或 `Choose in Codex…` 在终端里用各自的列表选。没有 cairn、没采用或读不到都只留首尾两项。
-  - 选了会话才给 Claude 加 `--resume <编号>`、Codex 用 `codex resume … <编号>`；在终端里选就不带编号。不用按目录接最近一次的 `--continue`，免得接到同目录派出去的 agent。模型、强度照表单，Will run 显示实际命令，手写的续接参数优先。只有从列表选了编号并用它启动，才在打开窗格前等几秒用 `corral status` 确认。已经退出就保留表单，提示会话可能已清掉，可以改选。
+  - 选了会话才给 Claude 加 `--resume <编号>`、Codex 用 `codex resume … <编号>`，在终端里选就不带编号。不用按目录接最近一次的 `--continue`，免得接到同目录派出去的 agent。模型、强度照表单，Will run 显示实际命令，手写的续接参数优先（包括 Claude 的 `-r`、`-c`，Codex 的 `-c` 仍是配置）。`Choose in Codex…` 时空着 First message 才能启动，否则 Codex 会把第一句话当会话编号，面板提示清空或直接选会话。选定编号和 Claude 自带列表照常接受第一句话。
+  - 只有实际用了列表里的编号启动，才在后台反复查 `corral status`，最多 10 秒。`not_found` 或同名实例已更换就保留表单，提示会话可能已清掉，可以改选。状态一离开 `starting` 就开窗格。仍在 `starting` 或查询失败时隔 350 毫秒再查，到时照常开窗格，以便处理信任框等询问。
 - **New Agent 的模型和强度从配置文件和 Codex 取（P5-100，改 P5-37 起写死的列表）**（用户 10-14 问模型是不是写死的，调研后定：“能否改为从配置文件取？……codex一天一次还是频繁。我觉得一个月一次都可以。……codex娶不到要有回退到写死的fallback。配置文件codex和claude都写，取到就覆盖codex，取不到就fallback到codex的配置文件。”同意取到的另存缓存、不写回配置、加 Refresh；`opus[1m]`：“那是我经常用的”，留着排第一；Settings 样稿 `docs/设计稿/P5-100-模型来源/`，用户：“就放 Settings 里，开始做吧”）：
   - 三层，前一层没有才用后一层。Codex：paddock 自己存的 `codex debug models` 结果（`~/.local/state/paddock/codex-models.json`，旧了也照用）→ `config.toml` 的 `[agent_models.codex]` → 写死的。Claude 没有列模型的办法：`[agent_models.claude]` → 写死的。`[agent_models.<种类>]` 写 `models`、`efforts` 两个列表，第一个模型是默认（Codex 例外，见下）；写错（空、不是字符串、多出的键）照配置出错报。paddock 只读配置，不写回。
   - 写死的：Claude `opus[1m]`、`fable`、`opus`、`sonnet`、`haiku`；Codex 照 10-14 的目录 7 个（用户看过后：“gpt-5.5 去掉吧”）；强度 low～max。

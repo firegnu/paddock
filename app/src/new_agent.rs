@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     path::{Path, PathBuf},
     sync::atomic::AtomicBool,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 pub const CODEX_COMMAND: &str = "codex --yolo";
@@ -435,6 +435,7 @@ pub fn read(words: &[String]) -> Reading<'_> {
         match arg {
             "--" => break,
             "--resume" | "--continue" => reading.resumes = true,
+            "-r" | "-c" if claude => reading.resumes = true,
             "resume" if codex => reading.resumes = true,
             _ if arg.starts_with("--resume=") => reading.resumes = true,
             "--model" => {
@@ -1086,6 +1087,17 @@ impl Form {
             Ok(words) if words.first().is_none_or(|w| w.is_empty()) => {
                 Some(("command", "Command is required".into()))
             }
+            Ok(words)
+                if self.tool == Tool::Codex
+                    && !self.prompt.is_empty()
+                    && matches!(self.continuation(&read(&words)), ContinueFrom::Picker) =>
+            {
+                Some((
+                    "prompt",
+                    "Codex's own list can't take a first message. Clear it, or pick a session here."
+                        .into(),
+                ))
+            }
             Ok(_) => None,
         }
     }
@@ -1208,30 +1220,39 @@ pub fn start(corral: &str, args: &[String]) -> Result<Started> {
     })
 }
 
-/// A missing session can make the agent exit shortly after a successful `corral start`.
-pub fn check_resume(corral: &str, started: Started) -> Result<Started> {
-    let args = ["status", &started.name];
-    let output = crate::command::run(
-        corral,
-        &args,
-        None,
-        Duration::from_secs(5),
-        &AtomicBool::new(false),
-    )?;
-    let status: serde_json::Value =
-        serde_json::from_slice(&output.stdout).context("Couldn’t check the resumed agent")?;
-    let replaced = started
-        .instance
-        .as_deref()
-        .zip(status["instance"].as_str())
-        .is_some_and(|(expected, found)| expected != found);
-    if status["error"] == "not_found" || replaced {
-        bail!(
-            "Couldn’t resume this session. It may have been deleted. Choose another session or start a new one."
-        );
+/// How long to wait before checking again. Open the pane on readiness or after ten seconds:
+/// the agent may need an answer in the terminal, even if status is still unavailable.
+pub fn check_resume(corral: &str, started: &Started, since: Instant) -> Result<Option<Duration>> {
+    let remaining = || Duration::from_secs(10).saturating_sub(since.elapsed());
+    let timeout = remaining().min(Duration::from_secs(1));
+    if timeout.is_zero() {
+        return Ok(None);
     }
-    crate::corral::checked(&args, output.status.success(), status)?;
-    Ok(started)
+    let args = ["status", &started.name];
+    if let Ok(output) = crate::command::run(corral, &args, None, timeout, &AtomicBool::new(false))
+        && let Ok(status) = serde_json::from_slice::<serde_json::Value>(&output.stdout)
+    {
+        let replaced = started
+            .instance
+            .as_deref()
+            .zip(status["instance"].as_str())
+            .is_some_and(|(expected, found)| expected != found);
+        if status["error"] == "not_found" || replaced {
+            bail!(
+                "Couldn’t resume this session. It may have been deleted. Choose another session or start a new one."
+            );
+        }
+        if output.status.success()
+            && status["ok"] != false
+            && status["state"]
+                .as_str()
+                .is_some_and(|state| !state.is_empty() && state != "starting")
+        {
+            return Ok(None);
+        }
+    }
+    let delay = remaining().min(Duration::from_millis(350));
+    Ok((!delay.is_zero()).then_some(delay))
 }
 
 /// corral's words when it would not start an agent in its sandbox (`sandbox_unavailable`,
@@ -1385,11 +1406,36 @@ mod tests {
             assert!(form.resuming_session());
             form.continue_from = ContinueFrom::Picker;
             assert!(!form.resuming_session());
-            assert_eq!(form.preview("corral"), preview(picker));
+            if tool == Tool::Codex {
+                form.prompt.clear();
+                assert_eq!(
+                    form.preview("corral"),
+                    preview(picker).replace(" --prompt hello", "")
+                );
+                form.prompt = "hello".into();
+            } else {
+                assert_eq!(form.preview("corral"), preview(picker));
+            }
             assert_eq!(form.command, default);
             form.continue_from = ContinueFrom::New;
             assert_eq!(form.preview("corral"), preview(default));
         }
+    }
+
+    #[test]
+    fn continue_from_codex_picker_rejects_a_first_message() {
+        let mut form = Form::new("/tmp/demo".into(), Place::Current);
+        form.continue_from = ContinueFrom::Picker;
+        form.prompt = "hello".into();
+        let message =
+            "Codex's own list can't take a first message. Clear it, or pick a session here.";
+        assert_eq!(form.problem(), Some(("prompt", message.into())));
+        assert_eq!(form.args().unwrap_err().to_string(), message);
+        form.set_command("codex resume manual-id".into());
+        assert!(form.args().is_ok());
+        form.set_command("codex --yolo".into());
+        form.prompt.clear();
+        assert!(form.preview("corral").ends_with("-- codex resume --yolo"));
     }
 
     #[test]
@@ -1398,6 +1444,8 @@ mod tests {
             "claude --resume x",
             "claude --resume=x",
             "claude --continue",
+            "claude -r x",
+            "claude -c",
             "codex resume",
             "/bin/codex --yolo resume x",
         ] {
@@ -2818,11 +2866,67 @@ esac
         let mut form = Form::new("/tmp/demo".into(), Place::Current);
         form.continue_from = previous();
         let started = start(&corral, &form.args().unwrap()).unwrap();
-        let result = check_resume(&corral, started);
+        let result = check_resume(&corral, &started, Instant::now());
         std::fs::remove_dir_all(dir).unwrap();
         let error = result.unwrap_err().to_string();
         assert!(error.contains("Couldn’t resume this session"));
         assert!(error.contains("may have been deleted"));
+    }
+
+    #[test]
+    fn continue_from_waits_for_a_late_exit_but_opens_as_soon_as_ready() {
+        let (dir, corral, _) = waiting_corral("{}", 0, "{}");
+        let started = Started {
+            name: "demo/main".into(),
+            instance: Some("i1".into()),
+        };
+        let at = |seconds, answer: &str| {
+            std::fs::write(&corral, format!("#!/bin/sh\necho '{answer}'\n")).unwrap();
+            check_resume(
+                &corral,
+                &started,
+                Instant::now() - Duration::from_secs(seconds),
+            )
+        };
+        let starting = r#"{"ok":true,"instance":"i1","state":"starting"}"#;
+        let early = at(4, starting);
+        let gone = at(5, r#"{"ok":false,"error":"not_found"}"#);
+        let replaced = at(5, r#"{"ok":true,"instance":"i2","state":"idle"}"#);
+        let ready = at(0, r#"{"ok":true,"instance":"i1","state":"working"}"#);
+        let waiting = at(10, starting);
+        std::fs::remove_dir_all(dir).unwrap();
+        let delay = early.unwrap().unwrap();
+        assert!((Duration::from_millis(250)..=Duration::from_millis(500)).contains(&delay));
+        assert!(
+            gone.unwrap_err()
+                .to_string()
+                .contains("may have been deleted")
+        );
+        assert!(
+            replaced
+                .unwrap_err()
+                .to_string()
+                .contains("may have been deleted")
+        );
+        assert_eq!(ready.unwrap(), None);
+        assert_eq!(waiting.unwrap(), None);
+    }
+
+    #[test]
+    fn continue_from_retries_unreadable_status_only_until_the_deadline() {
+        let (dir, corral, _) = waiting_corral("{}", 0, "{}");
+        let started = Started {
+            name: "demo/main".into(),
+            instance: None,
+        };
+        std::fs::write(&corral, "#!/bin/sh\necho unreadable\n").unwrap();
+        let retry = check_resume(&corral, &started, Instant::now());
+        std::fs::remove_dir_all(dir).unwrap();
+        let failed = check_resume(&corral, &started, Instant::now());
+        let open = check_resume(&corral, &started, Instant::now() - Duration::from_secs(10));
+        assert!(retry.unwrap().is_some());
+        assert!(failed.unwrap().is_some());
+        assert_eq!(open.unwrap(), None);
     }
 
     #[test]
