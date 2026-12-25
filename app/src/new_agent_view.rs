@@ -8,7 +8,7 @@
 //! everything typed, with the reason over the foot. A preset picked stays lit after a change,
 //! marked edited, and can be updated to the change.
 use crate::{
-    card,
+    cairn, card,
     config::Config,
     fence,
     fonts::UiFont,
@@ -16,7 +16,7 @@ use crate::{
     kind_icon,
     layout::Direction,
     menu, models,
-    new_agent::{self, Form, LastAgent, Offer, Place, Preset, Started, Tool},
+    new_agent::{self, ContinueFrom, Form, LastAgent, Offer, Place, Preset, Started, Tool},
     popover::{self, Hang},
     right_panel::Tip,
     text_input::{self, Changed, TextInput},
@@ -35,7 +35,7 @@ use std::{
     path::PathBuf,
     rc::Rc,
     sync::atomic::{AtomicBool, Ordering},
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 
 /// The key context of the New Agent panel: ⌘↩ starts, Esc steps back, ⌘W closes.
@@ -238,6 +238,7 @@ pub enum NewAgentEvent {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Menu {
     Project,
+    Session,
     /// The kind.
     Agent,
     /// The kind's model and effort, for a kind that has them (P5-99).
@@ -247,6 +248,16 @@ enum Menu {
     Presets,
     /// The sandbox: none, or one of fence's profiles (P5-120).
     Sandbox,
+}
+
+impl ContinueFrom {
+    fn label(&self, tool: Tool) -> String {
+        match self {
+            Self::New => "New session".into(),
+            Self::Picker => format!("Choose in {}…", tool.label()),
+            Self::Session(session) => session.label.clone(),
+        }
+    }
 }
 
 pub struct NewAgentView {
@@ -260,6 +271,8 @@ pub struct NewAgentView {
     /// What was last started in each project, to show for the one chosen (P5-210).
     last: Vec<LastAgent>,
     last_path: Option<PathBuf>,
+    sessions: Vec<cairn::PastSession>,
+    sessions_asked: u64,
     form: Form,
     presets: Vec<Preset>,
     /// `[agent_models]` in the config, to offer codex's models over when it answers.
@@ -448,6 +461,9 @@ impl NewAgentView {
             cx.subscribe(&command, |this, input, _: &Changed, cx| {
                 let text = input.read(cx).text().to_owned();
                 this.form.set_command(text);
+                if this.open == Some(Menu::Session) {
+                    this.open = None;
+                }
                 this.sync_name(cx);
                 this.error = None;
                 this.check_plugin(cx);
@@ -482,6 +498,8 @@ impl NewAgentView {
             recent_path,
             last,
             last_path,
+            sessions: Vec::new(),
+            sessions_asked: 0,
             form,
             presets,
             agent_models: config.agent_models,
@@ -639,9 +657,15 @@ impl NewAgentView {
 
     /// Opened again: the agents and their projects as they are now, and from `+` or the split
     /// button, open there. What was typed and chosen stays, but for the directory when a
-    /// workspace says where to start.
+    /// workspace says where to start, and the session, which is never remembered.
     pub fn reopen(&mut self, seed: Seed, place: Place, cx: &mut Context<Self>) {
-        self.form.set_names(seed.names);
+        if self.form.continue_from != ContinueFrom::New {
+            self.error = None;
+        }
+        if self.open == Some(Menu::Session) {
+            self.open = None;
+        }
+        self.form.reopen(seed.names);
         if let Some(project) = seed.start_in {
             self.set_project(project, cx);
         }
@@ -907,7 +931,17 @@ impl NewAgentView {
         let workspace = self.workspace.clone();
         let corral = self.corral.clone();
         let first = self.form.first_message();
-        let task = cx.background_spawn(async move { new_agent::start(&corral, &args) });
+        let resume = self.form.resuming_session();
+        let executor = cx.background_executor().clone();
+        let task = cx.background_spawn(async move {
+            let started = new_agent::start(&corral, &args)?;
+            if resume {
+                executor.timer(Duration::from_secs(4)).await;
+                new_agent::check_resume(&corral, started)
+            } else {
+                Ok(started)
+            }
+        });
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
             let _ = this.update_in(cx, |this, _, cx| {
@@ -1060,6 +1094,34 @@ impl NewAgentView {
         self.effort_motion.set(None);
         self.naming_preset = false;
         cx.notify();
+    }
+
+    fn open_sessions(&mut self, cx: &mut Context<Self>) {
+        self.toggle(Menu::Session, cx);
+        self.sessions.clear();
+        self.sessions_asked += 1;
+        let number = self.sessions_asked;
+        let cwd = new_agent::project_key(&self.form.project);
+        let tool = self.form.tool;
+        let task = cx.background_spawn(async move {
+            cairn::sessions(
+                cairn::PROGRAM,
+                &cwd,
+                tool.kind(),
+                SystemTime::now(),
+                &crate::activity::local_offset,
+            )
+        });
+        cx.spawn(async move |this, cx| {
+            let sessions = task.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.open == Some(Menu::Session) && this.sessions_asked == number {
+                    this.sessions = sessions;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     /// How wide preset `index` is drawn, lit as `lit` says.
@@ -2494,6 +2556,7 @@ impl NewAgentView {
     fn menu(&self, menu: Menu, ui: &UiFont, window: &Window, cx: &mut Context<Self>) -> Div {
         let anchor = self.spots.borrow().get(&menu).copied().unwrap_or_default();
         let (width, hang) = match menu {
+            Menu::Session => (WIDTH - 2.0 * PAD, Hang::BelowLeft),
             Menu::Model => (PICKER, Hang::BelowLeft),
             Menu::Presets => (MENU, Hang::BelowRight),
             Menu::Place => (MENU, Hang::BelowRight),
@@ -2511,6 +2574,34 @@ impl NewAgentView {
             ElementId::NamedInteger(name.to_owned().into(), index as u64)
         };
         let (title, rows): (Option<&str>, Vec<AnyElement>) = match menu {
+            Menu::Session => {
+                let rows = std::iter::once(ContinueFrom::New)
+                    .chain(self.sessions.iter().cloned().map(ContinueFrom::Session))
+                    .chain([ContinueFrom::Picker])
+                    .enumerate()
+                    .map(|(index, choice)| {
+                        let on = match (&choice, &self.form.continue_from) {
+                            (ContinueFrom::Session(a), ContinueFrom::Session(b)) => a.id == b.id,
+                            _ => choice == self.form.continue_from,
+                        };
+                        self.menu_row(
+                            id("session", index),
+                            None,
+                            choice.label(self.form.tool),
+                            "",
+                            on,
+                            ui,
+                        )
+                        .whitespace_nowrap()
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.form.continue_from = choice.clone();
+                            this.chose(cx);
+                        }))
+                        .into_any_element()
+                    })
+                    .collect();
+                (None, rows)
+            }
             Menu::Project => {
                 let mut seen = Vec::new();
                 let mut rows = Vec::new();
@@ -3109,6 +3200,29 @@ impl Render for NewAgentView {
             .child(prompt)
             .children(later)
             .children(last_here)
+            .when(self.form.can_continue(), |panel| {
+                panel.child(
+                    self.ghost("continue-from", Some(Menu::Session), None, &ui)
+                        .mx(ui.px(PAD))
+                        .px(ui.px(8.0))
+                        .gap(ui.px(10.0))
+                        .text_color(dim)
+                        .child("Continue from")
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .text_color(text)
+                                .child(self.form.continue_from.label(tool)),
+                        )
+                        .child(stroke_icon(CHEVRON_DOWN, false, dim, ui.scale(11.0), 2.2))
+                        .on_click(
+                            cx.listener(|this, _: &ClickEvent, _, cx| this.open_sessions(cx)),
+                        ),
+                )
+            })
             .children(unplugged)
             .children(status.map(|status| {
                 div()

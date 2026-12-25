@@ -356,7 +356,7 @@ impl LastAgent {
 }
 
 /// A project directory as the last agents are kept by: `~` expanded, without a trailing `/`.
-fn project_key(project: &str) -> String {
+pub(crate) fn project_key(project: &str) -> String {
     let path = expand_home(project.trim());
     match path.trim_end_matches('/') {
         "" => path,
@@ -408,6 +408,7 @@ pub fn save_last(path: &Path, last: &[LastAgent]) -> std::io::Result<()> {
 #[derive(Debug, Default, PartialEq)]
 pub struct Reading<'a> {
     pub tool: Option<Tool>,
+    resumes: bool,
     pub model: Option<&'a str>,
     pub effort: Option<&'a str>,
     /// The words asking for a model or an effort, all before any `--`.
@@ -433,6 +434,9 @@ pub fn read(words: &[String]) -> Reading<'_> {
         let pair = at..(at + 2).min(words.len());
         match arg {
             "--" => break,
+            "--resume" | "--continue" => reading.resumes = true,
+            "resume" if codex => reading.resumes = true,
+            _ if arg.starts_with("--resume=") => reading.resumes = true,
             "--model" => {
                 reading.model = value.or(reading.model);
                 reading.asking.extend(pair);
@@ -492,7 +496,15 @@ pub fn read(words: &[String]) -> Reading<'_> {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub enum ContinueFrom {
+    New,
+    Picker,
+    Session(crate::cairn::PastSession),
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct Form {
+    pub continue_from: ContinueFrom,
     pub project: String,
     pub tool: Tool,
     /// The chosen model and effort, for a kind that has them.
@@ -593,6 +605,7 @@ fn expand_home(path: &str) -> String {
 impl Form {
     pub fn new(project: String, place: Place) -> Self {
         let mut form = Self {
+            continue_from: ContinueFrom::New,
             prefix: suggest_prefix(&project),
             project,
             tool: Tool::Codex,
@@ -681,6 +694,9 @@ impl Form {
     /// A controller, or a regular agent; a controller has no sandbox, as corral is blocked inside
     /// one and it could not hand out work (ranch's answer 1).
     pub fn set_regular(&mut self, regular: bool) {
+        if regular {
+            self.continue_from = ContinueFrom::New;
+        }
         self.pending = None;
         self.regular = regular;
         self.refit_sandbox();
@@ -713,6 +729,9 @@ impl Form {
 
     /// Another project; the prefix follows it until it has been typed.
     pub fn set_project(&mut self, project: String) {
+        if self.project != project {
+            self.continue_from = ContinueFrom::New;
+        }
         if !self.prefix_typed {
             self.prefix = suggest_prefix(&project);
         }
@@ -737,6 +756,12 @@ impl Form {
         self.follow_name();
     }
 
+    /// A retained form keeps the draft, but a session must be chosen each time.
+    pub fn reopen(&mut self, names: Vec<String>) {
+        self.continue_from = ContinueFrom::New;
+        self.set_names(names);
+    }
+
     /// Until it is typed, a regular agent's name is its kind and the first free number:
     /// `claude-1`, then `claude-2` when that is taken.
     fn follow_name(&mut self) {
@@ -752,6 +777,9 @@ impl Form {
 
     /// Another kind; the command becomes that kind's own, asking for no model or effort.
     pub fn choose_tool(&mut self, tool: Tool) {
+        if self.tool != tool {
+            self.continue_from = ContinueFrom::New;
+        }
         self.pending = None;
         self.tool = tool;
         self.model = None;
@@ -830,7 +858,7 @@ impl Form {
             self.effort = preset.effort.clone();
             self.ask();
         }
-        self.regular = preset.role == Role::Regular;
+        self.set_regular(preset.role == Role::Regular);
         if self.looking {
             // Not known yet: waited for, and taken once fence answers.
             self.sandbox = None;
@@ -843,6 +871,7 @@ impl Form {
     /// How the form opens: as the first controller preset while the project has no `main` yet;
     /// otherwise a regular Claude agent at its deepest model and normal effort.
     pub fn open(&mut self, presets: &[Preset]) {
+        self.continue_from = ContinueFrom::New;
         self.pick_tool(Tool::Claude);
         self.regular = true;
         if self.names.contains(&format!("{}/main", self.prefix)) {
@@ -947,6 +976,7 @@ impl Form {
         if let Some(tool) = reading.tool
             && tool != self.tool
         {
+            self.continue_from = ContinueFrom::New;
             self.tool = tool;
             self.model = None;
             self.effort = None;
@@ -1060,12 +1090,33 @@ impl Form {
         }
     }
 
+    pub fn can_continue(&self) -> bool {
+        !self.regular && matches!(self.tool, Tool::Claude | Tool::Codex)
+    }
+
+    /// The choice is applied only to Will run and Start, never to the editable Command.
+    fn continuation(&self, reading: &Reading<'_>) -> &ContinueFrom {
+        if self.can_continue() && reading.tool == Some(self.tool) && !reading.resumes {
+            &self.continue_from
+        } else {
+            &ContinueFrom::New
+        }
+    }
+
+    pub fn resuming_session(&self) -> bool {
+        matches!(self.continue_from, ContinueFrom::Session(_))
+            && shell_words::split(&self.command).is_ok_and(|words| {
+                matches!(self.continuation(&read(&words)), ContinueFrom::Session(_))
+            })
+    }
+
     /// The arguments to `corral`.
     pub fn args(&self) -> Result<Vec<String>> {
         if let Some((_, problem)) = self.problem() {
             bail!("{problem}");
         }
-        let words = shell_words::split(&self.command).context("Command has an unclosed quote")?;
+        let mut words =
+            shell_words::split(&self.command).context("Command has an unclosed quote")?;
         let role = if self.regular {
             "role=regular"
         } else {
@@ -1092,6 +1143,18 @@ impl Form {
             args.extend(["--prompt".into(), self.prompt.clone()]);
         }
         args.push("--".into());
+        let choice = self.continuation(&reading);
+        if *choice != ContinueFrom::New {
+            let at = words.iter().position(|w| w == "--").unwrap_or(words.len());
+            if let ContinueFrom::Session(session) = choice {
+                words.insert(at, session.id.clone());
+            }
+            if self.tool == Tool::Claude {
+                words.insert(at, "--resume".into());
+            } else {
+                words.insert(1, "resume".into());
+            }
+        }
         args.extend(words);
         Ok(args)
     }
@@ -1143,6 +1206,32 @@ pub fn start(corral: &str, args: &[String]) -> Result<Started> {
         name: name.to_owned(),
         instance: value["instance"].as_str().map(str::to_owned),
     })
+}
+
+/// A missing session can make the agent exit shortly after a successful `corral start`.
+pub fn check_resume(corral: &str, started: Started) -> Result<Started> {
+    let args = ["status", &started.name];
+    let output = crate::command::run(
+        corral,
+        &args,
+        None,
+        Duration::from_secs(5),
+        &AtomicBool::new(false),
+    )?;
+    let status: serde_json::Value =
+        serde_json::from_slice(&output.stdout).context("Couldn’t check the resumed agent")?;
+    let replaced = started
+        .instance
+        .as_deref()
+        .zip(status["instance"].as_str())
+        .is_some_and(|(expected, found)| expected != found);
+    if status["error"] == "not_found" || replaced {
+        bail!(
+            "Couldn’t resume this session. It may have been deleted. Choose another session or start a new one."
+        );
+    }
+    crate::corral::checked(&args, output.status.success(), status)?;
+    Ok(started)
 }
 
 /// corral's words when it would not start an agent in its sandbox (`sandbox_unavailable`,
@@ -1255,6 +1344,94 @@ pub fn stopped(name: &str, remaining: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn previous() -> ContinueFrom {
+        ContinueFrom::Session(crate::cairn::PastSession {
+            id: "chosen-id".into(),
+            label: "10:00  yesterday's work".into(),
+        })
+    }
+
+    #[test]
+    fn continue_from_changes_only_the_launched_command_and_preview() {
+        for (tool, default, picker, resume) in [
+            (
+                Tool::Claude,
+                "claude --model m --effort high",
+                "claude --model m --effort high --resume",
+                "claude --model m --effort high --resume chosen-id",
+            ),
+            (
+                Tool::Codex,
+                r#"codex --yolo -m m -c 'model_reasoning_effort="high"'"#,
+                r#"codex resume --yolo -m m -c 'model_reasoning_effort="high"'"#,
+                r#"codex resume --yolo -m m -c 'model_reasoning_effort="high"' chosen-id"#,
+            ),
+        ] {
+            let mut form = Form::new("/tmp/demo".into(), Place::Current);
+            form.choose_tool(tool);
+            form.set_model("m");
+            form.set_effort("high");
+            form.prompt = "hello".into();
+            let preview = |command: &str| {
+                format!(
+                    "corral start demo/main --cwd /tmp/demo --label 'role=controller' --label 'model=m' --label 'effort=high' --prompt hello -- {command}"
+                )
+            };
+            assert_eq!(form.preview("corral"), preview(default));
+            assert!(!form.resuming_session());
+            form.continue_from = previous();
+            assert_eq!(form.preview("corral"), preview(resume));
+            assert!(form.resuming_session());
+            form.continue_from = ContinueFrom::Picker;
+            assert!(!form.resuming_session());
+            assert_eq!(form.preview("corral"), preview(picker));
+            assert_eq!(form.command, default);
+            form.continue_from = ContinueFrom::New;
+            assert_eq!(form.preview("corral"), preview(default));
+        }
+    }
+
+    #[test]
+    fn continue_from_respects_a_handwritten_resume() {
+        for command in [
+            "claude --resume x",
+            "claude --resume=x",
+            "claude --continue",
+            "codex resume",
+            "/bin/codex --yolo resume x",
+        ] {
+            let mut form = Form::new("/tmp/demo".into(), Place::Current);
+            form.set_command(command.into());
+            let manual = form.args().unwrap();
+            for choice in [previous(), ContinueFrom::Picker] {
+                form.continue_from = choice;
+                assert_eq!(form.args().unwrap(), manual);
+                assert!(!form.resuming_session());
+            }
+        }
+    }
+
+    #[test]
+    fn continue_from_does_not_follow_a_different_project_kind_role_or_opening() {
+        let mut form = Form::new("/tmp/demo".into(), Place::Current);
+        form.continue_from = previous();
+        form.set_project("/tmp/other".into());
+        assert_eq!(form.continue_from, ContinueFrom::New);
+        form.continue_from = previous();
+        form.pick_tool(Tool::Claude);
+        assert_eq!(form.continue_from, ContinueFrom::New);
+        form.continue_from = ContinueFrom::Picker;
+        form.set_command("codex --yolo".into());
+        assert_eq!(form.continue_from, ContinueFrom::New);
+        form.continue_from = previous();
+        form.set_regular(true);
+        form.set_regular(false);
+        assert_eq!(form.continue_from, ContinueFrom::New);
+        form.continue_from = previous();
+        form.reopen(vec![]);
+        assert_eq!(form.continue_from, ContinueFrom::New);
+    }
 
     #[test]
     fn the_default_is_a_codex_controller_named_after_the_project() {
@@ -2622,6 +2799,30 @@ mod tests {
         .unwrap();
         std::fs::set_permissions(&corral, std::fs::Permissions::from_mode(0o755)).unwrap();
         (dir, corral.display().to_string(), log)
+    }
+
+    #[test]
+    fn continue_from_reports_a_missing_session_even_after_corral_started_it() {
+        let (dir, corral, _) = waiting_corral("{}", 0, "{}");
+        std::fs::write(
+            &corral,
+            r#"#!/bin/sh
+case "$*" in
+    "start demo/main "*) echo '{"ok":true,"name":"demo/main","instance":"i1"}';;
+    "status demo/main") echo '{"ok":false,"error":"not_found"}'; exit 1;;
+    *) exit 2;;
+esac
+"#,
+        )
+        .unwrap();
+        let mut form = Form::new("/tmp/demo".into(), Place::Current);
+        form.continue_from = previous();
+        let started = start(&corral, &form.args().unwrap()).unwrap();
+        let result = check_resume(&corral, started);
+        std::fs::remove_dir_all(dir).unwrap();
+        let error = result.unwrap_err().to_string();
+        assert!(error.contains("Couldn’t resume this session"));
+        assert!(error.contains("may have been deleted"));
     }
 
     #[test]

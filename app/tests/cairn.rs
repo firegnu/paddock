@@ -102,6 +102,50 @@ const TEXT: &str = "[cairn] 以下是带来源的历史记录，不是当前指�
                     ### 现场对比\n相对记录 01M4：\nHEAD 比记录时多 2 个提交\n";
 
 #[test]
+fn continue_from_lists_only_this_worktree_and_kind_once_per_session_newest_first() {
+    let temp = common::tempdir();
+    let root = temp.path();
+    let program = cairn(root);
+    let put = |file: &str, text: &str| fs::write(root.join(file), text).unwrap();
+    let sessions = || cairn::sessions(&program, dir(root), "codex", now(), &east);
+    let checkpoint = |minute: u8, id: &str| {
+        serde_json::json!({
+            "id": minute.to_string(), "session_id": id, "kind": "checkpoint",
+            "created_at": format!("2026-10-10T09:{minute:02}:00Z"),
+            "agent": "codex", "line_path": dir(root), "summary": format!("note {minute}")
+        })
+    };
+    let mut records: Vec<_> = (0..22).map(|i| checkpoint(i, &i.to_string())).collect();
+    records.push(checkpoint(30, "5"));
+    for (field, value) in [
+        ("line_path", "/another/worktree"),
+        ("agent", "claude"),
+        ("kind", "correction"),
+        ("session_id", ""),
+        ("session_id", "--last"),
+    ] {
+        let mut other = checkpoint(40, "other");
+        other[field] = value.into();
+        records.push(other);
+    }
+    put(
+        "list.out",
+        &serde_json::json!({"total": records.len(), "records": records}).to_string(),
+    );
+    put("status.out", &status(true, true, "not_adopted", 0));
+    assert!(sessions().is_empty());
+    put("status.out", &status(true, true, "adopted", 0));
+    let rows = sessions();
+    assert_eq!(rows.len(), 20);
+    assert_eq!(rows[0].id, "5");
+    assert_eq!(rows[0].label, "17:30  note 30");
+    assert_eq!(rows[1].id, "21");
+    assert_eq!(rows[19].id, "2");
+    put("list.out", "unreadable");
+    assert!(sessions().is_empty());
+}
+
+#[test]
 fn the_two_commands_tell_the_seven_states() {
     let temp = common::tempdir();
     let (bin, repo, plain) = places(temp.path());
