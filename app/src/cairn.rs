@@ -334,6 +334,7 @@ struct Record {
     created_at: String,
     agent: String,
     session_id: Option<String>,
+    line_path: Option<String>,
     /// From `list`: the session that saved it, `<agent>:<session_id>`, or `local:<id>`.
     source_id: Option<String>,
     branch: Option<String>,
@@ -614,6 +615,85 @@ fn ledger(
     }
     groups.retain(|group| !group.entries.is_empty());
     Ledger::Groups(groups)
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PastSession {
+    pub id: String,
+    pub label: String,
+}
+
+/// Choices for a local controller. Only read here: `show` would collect pending notes.
+pub fn sessions(
+    program: &str,
+    cwd: &str,
+    agent: &str,
+    now: SystemTime,
+    offset: &dyn Fn(i64) -> i64,
+) -> Vec<PastSession> {
+    let cancel = AtomicBool::new(false);
+    let status = run(program, &["status", "--json"], cwd, &cancel)
+        .ok()
+        .and_then(|out| serde_json::from_slice::<Status>(&out).ok());
+    if !status.is_some_and(|s| matches!(s.project.status, Adoption::Adopted)) {
+        return Vec::new();
+    }
+    let now = now.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as i64;
+    let today = activity::day_of(now, offset(now));
+    let mut limit = PAGE as u64;
+    loop {
+        let args = ["list", "--json", "--limit", &limit.to_string()];
+        let Some(list) = run(program, &args, cwd, &cancel)
+            .ok()
+            .and_then(|out| serde_json::from_slice::<List>(&out).ok())
+        else {
+            return Vec::new();
+        };
+        let mut records: Vec<_> = list
+            .records
+            .into_iter()
+            .filter_map(|r| {
+                if r.kind != "checkpoint" || r.agent != agent || r.line_path.as_deref() != Some(cwd)
+                {
+                    return None;
+                }
+                let id = r.session_id?;
+                if id.trim().is_empty() || id.starts_with('-') || id.contains('\0') {
+                    return None;
+                }
+                Some((unix(&r.created_at)? as i64, id, r.created_at, r.summary))
+            })
+            .collect();
+        records.sort_by(|a, b| {
+            b.0.cmp(&a.0)
+                .then_with(|| b.2.trim_end_matches('Z').cmp(a.2.trim_end_matches('Z')))
+        });
+        let mut rows: Vec<PastSession> = Vec::new();
+        for (at, id, date, summary) in records {
+            if rows.iter().any(|s| s.id == id) {
+                continue;
+            }
+            let local = at + offset(at);
+            let time = local.rem_euclid(DAY);
+            let mut label = format!("{:02}:{:02}", time / 3600, time % 3600 / 60);
+            if local.div_euclid(DAY) != today
+                && let Some(day) = short_day(&date, now, offset)
+            {
+                label = format!("{day} {label}");
+            }
+            label.push_str("  ");
+            label.push_str(&summary.replace(['\n', '\r'], " "));
+            rows.push(PastSession { id, label });
+            if rows.len() == 20 {
+                return rows;
+            }
+        }
+        // Other worktrees and repeated checkpoints can fill the first page.
+        if limit != PAGE as u64 || limit >= list.total {
+            return rows;
+        }
+        limit = list.total;
+    }
 }
 
 /// The project's handover notes, the newest `limit` records' worth, by the session that saved them,
