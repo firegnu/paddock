@@ -471,6 +471,58 @@ fn questions(agent: &Agent) -> Vec<(String, Vec<String>)> {
     vec![(line.to_owned(), Vec::new())]
 }
 
+/// Whether corral cut what a waiting `agent` asks short.
+fn cut(agent: &Agent) -> bool {
+    agent.command.as_ref().is_some_and(|c| c.truncated)
+        || agent.questions.as_ref().is_some_and(|q| q.truncated)
+}
+
+/// What a waiting agent asks, for the Inbox (P5-222).
+#[derive(Clone, PartialEq)]
+pub struct Asked {
+    /// The questions, each with the answers offered; or the one line that says what it wants.
+    pub asks: Vec<(String, Vec<String>)>,
+    /// The command to approve.
+    pub code: Option<String>,
+    /// corral cut it short.
+    pub cut: bool,
+    /// All of it in one line: the first question, or the command.
+    pub line: String,
+}
+
+/// What `agent` asks while it waits; none when corral gives neither questions nor a command.
+pub fn asked(agent: &Agent) -> Option<Asked> {
+    let one_line = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let command = agent.command.as_ref();
+    let command = command.filter(|command| !command.text.trim().is_empty());
+    let asks = questions(agent);
+    let line = if agent
+        .questions
+        .as_ref()
+        .is_some_and(|q| !q.items.is_empty())
+    {
+        one_line(&asks[0].0)
+    } else {
+        let command = command?;
+        let more = if command.truncated { "…" } else { "" };
+        format!("Wants to run {}{more}", one_line(&command.text))
+    };
+    Some(Asked {
+        asks,
+        code: command.map(|command| command.text.clone()),
+        cut: cut(agent),
+        line,
+    })
+}
+
+/// The first `most` lines of a command, and how many more there are: all of it is in the pane.
+pub fn command_lines(code: &str, most: usize) -> (Vec<&str>, usize) {
+    let mut lines: Vec<&str> = code.trim().lines().collect();
+    let more = lines.len().saturating_sub(most);
+    lines.truncate(most);
+    (lines, more)
+}
+
 /// How a reply opens, without its Markdown marks and code: enough for two lines.
 fn opening(reply: &str) -> String {
     const ENOUGH: usize = 280;
@@ -743,8 +795,7 @@ impl Source<'_> {
                     } else {
                         command.map(|command| command.text.clone())
                     },
-                    cut: command.is_some_and(|command| command.truncated)
-                        || !error && agent.questions.as_ref().is_some_and(|q| q.truncated),
+                    cut: !error && cut(agent),
                 };
                 (self.age(agent).unwrap_or(0.0), ask)
             })

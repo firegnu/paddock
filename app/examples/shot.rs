@@ -3,6 +3,7 @@
 //! `corral` written for the run, a repository made for it, a home of its own. It never reads the
 //! user's agents, settings or layout, and no window opens. `--look FOLDER` puts a copy of a folder of
 //! pictures with its `look.json` (id P1-1) in the repository, for the user's row, card and window.
+//! `--asks` picks what the agent that waits asks.
 //!
 //! ```sh
 //! cargo run --example shot -- --out after.png --layer kanban --light --size 1440x900
@@ -30,7 +31,7 @@ use std::{
 };
 
 const HELP: &str = "shot --out FILE.png [--layer none|overview|kanban|inbox|settings|look] [--look FOLDER] [--light] \
-[--size WIDTHxHEIGHT] [--ui-size PX]";
+[--asks command|long|wide|question|questions|nothing] [--size WIDTHxHEIGHT] [--ui-size PX]";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Layer {
@@ -46,6 +47,8 @@ struct Ask {
     out: PathBuf,
     layer: Layer,
     look: Option<PathBuf>,
+    /// What the waiting agent asks, by its name in [`waiting`].
+    asks: String,
     light: bool,
     size: (f32, f32),
     ui_size: Option<f32>,
@@ -58,6 +61,7 @@ fn ask() -> Result<Ask> {
         out: PathBuf::new(),
         layer: Layer::None,
         look: None,
+        asks: "command".into(),
         light: false,
         size: (1440.0, 900.0),
         ui_size: None,
@@ -68,6 +72,10 @@ fn ask() -> Result<Ask> {
             "--out" => out = Some(std::path::absolute(value()?)?),
             "--look" => ask.look = Some(std::path::absolute(value()?)?),
             "--light" => ask.light = true,
+            "--asks" => {
+                ask.asks = value()?;
+                waiting(&ask.asks)?;
+            }
             "--ui-size" => ask.ui_size = Some(value()?.parse()?),
             "--size" => {
                 let text = value()?;
@@ -92,6 +100,69 @@ fn ask() -> Result<Ask> {
     Ok(ask)
 }
 
+/// What the waiting agent asks, as `corral status` says it: `,"command":…` or `,"questions":…`.
+fn waiting(asks: &str) -> Result<String> {
+    let question = |header: &str, question: &str, options: &[&str]| {
+        let options: Vec<_> = options
+            .iter()
+            .map(|label| serde_json::json!({ "label": label }))
+            .collect();
+        serde_json::json!({ "header": header, "question": question, "options": options })
+    };
+    let orb = question(
+        "Orb",
+        "With several displays, where should the orb sit?",
+        &["Display with the menu bar", "With the pointer"],
+    );
+    let (field, value) = match asks {
+        "nothing" => return Ok(String::new()),
+        "command" => (
+            "command",
+            serde_json::json!({ "text": "cargo test -p corral-core --all-targets", "truncated": false }),
+        ),
+        "long" => {
+            let mut text = "cat > notes/release.md <<END\n".to_owned();
+            for step in 1..=40 {
+                text += &format!("{step}. Check part {step} of the release\n");
+            }
+            (
+                "command",
+                serde_json::json!({ "text": text + "END", "truncated": true }),
+            )
+        }
+        "wide" => {
+            let files: Vec<String> = (1..=120).map(|n| format!("src/part-{n}.rs")).collect();
+            let text = format!("rustfmt --check {}", files.join(" "));
+            (
+                "command",
+                serde_json::json!({ "text": text, "truncated": false }),
+            )
+        }
+        "question" => (
+            "questions",
+            serde_json::json!({ "items": [orb], "truncated": false }),
+        ),
+        "questions" => {
+            let size = question(
+                "Size",
+                "How large should it be?",
+                &["Small", "Medium", "Large"],
+            );
+            let quiet = question(
+                "Quiet",
+                "Should it hide while another app is in full screen, so that it is never over a film or a talk?",
+                &["Hide it", "Keep it, but fainter", "Ask each time"],
+            );
+            (
+                "questions",
+                serde_json::json!({ "items": [orb, size, quiet], "truncated": true }),
+            )
+        }
+        other => bail!("--asks takes no {other}\n{HELP}"),
+    };
+    Ok(format!(",\"{field}\":{value}"))
+}
+
 /// A home, a repository and a `corral` for the run, gone with it.
 struct Stage {
     home: PathBuf,
@@ -112,7 +183,7 @@ const TASKS: [(&str, &str, &str); 5] = [
 ];
 
 impl Stage {
-    fn set(look: Option<&Path>) -> Result<Stage> {
+    fn set(look: Option<&Path>, asks: &str) -> Result<Stage> {
         let home = std::env::temp_dir().join(format!("paddock-shot-{}", std::process::id()));
         fs::create_dir(&home)?;
         let stage = Stage {
@@ -157,7 +228,7 @@ impl Stage {
             }
         }
         let corral = bin.join("corral");
-        fs::write(&corral, stage.corral())?;
+        fs::write(&corral, stage.corral(asks)?)?;
         fs::set_permissions(&corral, fs::Permissions::from_mode(0o755))?;
         Ok(stage)
     }
@@ -191,7 +262,7 @@ impl Stage {
         Ok(())
     }
 
-    fn corral(&self) -> String {
+    fn corral(&self, asks: &str) -> Result<String> {
         let now = UNIX_EPOCH.elapsed().map_or(0.0, |time| time.as_secs_f64());
         let agent = |name: &str, kind: &str, cwd: &Path, state: &str, ago: f64, more: &str| {
             let at = now - ago;
@@ -225,18 +296,18 @@ impl Stage {
                 &home("p1-2"),
                 "blocked",
                 90.0,
-                r#","labels":{"task":"P1-2"},"command":{"text":"cargo update -p similar","truncated":false}"#,
+                &format!(r#","labels":{{"task":"P1-2"}}{}"#, waiting(asks)?),
             ),
         ];
         let status = |(name, agent): (&str, &String)| {
-            format!("\"status paddock/{name}\") echo '{agent}' ;;")
+            format!("\"status paddock/{name}\") printf '%s\\n' '{agent}' ;;")
         };
         let names = ["main", "icons", "search"];
         let status: Vec<String> = names.into_iter().zip(&agents).map(status).collect();
-        format!(
+        Ok(format!(
             r#"#!/bin/sh
 case "$1 $2" in
-"ls "*) echo '{{"ok":true,"agents":[{}]}}' ;;
+"ls "*) printf '%s\n' '{{"ok":true,"agents":[{}]}}' ;;
 {}
 "reply "*) echo '{{"ok":true,"text":"The icons are drawn and the tests pass.","at":{now}}}' ;;
 "history --since") echo '{{"ok":true,"now":{now},"agents":[]}}' ;;
@@ -245,7 +316,7 @@ esac
 "#,
             agents.join(","),
             status.join("\n")
-        )
+        ))
     }
 }
 
@@ -304,7 +375,7 @@ fn go_on(cx: &mut HeadlessAppContext, window: AnyWindowHandle, time: Duration) -
 
 fn main() -> Result<()> {
     let ask = ask()?;
-    let stage = Stage::set(ask.look.as_deref())?;
+    let stage = Stage::set(ask.look.as_deref(), &ask.asks)?;
     let mut config = Config::parse(if ask.light {
         "theme = \"lagoon-light\"\nmascot_enabled = false\n"
     } else {

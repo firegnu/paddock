@@ -446,10 +446,7 @@ impl<'a> Plan<'a> {
 
 /// The lines of a command a card shows, and how many more there are: all of it is in the pane.
 fn command_lines(code: &str) -> (Vec<&str>, usize) {
-    let mut lines: Vec<&str> = code.trim().lines().collect();
-    let more = lines.len().saturating_sub(COMMAND_LINES);
-    lines.truncate(COMMAND_LINES);
-    (lines, more)
+    overview::command_lines(code, COMMAND_LINES)
 }
 
 /// How tall what waits is about, unscaled, the room above it with it.

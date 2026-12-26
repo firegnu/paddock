@@ -7,8 +7,9 @@ use crate::{
     corral::{Client, Reply},
     inbox::{self, Group, Outcome, Way},
     markdown, markdown_view,
+    overview::{self, Asked},
 };
-use gpui::Subscription;
+use gpui::{LineFragment, Subscription};
 use std::{collections::HashSet, sync::atomic::AtomicBool};
 
 /// Sizes, in points at the base interface size.
@@ -34,6 +35,23 @@ const BOX_TEXT: f32 = 13.0;
 const BOX_LINE: f32 = 1.5;
 const BOX_LINES: f32 = 6.0;
 const BOX_PAD: f32 = 8.0;
+
+/// What a waiting agent asks (P5-222): the lines of a question and of a command shown, and the
+/// command's text size and line height.
+const QUESTION_LINES: usize = 6;
+const COMMAND_LINES: usize = 12;
+const COMMAND_TEXT: f32 = 12.0;
+const COMMAND_LINE: f32 = 1.5;
+/// Its banner's sides, the room after its icon, and what is right of it.
+const ASKED_X: f32 = 12.0;
+const ASKED_GAP: f32 = 10.0;
+const REPLY_END: f32 = 28.0;
+/// About how tall the right side is over the banner and under it, what it leaves the last reply,
+/// and the least it takes itself.
+const HEAD: f32 = 72.0;
+const FOOT: f32 = 78.0;
+const REPLY_LEFT: f32 = 56.0;
+const ASKED_LEAST: f32 = 112.0;
 
 /// What a row's hover brightens: this name on each row.
 const ROW: &str = "inbox-row";
@@ -147,6 +165,8 @@ struct Reading {
     /// Why it is in error.
     problem: Option<String>,
     failure_message: Option<String>,
+    /// What it asks while it waits, when corral says, and since when it does.
+    asked: Option<(Asked, f64)>,
     reply: Option<Reply>,
     sent: Option<inbox::Sent>,
     sending: bool,
@@ -353,6 +373,20 @@ impl PaddockWindow {
             return;
         }
         self.show_inbox_row(window, cx);
+    }
+
+    /// The row of this Mac's agent `name` on show, as a click on it puts it there.
+    #[cfg(test)]
+    pub(super) fn select_in_inbox(
+        &mut self,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let open = self.inbox.open.as_ref().unwrap();
+        let mut rows = open.list.rows().iter();
+        let index = rows.position(|row| row.agent.as_deref() == Some(name));
+        self.select_inbox(index.unwrap(), window, cx);
     }
 
     /// ↩: the reply sent; for an agent showing a prompt or unreadable, its pane; for the loop's
@@ -605,7 +639,13 @@ impl PaddockWindow {
                     list.w(ui.px(LIST)).rounded_l(inner)
                 }
             });
-        let reply = self.inbox_reply(open, window, &ui, cx);
+        // Inside the panel's edge, beside the list or under it.
+        let room = if above {
+            (placed.width - 2.0, height * (1.0 - LIST_ABOVE) - 2.0)
+        } else {
+            (placed.width - ui.scale(LIST) - 2.0, height - 2.0)
+        };
+        let reply = self.inbox_reply(open, room, window, &ui, cx);
         let body = div()
             .flex_grow(1.0)
             .flex_shrink(1.0)
@@ -636,6 +676,7 @@ impl PaddockWindow {
                 },
             ])
             .id("inbox")
+            .debug_selector(|| "inbox".into())
             .track_focus(&open.focus)
             .absolute()
             .left(px(placed.left))
@@ -1023,6 +1064,9 @@ impl PaddockWindow {
             } else {
                 None
             },
+            asked: overview::asked(agent)
+                .filter(|_| status == Status::Waiting)
+                .map(|asked| (asked, agent.state_started.unwrap_or_default())),
             reply: panel.said(agent, now).map(|said| said.reply.clone()),
             sent: sent.cloned(),
             sending: self.inbox.sending.contains(&who),
@@ -1036,10 +1080,12 @@ impl PaddockWindow {
     /// The right side: the agent's icon and name, how it is and since when under the name, and
     /// `Open pane`; its last reply as Markdown, in line with the name, under a banner when it
     /// shows a prompt or is in error, and over what was just sent to it; then the reply box, or
-    /// why there is none, in one rounded well with the send button.
+    /// why there is none, in one rounded well with the send button. `room` is its width and the
+    /// most it is tall.
     fn inbox_reply(
         &self,
         open: &Open,
+        room: (f32, f32),
         window: &Window,
         ui: &UiFont,
         cx: &mut Context<Self>,
@@ -1285,8 +1331,18 @@ impl PaddockWindow {
                 )),
         );
 
-        // Over the last reply: why the agent needs attention, and the way to its pane.
+        // Over the last reply: what the agent asks (P5-222), or why it needs attention, and the
+        // way to its pane.
+        let asked = reading.asked.map(|(asked, since)| {
+            let room = if reading.refused.is_some() {
+                (room.0, room.1 - ui.scale(24.0))
+            } else {
+                room
+            };
+            self.inbox_asked(&asked, since, room, ui, cx)
+        });
         let banner = match reading.status {
+            _ if asked.is_some() => None,
             Status::Waiting => Some((
                 amber,
                 Icon::NewShell,
@@ -1301,7 +1357,7 @@ impl PaddockWindow {
             )),
             _ => None,
         };
-        let flagged = banner.is_some();
+        let flagged = banner.is_some() || asked.is_some();
         // ↩ sends the reply when the agent takes one.
         let open_pane = match reading.status {
             Status::Failed => "Open pane",
@@ -1339,27 +1395,7 @@ impl PaddockWindow {
                             div().text_size(ui.px(12.0)).text_color(dim).child(detail)
                         })),
                 )
-                .child(
-                    div()
-                        .id("inbox-open-prompt")
-                        .flex_shrink_0()
-                        .h(ui.px(26.0))
-                        .px(ui.px(10.0))
-                        .flex()
-                        .items_center()
-                        .rounded(ui.px(7.0))
-                        .bg(ink)
-                        .text_color(ground)
-                        .text_size(ui.px(12.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .whitespace_nowrap()
-                        .cursor_pointer()
-                        .hover(|style| style.opacity(0.9))
-                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                            this.open_inbox_pane(window, cx)
-                        }))
-                        .child(open_pane),
-                )
+                .child(self.inbox_way_there(open_pane, ink, ui, cx))
         });
         let note = |words: String| {
             div()
@@ -1557,6 +1593,218 @@ impl PaddockWindow {
                 .refused
                 .map(|why| div().text_size(ui.px(12.0)).text_color(amber).child(why)),
         );
-        column.child(header).child(body).child(foot)
+        column
+            // Too small a window cuts off the foot, which only says why there is no box.
+            .when(asked.is_some(), |column| column.overflow_hidden())
+            .child(header)
+            .children(asked)
+            .child(body)
+            .child(foot)
+    }
+
+    /// The button in a banner of colour `ink` that opens the agent's pane.
+    fn inbox_way_there(
+        &self,
+        label: &'static str,
+        ink: Hsla,
+        ui: &UiFont,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let (ground, _) = self.inbox_grounds();
+        div()
+            .id("inbox-open-prompt")
+            .debug_selector(|| "inbox-open-prompt".into())
+            .flex_shrink_0()
+            .h(ui.px(26.0))
+            .px(ui.px(10.0))
+            .flex()
+            .items_center()
+            .rounded(ui.px(7.0))
+            .bg(ink)
+            .text_color(ground)
+            .text_size(ui.px(12.0))
+            .font_weight(FontWeight::SEMIBOLD)
+            .whitespace_nowrap()
+            .cursor_pointer()
+            .hover(|style| style.opacity(0.9))
+            .on_click(
+                cx.listener(|this, _: &ClickEvent, window, cx| this.open_inbox_pane(window, cx)),
+            )
+            .child(label)
+    }
+
+    /// `code` in lines no wider than `width`, a longer one folded.
+    fn folded(&self, code: &str, width: Pixels, size: Pixels, cx: &gpui::App) -> String {
+        let font = mono_font(&self.template);
+        let mut wrapper = cx.text_system().line_wrapper(font, size);
+        let mut folded = String::new();
+        for line in code.trim().lines() {
+            let mut from = 0;
+            let parts = [LineFragment::text(line)];
+            for fold in wrapper.wrap_line(&parts, width, Default::default()) {
+                folded.push_str(&line[from..fold.ix]);
+                folded.push('\n');
+                from = fold.ix;
+            }
+            folded.push_str(&line[from..]);
+            folded.push('\n');
+        }
+        folded
+    }
+
+    /// What a waiting agent asks, since `since`, over its last reply (P5-222): each question with
+    /// the answers it offers, only to be read, or the command to approve. More than there is room
+    /// for scrolls in it, over the way to its pane, which stays.
+    fn inbox_asked(
+        &self,
+        asked: &Asked,
+        since: f64,
+        (width, height): (f32, f32),
+        ui: &UiFont,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let text = self.fg(|t| t.agents_text);
+        let dim = self.fg(|t| t.agents_dim);
+        let amber = self.fg(|t| t.agents_yellow);
+        let before = SIDE + AVATAR + GAP;
+        let icon = footer_icon::SIZE;
+        let beside = before + REPLY_END + 2.0 * ASKED_X + icon + ASKED_GAP;
+        let over = height - ui.scale(HEAD);
+        let most = (over - ui.scale(FOOT + REPLY_LEFT)).max(over.min(ui.scale(ASKED_LEAST)));
+        let questions = asked
+            .asks
+            .iter()
+            .enumerate()
+            .map(|(at, (question, options))| {
+                div()
+                    .debug_selector(|| format!("inbox-question-{at}"))
+                    .flex_shrink_0()
+                    .flex()
+                    .flex_col()
+                    .gap(ui.px(6.0))
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(amber)
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .line_clamp(QUESTION_LINES)
+                            .child(question.clone()),
+                    )
+                    .when(!options.is_empty(), |asked| {
+                        let options = options.iter().map(|option| {
+                            div()
+                                .max_w_full()
+                                .px(ui.px(8.0))
+                                .py(ui.px(1.0))
+                                .rounded(ui.px(10.0))
+                                .border_1()
+                                .border_color(amber.opacity(0.28))
+                                .text_size(ui.px(12.0))
+                                .text_color(text)
+                                .child(option.clone())
+                        });
+                        asked.child(div().flex().flex_wrap().gap(ui.px(6.0)).children(options))
+                    })
+            });
+        let code = asked.code.as_ref().map(|code| {
+            let size = ui.px(COMMAND_TEXT);
+            let folded = self.folded(code, px(width - ui.scale(beside)), size, cx);
+            let (lines, more) = overview::command_lines(&folded, COMMAND_LINES);
+            let end = lines.len().saturating_sub(1);
+            let lines = lines.into_iter().enumerate().map(|(at, line)| {
+                let cut = asked.cut && more == 0 && at == end;
+                div()
+                    .debug_selector(|| format!("inbox-command-{at}"))
+                    .min_h(ui.px(COMMAND_TEXT * COMMAND_LINE))
+                    .child(format!("{line}{}", if cut { "…" } else { "" }))
+            });
+            div()
+                .flex_shrink_0()
+                .font(mono_font(&self.template))
+                .text_size(size)
+                .line_height(relative(COMMAND_LINE))
+                .whitespace_nowrap()
+                .text_color(text)
+                .children(lines)
+                .when(more > 0, |code| {
+                    let s = if more == 1 { "" } else { "s" };
+                    code.child(
+                        div()
+                            .debug_selector(|| "inbox-command-more".into())
+                            .text_color(dim)
+                            .child(format!("+{more} line{s}")),
+                    )
+                })
+        });
+        let small = |words: &'static str| {
+            div()
+                .flex_shrink_0()
+                .text_size(ui.px(12.0))
+                .text_color(dim)
+                .child(words)
+        };
+        div()
+            .debug_selector(|| "inbox-asked".into())
+            .flex_shrink_0()
+            .flex()
+            .items_start()
+            .gap(ui.px(ASKED_GAP))
+            .ml(ui.px(before))
+            .mr(ui.px(REPLY_END))
+            .mt(ui.px(2.0))
+            .mb(ui.px(10.0))
+            .px(ui.px(ASKED_X))
+            .py(ui.px(10.0))
+            .rounded(ui.px(10.0))
+            .bg(amber.opacity(0.10))
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .mt(ui.px(2.0))
+                    .child(footer_icon::icon(Icon::NewShell, amber, ui.scale(1.0))),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    // Without the banner's own edges and the room around it.
+                    .max_h(px(most - ui.scale(32.0)))
+                    .flex()
+                    .flex_col()
+                    .gap(ui.px(8.0))
+                    .child(
+                        div()
+                            // Another time it waits is read from its top.
+                            .id(("inbox-asked", since.to_bits()))
+                            .flex_shrink(1.0)
+                            .min_h(px(0.0))
+                            .overflow_y_scroll()
+                            .flex()
+                            .flex_col()
+                            .gap(ui.px(10.0))
+                            .children(questions)
+                            .children(code),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .gap(ui.px(ASKED_GAP))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .flex()
+                                    .flex_col()
+                                    .when(asked.cut, |words| {
+                                        words.child(small("Incomplete — all of it is in the pane."))
+                                    })
+                                    .child(small("Prompts can only be answered there.")),
+                            )
+                            .child(self.inbox_way_there("Open pane ↩", amber, ui, cx)),
+                    ),
+            )
     }
 }
