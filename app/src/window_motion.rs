@@ -26,11 +26,11 @@ fn same_popup(a: Popup, b: Popup) -> bool {
     matches!((a, b), (Popup::Split(_), Popup::Split(_))) || a == b
 }
 
-/// Whether `popup` dims the window: it rises within the dimming, which stays where it is.
+/// Whether `popup` dims the window, or covers it: it rises within that, which stays where it is.
 fn dims(popup: Popup) -> bool {
     matches!(
         popup,
-        Popup::Palette | Popup::NewTask | Popup::NewAgent | Popup::RemoteAgent
+        Popup::Palette | Popup::NewTask | Popup::NewAgent | Popup::RemoteAgent | Popup::Overview
     )
 }
 
@@ -70,6 +70,7 @@ pub(super) struct Leaving {
     new_agent: Option<Entity<NewAgentView>>,
     remote_agent: Option<Entity<RemoteAgentView>>,
     send: Option<send_panel::SendPanel>,
+    overview: Option<overview_page::Open>,
 }
 
 /// The tab on show, as far as a pane growing or the rim sliding goes: its machine, where it is
@@ -434,6 +435,7 @@ impl PaddockWindow {
             new_agent: self.new_agent.clone(),
             remote_agent: self.remote_agent.clone(),
             send: self.send.take(),
+            overview: self.overview.take(),
         };
         self.motion.leave(kept, Instant::now());
     }
@@ -456,6 +458,7 @@ impl PaddockWindow {
         self.motion.frame = now;
         let still = crate::reduce_motion::on();
         self.motion.popup(self.popup, still, now);
+        self.cover_sidebars(cx);
         self.motion
             .sides(self.collapsed, self.right.open, still, now);
         let ids: Vec<u64> = self.workspace.tabs.iter().map(|tab| tab.id).collect();
@@ -711,6 +714,7 @@ impl PaddockWindow {
         std::mem::swap(&mut self.new_agent, &mut kept.new_agent);
         std::mem::swap(&mut self.remote_agent, &mut kept.remote_agent);
         std::mem::swap(&mut self.send, &mut kept.send);
+        std::mem::swap(&mut self.overview, &mut kept.overview);
     }
 }
 
@@ -734,6 +738,7 @@ mod tests {
             new_agent: None,
             remote_agent: None,
             send: None,
+            overview: None,
         }
     }
 

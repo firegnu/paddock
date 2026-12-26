@@ -12,7 +12,7 @@ use crate::{
     activity_view::{self, ActivityView, Folded},
     agents::{Folds, Panel, Spell, Status},
     attention,
-    card::{self, Card, Click, Ink, Line, Pick, Preview, Tone},
+    card::{self, Brand, Card, Click, Ink, Line, Pick, Preview, Tone},
     corral::{Agent, Client, Poller, Replies, Role},
     fonts::UiFont,
     footer_icon::{self, Icon, Pose},
@@ -700,6 +700,8 @@ pub struct Sidebar {
     /// This machine is the one on show: its active pane's agent is what the user sees, and a
     /// new reply there is read. Another machine's, waiting, reads nothing (DESIGN §13 P5-90).
     on_show: bool,
+    /// The Overview lies over the panes: a reply there is not seen (P5-216).
+    covered: bool,
     /// Every agent open in this window's panes.
     here: Vec<String>,
     /// Written `~` in directories.
@@ -829,6 +831,7 @@ impl Sidebar {
             machines: Vec::new(),
             selected: None,
             on_show,
+            covered: false,
             here: Vec::new(),
             note: None,
             collapsed: false,
@@ -901,6 +904,11 @@ impl Sidebar {
         if !on_show && self.note.as_ref().is_some_and(|note| note.offer.is_some()) {
             self.note = None;
         }
+    }
+
+    /// Whether the Overview lies over the window (P5-216).
+    pub fn set_covered(&mut self, covered: bool) {
+        self.covered = covered;
     }
 
     /// Collapsed to the strip, or expanded.
@@ -2199,7 +2207,7 @@ impl Sidebar {
                 self.read_at = Some(now);
                 self.listed_at = Some(began);
             }
-            let looking = looking_at(self.selected.as_deref(), self.on_show);
+            let looking = looking_at(self.selected.as_deref(), self.on_show && !self.covered);
             if let Ok(agents) = &update
                 && let Some(voice) = crate::voice_ui::reading(cx)
             {
@@ -3980,86 +3988,99 @@ fn avatar(
     (ground, hovered): (Hsla, Hsla),
     group: &SharedString,
 ) -> gpui::Stateful<Div> {
-    let color = kind_color(theme, card);
-    let (mark, tile) = original_mark(ui, card, color, (AVATAR, AVATAR_RADIUS))
-        .unwrap_or_else(|| (kind_mark(ui, card, color, CARD_NAME_SIZE), false));
     let crown = card.controller.then(|| {
-        let accent = hsla(theme.fg(|t| t.agents_accent), 1.0);
-        div()
-            .absolute()
+        crown_disc(theme, ui, ground)
             .left(ui.px(-CROWN_LEFT))
             .top(ui.px(-CROWN_TOP))
-            .size(ui.px(CROWN_PAD))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(ui.px(CROWN_PAD_RADIUS))
-            .bg(ground)
             .group_hover(group.clone(), move |style| style.bg(hovered))
-            .child(crate::crown::crown(accent, Some(accent), ui.scale(CROWN)))
     });
-    div()
+    face(theme, ui, (card.brand.as_ref(), &card.name), AVATAR)
         .id("avatar")
-        .relative()
-        .flex_shrink_0()
-        .size(ui.px(AVATAR))
         .mt(px(1.0))
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(ui.px(AVATAR_RADIUS))
-        .when(!tile, |avatar| avatar.bg(color.opacity(AVATAR_TINT)))
-        .child(mark)
         .children(crown)
         .child(badge)
 }
 
-/// The kind's original from this machine in a square `(side, radius)`, as the avatar and the
-/// strip's tile draw it, and whether it fills the square: one that brings its own ground does,
-/// one without (pi's logo) is drawn `AVATAR_PICTURE` tall for the square's tint to frame it.
-/// `None` without an original.
+/// The square of an avatar, `side` points: the kind's mark on its tint, with everything in the
+/// card's proportions. The Overview's lines have it smaller (P5-216).
+pub(crate) fn face(
+    theme: &Theme,
+    ui: &UiFont,
+    (brand, name): (Option<&Brand>, &str),
+    side: f32,
+) -> Div {
+    let part = side / AVATAR;
+    let color = kind_color(theme, brand);
+    let sizes = (side, AVATAR_RADIUS * part, AVATAR_PICTURE * part);
+    let (mark, tile) = original_mark(ui, brand, color, sizes).unwrap_or_else(|| {
+        let sizes = (AVATAR_ICON * part, CARD_NAME_SIZE * part);
+        (kind_mark(ui, (brand, name), color, sizes), false)
+    });
+    div()
+        .relative()
+        .flex_shrink_0()
+        .size(ui.px(side))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(ui.px(AVATAR_RADIUS * part))
+        .when(!tile, |face| face.bg(color.opacity(AVATAR_TINT)))
+        .child(mark)
+}
+
+/// A controller's crown on a disc of `ground`, to be placed on its avatar's top corner.
+pub(crate) fn crown_disc(theme: &Theme, ui: &UiFont, ground: Hsla) -> Div {
+    let accent = hsla(theme.fg(|t| t.agents_accent), 1.0);
+    div()
+        .absolute()
+        .size(ui.px(CROWN_PAD))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(ui.px(CROWN_PAD_RADIUS))
+        .bg(ground)
+        .child(crate::crown::crown(accent, Some(accent), ui.scale(CROWN)))
+}
+
+/// The kind's original from this machine in a square `(side, radius, picture)`, as an avatar
+/// draws it, and whether it fills the square: one that brings its own ground does, one without
+/// (pi's logo) is drawn `picture` tall for the square's tint to frame it. `None` without an
+/// original.
 fn original_mark(
     ui: &UiFont,
-    card: &Card,
+    brand: Option<&Brand>,
     color: Hsla,
-    (side, radius): (f32, f32),
+    (side, radius, picture): (f32, f32, f32),
 ) -> Option<(AnyElement, bool)> {
-    let icon = card
-        .brand
-        .as_ref()
+    let icon = brand
         .and_then(|brand| kind_icon::of(&brand.kind))
         .filter(|icon| icon.original())?;
     Some(if icon.tile() {
         (icon.render_tile(ui.px(side), ui.px(radius)), true)
     } else {
-        (icon.render(ui.px(AVATAR_PICTURE), color), false)
+        (icon.render(ui.px(picture), color), false)
     })
 }
 
-/// The colour of a card's kind, dim for an agent of no known kind.
-fn kind_color(theme: &Theme, card: &Card) -> Hsla {
-    let kind: Pick = card
-        .brand
-        .as_ref()
-        .map_or(|t| t.agents_dim, |brand| brand.color);
+/// The colour of an agent's kind, dim for one of no known kind.
+fn kind_color(theme: &Theme, brand: Option<&Brand>) -> Hsla {
+    let kind: Pick = brand.map_or(|t| t.agents_dim, |brand| brand.color);
     hsla(theme.fg(kind), 1.0)
 }
 
 /// The kind's icon in `color`, as the avatar and the strip's tile draw it, or for a kind without
-/// one the name's letter, `letter` points.
-fn kind_mark(ui: &UiFont, card: &Card, color: Hsla, letter: f32) -> AnyElement {
-    match card
-        .brand
-        .as_ref()
-        .and_then(|brand| kind_icon::of(&brand.kind))
-    {
-        Some(icon) => icon.render(ui.px(AVATAR_ICON), color).into_any_element(),
+/// one the name's letter, `(icon, letter)` points.
+fn kind_mark(
+    ui: &UiFont,
+    (brand, name): (Option<&Brand>, &str),
+    color: Hsla,
+    (icon, letter): (f32, f32),
+) -> AnyElement {
+    match brand.and_then(|brand| kind_icon::of(&brand.kind)) {
+        Some(kind) => kind.render(ui.px(icon), color).into_any_element(),
         None => {
             // The short name before it was cut to fit.
-            let short = card
-                .name
-                .split_once('/')
-                .map_or(card.name.as_str(), |(_, s)| s);
+            let short = name.split_once('/').map_or(name, |(_, s)| s);
             div()
                 .text_size(ui.px(letter))
                 .font_weight(FontWeight::SEMIBOLD)
@@ -4610,14 +4631,17 @@ impl RenderOnce for Tile {
         let grounds = self.grounds;
         let tip = self.tip;
         let accent = hsla(theme.fg(|t| t.agents_accent), 1.0);
-        let color = kind_color(theme, card);
+        let brand = card.brand.as_ref();
+        let color = kind_color(theme, brand);
         let mark = card
             .brand
             .as_ref()
             .and_then(|brand| kind_icon::of(&brand.kind))
             .filter(|icon| icon.original())
             .map(|icon| icon.render(ui.px(TILE_ORIGINAL), color))
-            .unwrap_or_else(|| kind_mark(&ui, card, color, TILE_SIZE));
+            .unwrap_or_else(|| {
+                kind_mark(&ui, (brand, &card.name), color, (AVATAR_ICON, TILE_SIZE))
+            });
         let ground = if card.selected {
             grounds.tile_selected
         } else {

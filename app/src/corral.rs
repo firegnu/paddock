@@ -54,6 +54,107 @@ pub struct Agent {
     /// What its pen can do, from `corral status` (ranch R57b: `steer`); empty from `corral ls` and
     /// an older corral.
     pub capabilities: serde_json::Map<String, Value>,
+    /// The agent that ran `corral start` for it (ranch R60); none when a person did, or from an
+    /// older corral.
+    #[serde(deserialize_with = "known")]
+    pub started_by: Option<StartedBy>,
+    /// What it asks while it waits, from `corral status`.
+    #[serde(deserialize_with = "known")]
+    pub questions: Option<Questions>,
+    /// The shell command it wants approved while it waits, from `corral status`.
+    #[serde(deserialize_with = "known")]
+    pub command: Option<Command>,
+}
+
+/// Who started an agent. corral gives its instance too, which paddock has no use for: a controller
+/// started again keeps its agents (DESIGN §13 P5-216).
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct StartedBy {
+    pub name: String,
+}
+
+/// The questions an agent asks, as much of them as corral kept.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct Questions {
+    pub items: Vec<Question>,
+    /// corral cut them short.
+    #[serde(default)]
+    pub truncated: bool,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Question {
+    pub header: String,
+    pub question: String,
+    pub options: Vec<Choice>,
+}
+
+/// An answer a question offers.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct Choice {
+    pub label: String,
+}
+
+/// A shell command waiting for approval, as much of it as corral kept.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct Command {
+    pub text: String,
+    /// corral cut it short.
+    #[serde(default)]
+    pub truncated: bool,
+}
+
+/// What agents have done in the last day, as `corral history` says (ranch R61), those that have
+/// ended since among them.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct History {
+    /// The time there as it answered.
+    pub now: f64,
+    pub agents: Vec<Run>,
+}
+
+/// One run of an agent, from its start to its end: started again under its name, it has another.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Run {
+    pub name: String,
+    pub instance: Option<String>,
+    pub cwd: Option<String>,
+    pub labels: serde_json::Map<String, Value>,
+    #[serde(deserialize_with = "known")]
+    pub started_by: Option<StartedBy>,
+    pub started: Option<f64>,
+    /// None while it runs.
+    pub ended: Option<f64>,
+    /// One after another, the oldest first.
+    pub segments: Vec<Segment>,
+}
+
+/// A state a run was in, and from when to when; no end while it still is.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct Segment {
+    pub state: String,
+    pub start: f64,
+    pub end: Option<f64>,
+}
+
+/// Why there is no history.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoHistory {
+    /// That corral is from before it had any: asking again is no use.
+    Old,
+    Failed,
+}
+
+/// A field for show only: `null`, or a shape paddock does not know, is as if it were left out, and
+/// never makes the whole answer unreadable.
+fn known<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    Ok(serde_json::from_value(Value::deserialize(deserializer)?).ok())
 }
 
 /// A field that is there, `null` or not: told apart from one left out, which `#[serde(default)]`
@@ -246,6 +347,23 @@ impl Client {
             text: value.get("text")?.as_str()?.to_owned(),
             at: value.get("at").and_then(Value::as_f64),
         })
+    }
+
+    /// What agents have done since `since`, Unix seconds there (DESIGN §13 P5-216):
+    /// `corral history --since <since>`.
+    pub fn history(&self, since: f64, cancel: &AtomicBool) -> Result<History, NoHistory> {
+        let since = format!("{since:.0}");
+        let args = ["history", "--since", &since];
+        let output = self
+            .output(&args, Duration::from_secs(15), cancel)
+            .map_err(|_| NoHistory::Failed)?;
+        let said: Value = serde_json::from_slice(&output.stdout).map_err(|_| NoHistory::Failed)?;
+        if said["error"] == "usage" {
+            return Err(NoHistory::Old);
+        }
+        checked(&args, output.status.success(), said)
+            .and_then(|said| Ok(serde_json::from_value(said)?))
+            .map_err(|_| NoHistory::Failed)
     }
 
     /// Sends `text` to `name` as the Inbox's reply box has it (DESIGN §13 P5-87):

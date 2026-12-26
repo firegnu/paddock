@@ -167,6 +167,8 @@ enum Popup {
     RemoteAgent,
     /// A terminal's selection to send to an agent, from the selection's bar (P5-148c).
     Send,
+    /// Every agent at a glance, over the whole window (P5-216).
+    Overview,
 }
 
 /// What dragging the divider carries: nothing, only that it is the divider.
@@ -346,6 +348,7 @@ enum Spot {
 enum CapsulePart {
     Split,
     Search,
+    Overview,
     Right,
 }
 
@@ -540,18 +543,18 @@ const TAB_STACK: f32 = TAB_BADGE.icon / tab_stack::CARD;
 /// What a command palette row's hover brightens: this name on each row.
 const PALETTE_ROW: &str = "palette-row";
 /// The title bar's `+`; and its capsule at the right end (P5-171 rework 2, P5-173): its height and
-/// corners, the two buttons either side of Search, and the line between its parts. The capsule has
-/// no ring now, so its parts take the room the ring had, the lines drawn over their edges and
-/// taking no room; unscaled.
+/// corners, the buttons either side of Search (the Overview's took its room from Search, P5-216),
+/// and the line between its parts. The capsule has no ring now, so its parts take the room the ring
+/// had, the lines drawn over their edges and taking no room; unscaled.
 const BAR_BUTTON: f32 = 28.0;
 const CAPSULE_HEIGHT: f32 = 28.0;
 const CAPSULE_RADIUS: f32 = 8.0;
 const CAPSULE_SIDE: f32 = 31.0;
-const CAPSULE_SEARCH: f32 = 208.0;
+const CAPSULE_SEARCH: f32 = 177.0;
 const CAPSULE_RULE: f32 = 1.0;
 const CAPSULE_RULE_HEIGHT: f32 = 14.0;
-/// The capsule across as drawn, unscaled: its three parts.
-const CAPSULE: f32 = 2.0 * CAPSULE_SIDE + CAPSULE_SEARCH;
+/// The capsule across as drawn, unscaled: its four parts.
+const CAPSULE: f32 = 3.0 * CAPSULE_SIDE + CAPSULE_SEARCH;
 /// The room between the title bar's tabs and buttons, and at either end of the part after the
 /// sidebar; unscaled.
 const BAR_GAP: f32 = 4.0;
@@ -1363,6 +1366,9 @@ pub struct PaddockWindow {
     chooser: Chooser,
     /// The panel sending a terminal's selection to an agent while it is open (P5-148c).
     send: Option<send_panel::SendPanel>,
+    /// The Overview while it is open, and the task files as last read for it (P5-216).
+    overview: Option<overview_page::Open>,
+    task_files: crate::overview::Files,
     /// The Kanban tab's task dialog while it is open.
     new_task: Option<Entity<TaskDialog>>,
     /// The New Agent panel, kept with what was typed while it is closed, until it starts an agent.
@@ -1466,6 +1472,8 @@ mod join;
 mod moving;
 #[path = "window_orbit.rs"]
 mod orbit;
+#[path = "window_overview.rs"]
+mod overview_page;
 #[path = "window_send.rs"]
 mod send_panel;
 #[path = "window_signals.rs"]
@@ -1599,6 +1607,8 @@ impl PaddockWindow {
             inbox: inbox_panel::Inbox::default(),
             chooser: Chooser::default(),
             send: None,
+            overview: None,
+            task_files: Default::default(),
             new_task: None,
             new_agent: None,
             remote_agent: None,
@@ -1759,6 +1769,9 @@ impl PaddockWindow {
         // bell too, drawn again only when what they say changed.
         cx.observe_in(sidebar, window, |this, _, window, cx| {
             this.sync_inbox(window, cx);
+            if this.popup == Some(Popup::Overview) {
+                cx.notify();
+            }
             if !this.machines.is_empty() {
                 let said = (this.machine_tabs(cx), this.rung_elsewhere(cx));
                 if said != this.switcher_said {
@@ -2869,6 +2882,12 @@ impl PaddockWindow {
             return;
         }
         self.tabs.scroll_to_item(self.workspace.active_tab);
+        // Over the panes, the Overview keeps the keyboard (P5-216).
+        if let Some(focus) = self.overview_focus() {
+            window.focus(&focus, cx);
+            self.sync(cx);
+            return;
+        }
         let active = self.workspace.active_pane();
         if let Some(view) = self.panes.get(&active) {
             let focus: FocusHandle = view.read(cx).focus_handle(cx);
@@ -3962,7 +3981,8 @@ impl PaddockWindow {
                 | Popup::Overflow
                 | Popup::NewAgent
                 | Popup::RemoteAgent
-                | Popup::Send,
+                | Popup::Send
+                | Popup::Overview,
             )
             | None => {
                 return;
@@ -4756,6 +4776,9 @@ impl PaddockWindow {
             Popup::Send => self
                 .send_panel(window, cx)
                 .map(IntoElement::into_any_element),
+            Popup::Overview => self
+                .overview_panel(window, cx)
+                .map(IntoElement::into_any_element),
             popup => Some(self.chooser_panel(popup, window, cx).into_any_element()),
         }
     }
@@ -5454,8 +5477,8 @@ impl PaddockWindow {
             .child(panel.child(cover()))
     }
 
-    /// The title bar's right end: the split button, Search and the right sidebar's switch in one
-    /// capsule, a faint line between its parts (P5-171 rework 2, design A). The part under the
+    /// The title bar's right end: the split button, Search, the Overview (P5-216) and the right
+    /// sidebar's switch in one capsule, a faint line between its parts (P5-171 rework 2, design A). The part under the
     /// mouse, or lit, fills whole and the lines either side of it give way. Since P5-173 it is cut
     /// from the selected tab's joined ground, whole and unringed, so it reads as the same stuff as
     /// the tab, over the material and in full screen alike; it drops with the tabs and the `+` to
@@ -5479,8 +5502,9 @@ impl PaddockWindow {
         let upwards = |part: CapsulePart| hovered == Some(part);
         let between_split =
             !(split_lit || upwards(CapsulePart::Split) || upwards(CapsulePart::Search));
+        let between_overview = !(upwards(CapsulePart::Search) || upwards(CapsulePart::Overview));
         let between_right =
-            !(right_lit || upwards(CapsulePart::Right) || upwards(CapsulePart::Search));
+            !(right_lit || upwards(CapsulePart::Right) || upwards(CapsulePart::Overview));
         let line = move || {
             div()
                 .flex_shrink_0()
@@ -5491,6 +5515,7 @@ impl PaddockWindow {
         };
         let split = self.split_button(cx);
         let search = self.search_button(cx);
+        let overview = self.overview_button(cx);
         let right = self.right_button(cx);
         let drop = bar_drop(&ui, self.pet.is_some());
         div()
@@ -5507,6 +5532,8 @@ impl PaddockWindow {
             .child(self.capsule_part(CapsulePart::Split, CAPSULE_SIDE, &ui, split, cx))
             .when(between_split, |capsule| capsule.child(line()))
             .child(self.capsule_part(CapsulePart::Search, CAPSULE_SEARCH, &ui, search, cx))
+            .when(between_overview, |capsule| capsule.child(line()))
+            .child(self.capsule_part(CapsulePart::Overview, CAPSULE_SIDE, &ui, overview, cx))
             .when(between_right, |capsule| capsule.child(line()))
             .child(self.capsule_part(CapsulePart::Right, CAPSULE_SIDE, &ui, right, cx))
     }
@@ -5525,6 +5552,7 @@ impl PaddockWindow {
             .id(match part {
                 CapsulePart::Split => "capsule-split",
                 CapsulePart::Search => "capsule-search",
+                CapsulePart::Overview => "capsule-overview",
                 CapsulePart::Right => "capsule-right",
             })
             .flex_shrink_0()
@@ -5552,6 +5580,39 @@ impl PaddockWindow {
             self.capsule_hover = next;
             cx.notify();
         }
+    }
+
+    /// The way into the Overview, between Search and the right sidebar's switch (P5-216).
+    fn overview_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let ui = UiFont::get(cx);
+        let highlight = self.capsule_grounds().1;
+        let tip = BarTip {
+            text: "Overview".into(),
+            keys: menu::keys(&menu::ShowOverview).concat(),
+            size: ui.px(11.5),
+            color: self.fg(|t| t.agents_text),
+            dim: self.fg(|t| t.agents_dim),
+            background: hsla(self.theme.bg(|t| t.agents_bg), 1.0),
+            border: self.fg(|t| t.agents_rule),
+        };
+        div()
+            .id("overview-button")
+            .flex()
+            .items_center()
+            .justify_center()
+            .size_full()
+            .cursor_pointer()
+            .hover(move |style| style.bg(highlight))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .tooltip(move |_, cx| cx.new(|_| tip.clone()).into())
+            .child(footer_icon::icon(
+                Icon::Overview,
+                self.fg(|t| t.muted),
+                ui.scale(1.0),
+            ))
+            .on_click(
+                cx.listener(|this, _: &ClickEvent, window, cx| this.toggle_overview(window, cx)),
+            )
     }
 
     /// The right sidebar's switch, the last part of the title bar's capsule; lit while the
@@ -6871,6 +6932,7 @@ impl PaddockWindow {
     /// Closes the open chooser, list or palette and gives the keys back to the active pane, or to
     /// the Browser's page when it had them as the popup opened.
     fn close_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let back = self.overview_back();
         self.let_go(None);
         self.popup = None;
         self.palette = None;
@@ -6882,6 +6944,9 @@ impl PaddockWindow {
             self.browser
                 .update(cx, |browser, cx| browser.give_back(window, cx));
             cx.notify();
+        } else if let Some(back) = back {
+            window.focus(&back, cx);
+            self.sync(cx);
         } else {
             self.focus_active(window, cx);
         }
@@ -8070,6 +8135,9 @@ impl Render for PaddockWindow {
             .on_action(cx.listener(|this, _: &menu::ShowAttention, window, cx| {
                 this.toggle_inbox(window, cx)
             }))
+            .on_action(cx.listener(|this, _: &menu::ShowOverview, window, cx| {
+                this.toggle_overview(window, cx)
+            }))
             // Only while this Mac has a voice hub: the menu's item is off otherwise (P5-209).
             .when(self.local_sidebar().read(cx).has_hub(), |root| {
                 root.on_action(cx.listener(|this, _: &menu::ShowVoiceHub, _, cx| {
@@ -8297,6 +8365,138 @@ mod tests {
                 crate::view::tests::check_bar_click(view, window_cx);
             }
         }
+    }
+
+    /// Opened over a split with agents listed, the Overview takes the keyboard whatever goes on
+    /// behind it; Esc, ⌘⇧O and ⌘W give it back to the pane that had it and leave the panes be; and
+    /// an agent chosen in it by the keys opens in a pane (P5-216). In a child process, as the test
+    /// above.
+    #[gpui::test]
+    fn the_overview_gives_the_keyboard_and_the_panes_back(cx: &mut gpui::TestAppContext) {
+        const CHILD: &str = "PADDOCK_OVERVIEW_TEST";
+        if std::env::var_os(CHILD).is_none() {
+            use std::os::unix::fs::PermissionsExt;
+            let dir = std::env::temp_dir().join(format!("paddock-overview-{}", std::process::id()));
+            std::fs::create_dir(&dir).unwrap();
+            let corral = dir.join("corral");
+            std::fs::write(
+                &corral,
+                r#"#!/bin/sh
+case "$1 $2" in
+"ls "*) echo '{"ok":true,"agents":[{"name":"p/main"},{"name":"p/dev"},{"name":"q/main"}]}' ;;
+"status p/main") echo '{"ok":true,"kind":"claude","state":"working","labels":{"role":"controller"},"title":"Merging"}' ;;
+"status p/dev") echo '{"ok":true,"kind":"codex","state":"blocked","started_by":{"name":"p/main","instance":"i"},"command":{"text":"cargo test","truncated":true}}' ;;
+"status q/main") echo '{"ok":true,"kind":"pi","state":"idle","labels":{"role":"controller"}}' ;;
+"history --since") echo "{\"ok\":true,\"now\":$(date +%s),\"agents\":[
+{\"name\":\"p/main\",\"started\":$(($(date +%s) - 9000)),\"segments\":[{\"state\":\"working\",\"start\":$(($(date +%s) - 9000)),\"end\":$(($(date +%s) - 60))},{\"state\":\"idle\",\"start\":$(($(date +%s) - 60)),\"end\":null}]},
+{\"name\":\"p/old\",\"labels\":{\"task\":\"P1\"},\"started_by\":{\"name\":\"p/main\"},\"started\":$(($(date +%s) - 5000)),\"ended\":$(($(date +%s) - 3000)),\"segments\":[{\"state\":\"blocked\",\"start\":$(($(date +%s) - 5000)),\"end\":$(($(date +%s) - 3000))}]}]}" ;;
+*) echo '{"ok":true}' ;;
+esac
+"#,
+            )
+            .unwrap();
+            std::fs::set_permissions(&corral, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let result = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "window::tests::the_overview_gives_the_keyboard_and_the_panes_back",
+                    "--nocapture",
+                ])
+                .env(CHILD, &corral)
+                .env("HOME", &dir)
+                .env("XDG_STATE_HOME", dir.join("state"))
+                .env("PATH", format!("{}:/usr/bin:/bin", dir.display()))
+                .current_dir(&dir)
+                .output()
+                .unwrap();
+            std::fs::remove_dir_all(&dir).unwrap();
+            assert!(
+                result.status.success(),
+                "{}\n{}",
+                String::from_utf8_lossy(&result.stdout),
+                String::from_utf8_lossy(&result.stderr),
+            );
+            return;
+        }
+        cx.update(|cx| cx.bind_keys(menu::bindings()));
+        let config = Config {
+            mascot_enabled: false,
+            ..Config::default()
+        };
+        let options = Options {
+            corral: std::env::var(CHILD).unwrap(),
+            ..crate::view::tests::shell_options()
+        };
+        let (root, cx) = cx.add_window_view(|window, cx| {
+            let mut root = PaddockWindow::new(
+                &config,
+                Theme::from_config(&config).unwrap(),
+                options,
+                NewShell {
+                    program: "/bin/cat".into(),
+                    cwd: "/".into(),
+                    instance: String::new(),
+                    ctl_problem: None,
+                },
+                (Store::skip(None), None),
+                window,
+                cx,
+            );
+            let pane = root.workspace.split(Direction::Right, Shown::Shell);
+            let view = root.view(pane, crate::view::tests::shell_options().launch, window, cx);
+            root.panes.insert(pane, view);
+            root.focus_active(window, cx);
+            root
+        });
+        // corral is read on a thread of its own.
+        let listed = Instant::now();
+        while root.read_with(cx, |root, cx| {
+            let agents = &root.sidebar.read(cx).panel().agents;
+            agents.iter().filter(|a| a.state.is_some()).count() < 3
+        }) {
+            assert!(
+                listed.elapsed() < Duration::from_secs(20),
+                "agents never read"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+            cx.executor().advance_clock(Duration::from_millis(100));
+            cx.run_until_parked();
+        }
+        let panes = |cx: &mut gpui::VisualTestContext| {
+            root.read_with(cx, |root, _| {
+                let tab = root.workspace.tab();
+                (tab.panes(), tab.active, root.workspace.tabs.len())
+            })
+        };
+        let focused = |cx: &mut gpui::VisualTestContext| cx.update(|window, cx| window.focused(cx));
+        let (before, had) = (panes(cx), focused(cx).expect("the active pane's"));
+        for close in ["escape", "cmd-shift-o", "cmd-w"] {
+            cx.simulate_keystrokes("cmd-shift-o");
+            root.update_in(cx, |root, window, cx| {
+                assert_eq!(root.popup, Some(Popup::Overview));
+                // As when an agent behind it ends.
+                root.focus_active(window, cx);
+            });
+            cx.run_until_parked();
+            let open = root.read_with(cx, |root, _| root.overview_focus());
+            assert_eq!(focused(cx), open);
+            assert_ne!(focused(cx).as_ref(), Some(&had));
+            cx.simulate_keystrokes(close);
+            assert_eq!(root.read_with(cx, |root, _| root.popup), None, "{close}");
+            assert_eq!(focused(cx).as_ref(), Some(&had), "{close}");
+            assert_eq!(panes(cx), before, "{close}");
+        }
+        // ↵ with nobody chosen, and ⌘↵ on one without a task file, do nothing.
+        cx.simulate_keystrokes("cmd-shift-o enter down down cmd-enter");
+        assert_eq!(
+            root.read_with(cx, |root, _| root.popup),
+            Some(Popup::Overview)
+        );
+        cx.simulate_keystrokes("enter");
+        root.read_with(cx, |root, _| {
+            assert_eq!(root.popup, None);
+            assert_eq!(root.workspace.active_agent(), Some("p/dev"));
+        });
     }
 
     #[test]
