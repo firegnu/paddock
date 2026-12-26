@@ -211,12 +211,17 @@ fn asking(ask: &overview::Ask) -> Asking {
     }
 }
 
-/// `row`'s line: a controller goes by its repository's name, `lead`; another by its task, by its own
+/// `row`'s line: a controller goes by its repository's name, `lead`, and says what it does, for its
+/// session keeps the title it began with; another goes by its task, by its own
 /// name where that is what it is `called`, or without a task by its name and `place`, where it is.
 fn line(row: &overview::Row, lead: &str, called: &str, place: &str) -> Line {
     let named = |name: String| (name, false, row.topic.clone().unwrap_or_default());
     let (name, task, title) = match &row.id {
-        _ if !lead.is_empty() => named(lead.to_owned()),
+        // What it replied stands under its name.
+        _ if !lead.is_empty() && row.state == State::Reply => {
+            (lead.to_owned(), false, String::new())
+        }
+        _ if !lead.is_empty() => (lead.to_owned(), false, row.now.clone()),
         // Another machine's task files are not read: its name, and the machine.
         Some(id) if row.who.machine.is_some() => (id.clone(), true, format!("{}{place}", row.name)),
         Some(id) if called != id => (called.to_owned(), false, row.title.clone()),

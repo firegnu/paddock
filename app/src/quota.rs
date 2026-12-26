@@ -262,6 +262,17 @@ impl Span {
         self.used_percent.filter(|_| now < end)
     }
 
+    /// The models it is for: `Gemini`.
+    fn models(&self) -> Option<&str> {
+        let group = self.group.as_deref()?;
+        let mut words = [" Models", " models"].into_iter();
+        Some(
+            words
+                .find_map(|word| group.strip_suffix(word))
+                .unwrap_or(group),
+        )
+    }
+
     /// `5 hours`, `Gemini, week`.
     fn name(&self) -> String {
         let count = |minutes: f64, one: f64| (minutes % one == 0.0).then_some(minutes / one);
@@ -278,13 +289,8 @@ impl Span {
                 .unwrap_or_else(|| many(minutes, "minute"))
         });
         let long = long.unwrap_or_else(|| self.id.clone());
-        match &self.group {
-            Some(group) => {
-                let models = [" Models", " models"];
-                let group = models.iter().find_map(|word| group.strip_suffix(word));
-                let group = group.or(self.group.as_deref()).unwrap_or_default();
-                format!("{group}, {long}")
-            }
+        match self.models() {
+            Some(models) => format!("{models}, {long}"),
             None => {
                 let mut letters = long.chars();
                 let first = letters.next().map(|first| first.to_ascii_uppercase());
@@ -302,7 +308,9 @@ fn percent(used: f64) -> u32 {
     }
 }
 
-/// The one of `spans` with the most used, of those as full the one that starts again first.
+/// The one of `spans` that counts: with the most used, of those as full the one that starts again
+/// first. Models are used up until all of theirs that is has started again; of more than one
+/// group of them it is the first to be back.
 fn fullest(name: &'static str, spans: &[Span], now: f64, offset: fn(i64) -> i64) -> Limit {
     // The clock today, and after that the day; `whole` with the clock as well.
     let when = |time: f64, whole: bool| {
@@ -334,10 +342,22 @@ fn fullest(name: &'static str, spans: &[Span], now: f64, offset: fn(i64) -> i64)
         .iter()
         .filter_map(|span| Some((span, span.used(now)?)));
     let resets = |span: &Span| span.resets_at.unwrap_or(f64::INFINITY);
-    let most = known.min_by(|(a, used_a), (b, used_b)| {
-        used_b
-            .total_cmp(used_a)
-            .then(resets(a).total_cmp(&resets(b)))
+    let mut groups: Vec<_> = spans.iter().map(|span| &span.group).collect();
+    groups.sort();
+    groups.dedup();
+    let out = groups.iter().filter_map(|group| {
+        let own = known.clone().filter(|(span, _)| span.group == **group);
+        own.filter(|(_, used)| percent(*used) == 100)
+            .max_by(|(a, _), (b, _)| resets(a).total_cmp(&resets(b)))
+    });
+    let some_left = out.clone().count() < groups.len();
+    let back = out.min_by(|(a, _), (b, _)| resets(a).total_cmp(&resets(b)));
+    let most = back.or_else(|| {
+        known.min_by(|(a, used_a), (b, used_b)| {
+            used_b
+                .total_cmp(used_a)
+                .then(resets(a).total_cmp(&resets(b)))
+        })
     });
     let Some((span, used)) = most else {
         return Limit {
@@ -351,6 +371,7 @@ fn fullest(name: &'static str, spans: &[Span], now: f64, offset: fn(i64) -> i64)
         LOW.. => Level::Low,
         _ => Level::Plenty,
     };
+    let models = span.models().filter(|_| back.is_some() && some_left);
     let back = span.resets_at.map(|time| when(time, false));
     let back = back.unwrap_or_default();
     let age = now - span.at;
@@ -364,6 +385,7 @@ fn fullest(name: &'static str, spans: &[Span], now: f64, offset: fn(i64) -> i64)
     };
     Limit {
         name,
+        models: models.unwrap_or_default().to_owned(),
         level,
         old,
         used: Some((used / 100.0).clamp(0.0, 1.0) as f32),
@@ -444,6 +466,8 @@ pub enum Level {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Limit {
     pub name: &'static str,
+    /// The models that are used up while others of its own are left: `Gemini`.
+    pub models: String,
     pub level: Level,
     /// The number is more than an hour old.
     pub old: bool,
@@ -464,6 +488,14 @@ pub struct Limit {
 }
 
 impl Limit {
+    /// What it goes by: `Claude`, or `agy Gemini` when only those models are used up.
+    pub fn label(&self) -> String {
+        match &*self.models {
+            "" => self.name.to_owned(),
+            models => format!("{} {models}", self.name),
+        }
+    }
+
     /// Known as an amount of money, which has no line.
     pub fn is_money(&self) -> bool {
         self.used.is_none() && self.level != Level::Unknown
@@ -478,7 +510,11 @@ pub fn used_up(limits: &[Limit]) -> Vec<(String, String)> {
             "" => ".".into(),
             back => format!(" until {back}."),
         };
-        (format!("{} is used up", limit.name), until)
+        let who = match &*limit.models {
+            "" => format!("{} is used up", limit.name),
+            models => format!("{}’s {models} models are used up", limit.name),
+        };
+        (who, until)
     })
     .collect()
 }

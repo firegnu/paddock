@@ -2311,16 +2311,7 @@ impl PaddockWindow {
         let dimmer = self.fg(|t| t.agents_dimmer);
         let first = div().flex().items_baseline().gap(ui.px(11.0));
         let first = match name {
-            Some(name) => first
-                .child(self.overview_name(name, !idle, plan.room, ui))
-                .children(row.topic.as_ref().map(|topic| {
-                    div()
-                        .min_w(px(0.0))
-                        .truncate()
-                        .text_size(ui.px(if plan.room.lines > 0 { 14.5 } else { 13.5 }))
-                        .text_color(text)
-                        .child(topic.clone())
-                })),
+            Some(name) => first.child(self.overview_name(name, !idle, plan.room, ui)),
             None => first
                 .text_size(ui.px(if plan.room.lines > 0 { 14.0 } else { 13.5 }))
                 .line_height(ui.px(22.0))

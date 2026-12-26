@@ -457,7 +457,7 @@ impl PanelView {
             .text_size(ui.px(12.5))
             .whitespace_nowrap()
             .font_features(even())
-            .child(div().w(ui.px(70.0)).child(limit.name));
+            .child(div().min_w(ui.px(70.0)).child(limit.label()));
         let amount = div()
             .text_color(quota_view::tone(theme, limit))
             .child(limit.amount.clone());
