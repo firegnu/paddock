@@ -21,7 +21,7 @@ use std::collections::HashSet;
 
 /// The window the mock-up is drawn for, and the most the page grows in a larger one.
 const DRAWN: (f32, f32) = (1440.0, 880.0);
-const GROWN: f32 = 1.4;
+const GROWN: f32 = 1.15;
 /// How often what the agents have done is read again while the page is open.
 const EVERY: Duration = Duration::from_secs(60);
 
@@ -89,6 +89,8 @@ const FADE: f32 = 34.0;
 /// may take before it scrolls, so that the lines keep some room.
 const CARDS: usize = 2;
 const ASKS_MOST: f32 = 0.42;
+/// The most lines of a command, and of a question, on a card.
+const COMMAND_LINES: usize = 3;
 
 /// How much room the lines take: a controller's, and with one line of words under its name; an
 /// agent's; the room between groups; and how many lines of its reply a controller has at most.
@@ -442,13 +444,27 @@ impl<'a> Plan<'a> {
     }
 }
 
+/// The lines of a command a card shows, and how many more there are: all of it is in the pane.
+fn command_lines(code: &str) -> (Vec<&str>, usize) {
+    let mut lines: Vec<&str> = code.trim().lines().collect();
+    let more = lines.len().saturating_sub(COMMAND_LINES);
+    lines.truncate(COMMAND_LINES);
+    (lines, more)
+}
+
 /// How tall what waits is about, unscaled, the room above it with it.
 fn asks_height(asks: &[Ask]) -> f32 {
     match asks.len() {
         0 => 0.0,
         1..=CARDS => {
             let most = asks.iter().map(|ask| ask.asks.len()).max().unwrap_or(1);
-            146.0 + 70.0 * most.saturating_sub(1) as f32
+            let code = asks.iter().filter_map(|ask| ask.code.as_deref());
+            let rows = code.map(|code| {
+                let (lines, more) = command_lines(code);
+                lines.len() + usize::from(more > 0)
+            });
+            let rows = rows.max().unwrap_or(1);
+            146.0 + 70.0 * most.saturating_sub(1) as f32 + 18.0 * rows.saturating_sub(1) as f32
         }
         many => 38.0 + 36.0 * many as f32,
     }
@@ -1568,15 +1584,36 @@ impl PaddockWindow {
                 });
                 // With the last question, the command and the way to the pane.
                 let code = ask.code.as_ref().filter(|_| at == last).map(|code| {
+                    let (lines, more) = command_lines(code);
+                    // One alone wraps; of several each is cut at the edge.
+                    let alone = lines.len() == 1;
+                    let end = lines.len().saturating_sub(1);
+                    let lines = lines.into_iter().enumerate().map(|(nth, line)| {
+                        let cut = ask.cut && more == 0 && nth == end;
+                        div()
+                            .map(|row| match alone {
+                                true => row
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .line_clamp(COMMAND_LINES),
+                                false => row.truncate(),
+                            })
+                            .child(format!("{line}{}", if cut { "…" } else { "" }))
+                    });
                     div()
+                        .w_full()
                         .min_w(px(0.0))
                         .font(mono_font(&self.template))
                         .text_size(ui.px(12.5))
                         .text_color(tone)
-                        .child(if ask.cut {
-                            format!("{code}…")
-                        } else {
-                            code.clone()
+                        .children(lines)
+                        .when(more > 0, |code| {
+                            let s = if more == 1 { "" } else { "s" };
+                            code.child(
+                                div()
+                                    .text_color(tone.opacity(0.7))
+                                    .child(format!("+{more} line{s}")),
+                            )
                         })
                 });
                 div()
@@ -1587,6 +1624,9 @@ impl PaddockWindow {
                             .text_size(ui.px(18.0))
                             .line_height(relative(1.35))
                             .text_color(self.fg(|t| t.bright))
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .line_clamp(COMMAND_LINES)
                             .child(question.clone()),
                     )
                     .child(
@@ -2464,10 +2504,10 @@ mod tests {
         for (width, height, grown) in [
             (1440.0, 880.0, 1.0),
             (1000.0, 1200.0, 1.0),
-            (1728.0, 1100.0, 1.2),
+            (1728.0, 1100.0, 1.15),
             (2560.0, 968.0, 1.1),
-            (2045.0, 1275.0, 1.4),
-            (5120.0, 2880.0, 1.4),
+            (2045.0, 1275.0, 1.15),
+            (5120.0, 2880.0, 1.15),
         ] {
             assert!(
                 (growth(width, height) - grown).abs() < 1e-3,
@@ -2522,11 +2562,11 @@ mod tests {
     fn more_lines_are_first_closer_then_smaller_and_only_then_scroll() {
         let large = (2045.0, 1275.0);
         let fits = |count, agents, window| fit(&page(count, agents), window, 1.0);
-        assert_eq!(fits(3, 0, large), (1.4, 0));
-        assert_eq!(fits(7, 0, large), (1.4, 1));
-        assert_eq!(fits(7, 1, large), (1.4, 2));
-        let (grown, room) = fits(8, 1, large);
-        assert!((grown - 1.2).abs() < 1e-3 && room == 2, "{grown} {room}");
+        assert_eq!(fits(8, 0, large), (1.15, 0));
+        assert_eq!(fits(9, 0, large), (1.15, 1));
+        assert_eq!(fits(9, 1, large), (1.15, 2));
+        let (grown, room) = fits(10, 1, large);
+        assert!((grown - 1.075).abs() < 1e-3 && room == 2, "{grown} {room}");
         assert_eq!(fits(11, 1, large), (1.0, 2));
         assert_eq!(fits(60, 1, large), (1.0, 2));
         // In a window as drawn for, there is no smaller; a larger font takes room as growing does.
@@ -2547,6 +2587,29 @@ mod tests {
             cut: false,
         }];
         assert_eq!(fit(&waits, DRAWN, 1.0), (1.0, 1));
+    }
+
+    #[test]
+    fn a_card_shows_three_lines_of_a_command_and_says_how_many_more() {
+        let long = (1..=41).map(|n| format!("line {n}\n")).collect::<String>();
+        let long = format!("\n{long}");
+        assert_eq!(
+            command_lines(&long),
+            (vec!["line 1", "line 2", "line 3"], 38)
+        );
+        assert_eq!(command_lines("a\nb\nc\n"), (vec!["a", "b", "c"], 0));
+        assert_eq!(command_lines("cargo test"), (vec!["cargo test"], 0));
+        let ask = |code: &str| Ask {
+            who: None,
+            label: String::new(),
+            error: false,
+            time: String::new(),
+            asks: Vec::new(),
+            code: Some(code.into()),
+            cut: false,
+        };
+        assert_eq!(asks_height(&[ask("cargo test")]), 146.0);
+        assert_eq!(asks_height(&[ask(&long)]), 146.0 + 3.0 * 18.0);
     }
 
     #[test]
