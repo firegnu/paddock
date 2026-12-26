@@ -1018,12 +1018,13 @@ impl PaddockWindow {
                 })
             })
             .collect();
-        overview::page(
+        overview::page_with(
             here.panel(),
             here.read_error(),
             past(None),
             &away,
             &self.task_files,
+            &self.looks.pictures(),
             now(),
         )
     }
@@ -1505,20 +1506,28 @@ impl PaddockWindow {
         ui: &UiFont,
         cx: &mut Context<Self>,
     ) -> Option<Stateful<Div>> {
+        let button = div()
+            .id(("overview-ask-open", index))
+            .flex_shrink_0()
+            .px(ui.px(14.0))
+            .py(ui.px(4.0))
+            .rounded(ui.px(14.0))
+            .bg(self.ask_tone(ask))
+            .cursor_pointer()
+            .hover(|style| style.opacity(0.88))
+            .text_size(ui.px(12.5))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(hsla(self.theme.bg(|t| t.agents_bg), 1.0));
+        if let Some((folder, _)) = ask.look.clone() {
+            let look = cx.listener(move |this, _: &ClickEvent, window, cx| {
+                cx.stop_propagation();
+                this.open_look(&folder, window, cx)
+            });
+            return Some(button.child("Look").on_click(look));
+        }
         let who = ask.who.clone()?;
         Some(
-            div()
-                .id(("overview-ask-open", index))
-                .flex_shrink_0()
-                .px(ui.px(14.0))
-                .py(ui.px(4.0))
-                .rounded(ui.px(14.0))
-                .bg(self.ask_tone(ask))
-                .cursor_pointer()
-                .hover(|style| style.opacity(0.88))
-                .text_size(ui.px(12.5))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(hsla(self.theme.bg(|t| t.agents_bg), 1.0))
+            button
                 .child("Open pane")
                 .on_click(self.overview_go(who, cx)),
         )
@@ -1550,6 +1559,12 @@ impl PaddockWindow {
                         .text_size(ui.px(12.5))
                         .text_color(self.fg(|t| t.agents_text))
                         .child(option.clone())
+                });
+                let small = ask.look.as_ref().map(|(_, small)| {
+                    div()
+                        .text_size(ui.px(12.5))
+                        .text_color(self.fg(|t| t.agents_dim))
+                        .child(small.clone())
                 });
                 // With the last question, the command and the way to the pane.
                 let code = ask.code.as_ref().filter(|_| at == last).map(|code| {
@@ -1587,6 +1602,7 @@ impl PaddockWindow {
                                     .flex_wrap()
                                     .gap(ui.px(8.0))
                                     .children(options)
+                                    .children(small)
                                     .children(code),
                             )
                             .children(button.take_if(|_| at == last)),
@@ -1636,6 +1652,7 @@ impl PaddockWindow {
             Some(((text, _), rest)) => (text.clone(), format!("+{} more", rest.len())),
             None => Default::default(),
         };
+        let more = ask.look.as_ref().map_or(more, |(_, small)| small.clone());
         let code = ask.code.as_ref().map(|code| {
             // One line: the whole of it, its line breaks as spaces.
             let line = code.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -2521,6 +2538,7 @@ mod tests {
         assert_eq!(fit(&waits, DRAWN, 1.0), (1.0, 0));
         waits.asks = vec![Ask {
             who: None,
+            look: None,
             label: String::new(),
             error: false,
             time: String::new(),

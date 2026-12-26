@@ -19,7 +19,8 @@ impl PaddockWindow {
         };
         let now = now();
         let panels = (0..self.seats.len()).map(|seat| self.parts(seat).0.read(cx).panel());
-        let needs = panels.map(|panel| overview::needs_you(panel, now)).sum();
+        let needs: usize = panels.map(|panel| overview::needs_you(panel, now)).sum();
+        let needs = needs + self.looks.pictures().len();
         let unread = self.local_sidebar().read(cx).read_error().is_some();
         menubar_item::show(menubar::icon(needs, unread), cx);
         if open {
@@ -59,6 +60,7 @@ impl PaddockWindow {
                 let who = (who.machine.clone(), who.name.clone());
                 self.open_pane_of(who, window, cx);
             }
+            Go::Look(folder) => self.open_look(folder, window, cx),
             Go::More | Go::Overview => {
                 if self.popup != Some(Popup::Overview) {
                     self.toggle_overview(window, cx);

@@ -112,7 +112,7 @@ impl PanelView {
     /// The child of the scrolled list that is the `at`th way.
     fn child_of(&self, at: usize) -> usize {
         let panel = &self.look.panel;
-        let deaf = panel.asks.iter().filter(|ask| ask.who.is_none()).count();
+        let deaf = panel.asks.iter().filter(|ask| ask.go().is_none()).count();
         let asks = panel.asks.len() - deaf;
         let replies = panel.replies.len();
         let headed = |some: bool| usize::from(some);
@@ -253,8 +253,8 @@ impl PanelView {
                     .text_color(tone)
                     .child(code.clone())
             }));
-        match &ask.who {
-            Some(who) => self.way(card, Go::Agent(who.clone()), tone.opacity(0.19), cx),
+        match ask.go() {
+            Some(go) => self.way(card, go, tone.opacity(0.19), cx),
             None => card,
         }
     }

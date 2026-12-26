@@ -21,6 +21,7 @@ use crate::{
     layout::{self, Axis, Direction, Node, PaneId, Placement, Shown, Workspace},
     layout_state::{Board, Content, Layout, Store, WindowSize},
     local_only::{self, Ask, Only, Step},
+    look_view::LookView,
     menu,
     motion::{self, HoverMotion},
     new_agent::{self, Place, Started},
@@ -169,6 +170,8 @@ enum Popup {
     Send,
     /// Every agent at a glance, over the whole window (P5-216).
     Overview,
+    /// The pictures from before and after a change, over the dimmed window (P5-221).
+    Look,
 }
 
 /// What dragging the divider carries: nothing, only that it is the divider.
@@ -1316,6 +1319,9 @@ pub struct PaddockWindow {
     menubar_titles: Option<(crate::overview::Wanted, Task<()>)>,
     /// The Kanban tab's task dialog while it is open.
     new_task: Option<Entity<TaskDialog>>,
+    /// The pictures on show, and all there is to look at (P5-221).
+    look: Option<Entity<LookView>>,
+    looks: look_part::Looks,
     /// The New Agent panel, kept with what was typed while it is closed, until it starts an agent.
     new_agent: Option<Entity<NewAgentView>>,
     /// The New Agent dialog for another machine (P5-124), kept while it starts an agent there after
@@ -1413,6 +1419,8 @@ mod ctl;
 mod inbox_panel;
 #[path = "window_join.rs"]
 mod join;
+#[path = "window_look.rs"]
+mod look_part;
 #[path = "window_menubar.rs"]
 mod menubar_part;
 #[path = "window_motion.rs"]
@@ -1558,6 +1566,8 @@ impl PaddockWindow {
             menubar_titles: None,
             task_files: Default::default(),
             new_task: None,
+            look: None,
+            looks: look_part::Looks::new(cx),
             new_agent: None,
             remote_agent: None,
             spots: Rc::default(),
@@ -2958,6 +2968,7 @@ impl PaddockWindow {
                 cx.notify();
             }
             // What the Kanban Loop says changed: the Inbox and the bell take it (P5-106).
+            KanbanEvent::Look(folder) => self.open_look(folder, window, cx),
             KanbanEvent::Loop => {
                 self.sync_inbox(window, cx);
                 cx.notify();
@@ -3541,6 +3552,10 @@ impl PaddockWindow {
             let light = theme.is_light();
             pet.update(cx, |pet, _| pet.set_light(light));
         }
+        if let Some(view) = &self.look {
+            let theme = theme.clone();
+            view.update(cx, |view, cx| view.set_theme(theme, cx));
+        }
         if let Some(view) = &self.new_task {
             view.update(cx, |view, cx| view.set_theme(theme, cx));
         }
@@ -3937,7 +3952,8 @@ impl PaddockWindow {
                 | Popup::NewAgent
                 | Popup::RemoteAgent
                 | Popup::Send
-                | Popup::Overview,
+                | Popup::Overview
+                | Popup::Look,
             )
             | None => {
                 return;
@@ -4721,6 +4737,10 @@ impl PaddockWindow {
                     .into_any_element()
             }),
             Popup::NewTask => self.new_task.clone().map(|view| {
+                view.update(cx, |view, _| view.set_rise(rise));
+                view.into_any_element()
+            }),
+            Popup::Look => self.look.clone().map(|view| {
                 view.update(cx, |view, _| view.set_rise(rise));
                 view.into_any_element()
             }),
@@ -6910,6 +6930,7 @@ impl PaddockWindow {
         self.palette = None;
         self.chooser = Chooser::default();
         self.send = None;
+        self.look = None;
         self.new_task = None;
         self.forget_inbox();
         if self.browser.read(cx).owner() == Owner::Page {
@@ -7970,6 +7991,7 @@ impl Render for PaddockWindow {
             mono: mono_font(&self.template),
             agents: self.local_sidebar().read(cx).seen(),
             corral: self.template.corral.clone(),
+            looks: self.looks.ids(),
         };
         let cairn = cairn_view::Frame {
             cwd: follow.as_ref().map(|f| f.cwd.clone()),

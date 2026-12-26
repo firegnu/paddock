@@ -155,11 +155,27 @@ pub struct Block {
     pub rows: Vec<Row>,
 }
 
+/// Pictures waiting to be looked at (P5-221).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pictures {
+    /// Where they are, which tells them from others.
+    pub folder: PathBuf,
+    /// `P5-219 in paddock`.
+    pub label: String,
+    /// Since when, in seconds.
+    pub since: f64,
+    pub line: String,
+    /// How many there are, or what is the matter.
+    pub small: String,
+}
+
 /// Someone waiting for the user.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Ask {
-    /// The agent; `None` when corral itself cannot be read.
+    /// The agent; `None` when corral itself cannot be read, and for pictures.
     pub who: Option<Who>,
+    /// The pictures to look at, by their folder, and the smaller words about them (P5-221).
+    pub look: Option<(PathBuf, String)>,
     pub label: String,
     /// It stopped with an error, rather than waiting.
     pub error: bool,
@@ -709,6 +725,7 @@ impl Source<'_> {
                 let command = agent.command.as_ref().filter(|_| !error);
                 let ask = Ask {
                     who: Some(self.who(agent)),
+                    look: None,
                     label: label(agent),
                     error,
                     time: self.time(agent),
@@ -909,6 +926,20 @@ pub fn page(
     files: &Files,
     now: f64,
 ) -> Page {
+    page_with(here, error, past, away, files, &[], now)
+}
+
+/// [`page`], and the `pictures` waiting to be looked at among those waiting: listed, and counted in
+/// the sentence (P5-221).
+pub fn page_with(
+    here: &Panel,
+    error: Option<&str>,
+    past: Option<&Past>,
+    away: &[Away],
+    files: &Files,
+    pictures: &[Pictures],
+    now: f64,
+) -> Page {
     let none = Files::new();
     let local = Source {
         machine: None,
@@ -961,9 +992,29 @@ pub fn page(
             });
         }
     }
+    for look in pictures {
+        let age = (now - look.since).max(0.0);
+        all.push(Counted {
+            state: State::Waiting,
+            age: Some(age),
+            name: look.label.clone(),
+        });
+        let ask = Ask {
+            who: None,
+            look: Some((look.folder.clone(), look.small.clone())),
+            label: look.label.clone(),
+            error: false,
+            time: short_time(Some(age)),
+            asks: vec![(look.line.clone(), Vec::new())],
+            code: None,
+            cut: false,
+        };
+        asks.push((age, ask));
+    }
     asks.sort_by(|(a, _), (b, _)| b.total_cmp(a));
     let unread = error.map(|error| Ask {
         who: None,
+        look: None,
         label: "corral".into(),
         error: true,
         time: String::new(),
