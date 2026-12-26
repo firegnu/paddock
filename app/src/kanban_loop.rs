@@ -468,7 +468,12 @@ pub fn look(
             .all(|a| !matches!(a.status, Status::Working | Status::Waiting));
         // Only the time all is quiet counts: from the latest of the handing over, the nudge and
         // the last change of state of the controller and of its developers (user 10-20).
-        if controller.status == Status::Idle && quiet {
+        // Seen only substitutes Paused for a failed turn. Both are idle to corral.
+        if matches!(
+            controller.status,
+            Status::Idle | Status::Failed | Status::Paused
+        ) && quiet
+        {
             let from = [Some(sent.at), sent.nudged, controller.since]
                 .into_iter()
                 .chain(developers.iter().map(|a| a.since))
@@ -981,6 +986,9 @@ mod tests {
             }
         );
         assert!(stuck.needs_you());
+        // A turn that stopped with an error is still idle for the loop.
+        let failed = main(Status::Failed, 900.0);
+        assert_eq!(at(&lp, &facts, &[failed], 1_900.0), stuck);
         // Working is never stuck, however long.
         let working = main(Status::Working, 1_000.0);
         assert!(matches!(

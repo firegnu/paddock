@@ -1983,7 +1983,11 @@ impl Seen {
                 .get("task")
                 .and_then(|v| v.as_str())
                 .map(str::to_owned),
-            status,
+            status: if status == Status::Failed && agent.paused {
+                Status::Paused
+            } else {
+                status
+            },
             said_done: status == Status::Idle
                 && reply.is_some_and(|reply| reply.trim_end().ends_with("DONE")),
             since: agent.state_started,
@@ -2301,7 +2305,8 @@ pub fn board(facts: &Facts, agents: &[Seen], now: f64) -> Board {
                 .then(|| facts.lines.get(&task.id).copied())
                 .flatten(),
             draft: false,
-            needs_you: task.asks.is_some() || doer.is_some_and(|a| a.status == Status::Waiting),
+            needs_you: task.asks.is_some()
+                || doer.is_some_and(|a| matches!(a.status, Status::Waiting | Status::Failed)),
             asks: task.asks.clone(),
             waits: waiting(task).filter(|_| column == Column::Queued),
             dropped: facts
@@ -2557,6 +2562,19 @@ mod tests {
             priority: Priority::Medium,
             problems: Vec::new(),
         }
+    }
+
+    #[test]
+    fn a_failed_agent_needs_the_user_even_if_its_last_reply_ended_in_done() {
+        let facts = Facts {
+            tasks: vec![bare("P1-1", None)],
+            ..Default::default()
+        };
+        let mut agent = crate::corral::Agent::default();
+        agent.labels.insert("task".into(), "P1-1".into());
+        let failed = Seen::of(&agent, Status::Failed, Some("Earlier reply. DONE"));
+        let board = board(&facts, &[failed], 1_000.0);
+        assert!(board.cards(Column::InProgress)[0].needs_you);
     }
 
     #[test]

@@ -161,7 +161,7 @@ fn toggle<T: PartialEq>(list: &mut Vec<T>, item: T) {
 /// An agent's last reply as the Inbox shows it.
 pub struct Said<'a> {
     pub reply: &'a Reply,
-    /// Read in the spell the agent is in now, rather than kept from one before.
+    /// Read in this spell and, if the turn failed, known to be from this turn.
     pub current: bool,
 }
 
@@ -172,6 +172,7 @@ pub struct Spell {
     pub name: String,
     instance: Option<String>,
     since: Option<u64>,
+    pub(crate) failed: bool,
 }
 
 impl Spell {
@@ -180,6 +181,7 @@ impl Spell {
             name: a.name.clone(),
             instance: a.instance.clone(),
             since: a.state_started.map(f64::to_bits),
+            failed: a.failed(),
         }
     }
 }
@@ -187,6 +189,7 @@ impl Spell {
 /// For the same instance, before looking at the agent marks the reply read.
 pub(crate) fn new_reply(old: &Agent, a: &Agent) -> bool {
     a.state.as_deref() == Some("idle")
+        && !a.failed()
         && (old.state.as_deref() == Some("working")
             || (a.turn_started.is_some() && a.turn_started != old.turn_started))
 }
@@ -200,6 +203,8 @@ impl Panel {
                     self.unread.remove(&a.name);
                     self.last.remove(&a.name);
                     self.first_seen.insert(a.name.clone(), now);
+                } else if a.failed() {
+                    self.unread.remove(&a.name);
                 } else if new_reply(old, a) {
                     self.unread.insert(a.name.clone());
                 }
@@ -366,7 +371,11 @@ impl Panel {
     /// The spell an idle or waiting agent is in; `None` in any other state. A waiting agent's card
     /// shows its question; the Inbox shows what it said before asking.
     pub(crate) fn spell(&self, a: &Agent, now: f64) -> Option<Spell> {
-        matches!(self.status(a, now), Status::Idle | Status::Waiting).then(|| Spell::new(a))
+        matches!(
+            self.status(a, now),
+            Status::Idle | Status::Failed | Status::Waiting
+        )
+        .then(|| Spell::new(a))
     }
 
     /// The spells whose reply is still to be asked for, now taken as asked: each is asked once,
@@ -415,7 +424,12 @@ impl Panel {
         if let Some(reply) = current {
             return Some(Said {
                 reply,
-                current: true,
+                // On failure corral may still return the previous turn's reply.
+                current: !a.failed()
+                    || reply
+                        .at
+                        .zip(a.turn_started)
+                        .is_some_and(|(at, start)| at > start),
             });
         }
         let (instance, reply) = self.last.get(&a.name)?;
@@ -608,7 +622,7 @@ impl Panel {
                     if self.by_name {
                         std::cmp::Ordering::Equal
                     } else {
-                        self.shown(a, now).cmp(&self.shown(b, now))
+                        self.shown(a, now).rank().cmp(&self.shown(b, now).rank())
                     }
                 })
                 .then_with(|| a.name.cmp(&b.name))
@@ -646,6 +660,7 @@ impl Panel {
             Some("blocked") => Status::Waiting,
             Some("working") => Status::Working,
             Some("starting") => Status::Starting,
+            Some("idle") if a.failed() => Status::Failed,
             Some("idle") => Status::Idle,
             Some("exited") => Status::Exited,
             _ => Status::Unknown,
@@ -653,8 +668,7 @@ impl Panel {
     }
 
     /// The status the cards show and sort by: `Paused` in place of what a paused agent was
-    /// doing, unless it failed or exited. Everything else (the Kanban, Attention) reads
-    /// [`Self::status`], the state as corral gives it.
+    /// doing, unless it is unreadable or exited.
     pub fn shown(&self, a: &Agent, now: f64) -> Status {
         match self.status(a, now) {
             status @ (Status::Error | Status::Exited) => status,
@@ -668,14 +682,25 @@ impl Panel {
 pub enum Status {
     Waiting,
     Error,
+    /// An idle agent whose last turn failed. Unlike an unreadable agent, it can take a reply.
+    Failed,
     Stalled,
     Working,
     Starting,
     Unknown,
     Idle,
-    /// Frozen by `corral pause`: only the cards show it (see [`Panel::shown`]).
+    /// Frozen by `corral pause` (see [`Panel::shown`]).
     Paused,
     Exited,
+}
+
+impl Status {
+    pub(crate) fn rank(self) -> Self {
+        match self {
+            Self::Failed => Self::Error,
+            other => other,
+        }
+    }
 }
 
 pub fn group(name: &str) -> &str {

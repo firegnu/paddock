@@ -28,6 +28,8 @@ impl Kind {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Item {
     pub kind: Kind,
+    /// This error stopped a turn and rings the bell in red (P5-218).
+    pub failed_turn: bool,
     /// The agent to open; `None` for a failed read, which has nothing to open.
     pub agent: Option<String>,
     pub label: String,
@@ -56,17 +58,20 @@ impl Item {
 }
 
 /// How the header's bell looks: quiet with nothing to look at, the accent for new replies only,
-/// amber when an agent waits for a person, is in error or corral cannot be read.
+/// amber for other needs, red when a turn failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Urgency {
     Quiet,
     Replies,
     Needs,
+    Failed,
 }
 
 /// The bell: how many `items` there are, and how urgent the most urgent one is.
 pub fn bell(items: &[Item]) -> (usize, Urgency) {
-    let urgency = if items.iter().any(Item::needs) {
+    let urgency = if items.iter().any(|item| item.failed_turn) {
+        Urgency::Failed
+    } else if items.iter().any(Item::needs) {
         Urgency::Needs
     } else if items.is_empty() {
         Urgency::Quiet
@@ -116,12 +121,15 @@ pub fn capsule(items: &[Item]) -> Option<Capsule> {
     })
 }
 
-/// Why an agent is in error: corral's error for it, or that its protocol is not this one's.
+/// The short reason for an error. Never includes a turn's private message.
 pub fn problem(a: &Agent) -> Option<String> {
     let incompatible = a
         .incompatible
         .then(|| format!("incompatible protocol {}", a.proto.unwrap_or(0)));
-    a.error.clone().or(incompatible)
+    a.error
+        .clone()
+        .or(incompatible)
+        .or_else(|| a.failed().then(|| a.failure_reason().into()))
 }
 
 /// Needs attention first (waiting, then error, then a failed read), then new replies by name;
@@ -132,14 +140,15 @@ pub fn items(panel: &Panel, corral_error: Option<&str>, now: f64) -> Vec<Item> {
         (Status::Waiting, Kind::Waiting),
         (Status::Error, Kind::Error),
     ] {
-        for a in panel
-            .agents
-            .iter()
+        for a in &panel.agents {
             // As the cards show it: a paused agent asks nothing until it is resumed.
-            .filter(|a| panel.shown(a, now) == wanted)
-        {
+            let status = panel.shown(a, now);
+            if status.rank() != wanted {
+                continue;
+            }
             items.push(Item {
                 kind,
+                failed_turn: status == Status::Failed,
                 agent: Some(a.name.clone()),
                 label: a.name.clone(),
                 note: problem(a).unwrap_or_default(),
@@ -149,6 +158,7 @@ pub fn items(panel: &Panel, corral_error: Option<&str>, now: f64) -> Vec<Item> {
     if let Some(error) = corral_error {
         items.push(Item {
             kind: Kind::ReadFailed,
+            failed_turn: false,
             agent: None,
             label: "corral".into(),
             note: error.to_owned(),
@@ -172,6 +182,7 @@ pub fn items(panel: &Panel, corral_error: Option<&str>, now: f64) -> Vec<Item> {
         }
         items.push(Item {
             kind: Kind::Reply,
+            failed_turn: false,
             agent: Some(name.to_owned()),
             label: name.to_owned(),
             note: String::new(),
@@ -272,6 +283,7 @@ mod tests {
         assert_eq!(bell(&[]), (0, Urgency::Quiet));
         let reply = Item {
             kind: Kind::Reply,
+            failed_turn: false,
             agent: Some("p/a".into()),
             label: "p/a".into(),
             note: String::new(),
@@ -288,6 +300,7 @@ mod tests {
     fn machine_capsule_takes_the_most_urgent_kind_counts_all_and_names_each() {
         let item = |kind: Kind| Item {
             kind,
+            failed_turn: false,
             agent: (kind != Kind::ReadFailed).then(|| "p/a".into()),
             label: "p/a".into(),
             note: String::new(),

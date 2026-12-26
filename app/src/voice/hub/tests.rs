@@ -47,6 +47,8 @@ case "$1" in
       echo '{"instance":"one","labels":{"voice":"hub"},"state":"working","capabilities":{"steer":1}}'
     elif test -f question; then
       echo '{"instance":"one","labels":{"voice":"hub"},"state":"idle","state_started":2,"turn_started":1}'
+    elif test -f failed; then
+      echo '{"instance":"one","labels":{"voice":"hub"},"state":"idle","last_event":"StopFailure","state_started":2,"turn_started":1}'
     elif test -f fresh; then
       echo '{"instance":"one","labels":{"voice":"hub"},"state":"idle","state_started":2}'
     else echo '{"labels":{"voice":"hub"},"state":"idle","state_started":0}'; fi ;;
@@ -110,6 +112,35 @@ impl Drop for Fake {
     fn drop(&mut self) {
         fs::remove_dir_all(&self.dir).unwrap();
     }
+}
+
+#[test]
+fn failed_hub_does_not_read_an_old_answer_or_wait_for_playback() {
+    let f = Fake::new("failed");
+    f.mark("failed");
+    let (mut worker, _) = f.worker();
+    let mut reader = Reader::new(worker.enabled_at);
+    worker.reply = reader.hub_reply.clone();
+    let mut panel = Panel::default();
+    let agents = f.client.collect().unwrap();
+    reader.listed(None, &panel, &agents, 2.);
+    panel.absorb(agents, None, 2.);
+    let spell = panel.replies_to_read(2.).pop().unwrap();
+    reader.received(
+        None,
+        &panel,
+        &spell,
+        Some(&"Old answer".to_owned().into()),
+        2.,
+    );
+    let mut speaker = FakeSpeaker::default();
+    reader.poll(&mut speaker, "");
+    assert!(speaker.heard.is_empty());
+    worker.batch(
+        std::iter::once(transcript("再试", Instant::now())),
+        &mut |_| panic!("unexpected wait for playback"),
+    );
+    assert!(f.read("sent").ends_with("再试\n"));
 }
 
 #[test]

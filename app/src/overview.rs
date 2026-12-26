@@ -48,7 +48,7 @@ impl State {
     pub fn of(status: Status, unread: bool) -> Option<State> {
         Some(match status {
             Status::Waiting => State::Waiting,
-            Status::Error => State::Error,
+            Status::Error | Status::Failed => State::Error,
             Status::Stalled => State::Quiet,
             Status::Working | Status::Starting => State::Working,
             Status::Idle | Status::Unknown | Status::Paused if unread => State::Reply,
@@ -691,18 +691,23 @@ impl Source<'_> {
             .filter(|(_, state)| state.tally() == Tally::NeedsYou)
             .map(|(agent, state)| {
                 let error = state == State::Error;
+                let failed = self.panel.shown(agent, self.now) == Status::Failed;
                 let command = agent.command.as_ref().filter(|_| !error);
                 let ask = Ask {
                     who: Some(self.who(agent)),
                     label: label(agent),
                     error,
                     time: self.time(agent),
-                    asks: if error {
+                    asks: if failed {
+                        vec![(agent.failure_reason().into(), Vec::new())]
+                    } else if error {
                         vec![(ERROR.into(), Vec::new())]
                     } else {
                         questions(agent)
                     },
-                    code: if error {
+                    code: if failed {
+                        agent.failure_message()
+                    } else if error {
                         attention::problem(agent)
                     } else {
                         command.map(|command| command.text.clone())

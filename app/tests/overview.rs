@@ -79,6 +79,55 @@ fn owner(agents: Vec<Agent>, name: &str) -> Option<String> {
 }
 
 #[test]
+fn failed_turns_show_the_reason_and_keep_the_message_in_needs_you() {
+    for (category, reason) in [
+        ("limit", "Hit a usage or rate limit"),
+        ("auth", "Sign-in or permission problem"),
+        ("network", "Network problem"),
+        ("server", "Server error"),
+        ("request", "Request rejected"),
+        ("unknown", "Stopped with an error"),
+        ("future", "Stopped with an error"),
+    ] {
+        let failure = json!({"category": category, "message": "Example text", "truncated": true});
+        let a = agent("a/dev", "a", "idle", json!({"failure": failure}));
+        assert!(!format!("{a:?}").contains("Example text"));
+        let page = page(&panel(vec![a]));
+        let row = page.rows().next().unwrap();
+        assert_eq!((row.state, row.now.as_str()), (State::Error, reason));
+        assert_eq!(page.asks[0].asks[0].0, reason);
+        assert_eq!(page.asks[0].code.as_deref(), Some("Example text…"));
+    }
+}
+
+#[test]
+fn older_and_malformed_failures_on_another_machine() {
+    for more in [
+        json!({"last_event": "StopFailure"}),
+        json!({"failure": {"category": 7}}),
+        json!({"failure": false, "last_event": "StopFailure"}),
+    ] {
+        let remote = panel(vec![agent("a/dev", "a", "idle", more)]);
+        let away = Away {
+            name: "office",
+            label: "Office".into(),
+            panel: &remote,
+            past: None,
+        };
+        let page = overview::page(&Panel::default(), None, None, &[away], &Files::new(), NOW);
+        let row = page.rows().next().unwrap();
+        assert_eq!(row.state, State::Error);
+        assert_eq!(row.now, "Stopped with an error");
+        assert_eq!(page.asks[0].code, None);
+    }
+    for more in [json!({}), json!({"failure": null, "last_event": "Stop"})] {
+        let page = page(&panel(vec![agent("a/dev", "a", "idle", more)]));
+        assert_eq!(page.rows().next().unwrap().state, State::Idle);
+        assert!(page.asks.is_empty());
+    }
+}
+
+#[test]
 fn every_agent_that_runs_has_a_line_with_its_state_and_for_how_long() {
     let mut panel = panel(vec![
         agent("a/ask", "a", "blocked", json!({})),
