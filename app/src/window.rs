@@ -8369,7 +8369,8 @@ mod tests {
 
     /// Opened over a split with agents listed, the Overview takes the keyboard whatever goes on
     /// behind it; Esc, ⌘⇧O and ⌘W give it back to the pane that had it and leave the panes be; and
-    /// an agent chosen in it opens in a pane (P5-216). In a child process, as the test above.
+    /// an agent chosen in it by the keys opens in a pane (P5-216). In a child process, as the test
+    /// above.
     #[gpui::test]
     fn the_overview_gives_the_keyboard_and_the_panes_back(cx: &mut gpui::TestAppContext) {
         const CHILD: &str = "PADDOCK_OVERVIEW_TEST";
@@ -8386,6 +8387,9 @@ case "$1 $2" in
 "status p/main") echo '{"ok":true,"kind":"claude","state":"working","labels":{"role":"controller"},"title":"Merging"}' ;;
 "status p/dev") echo '{"ok":true,"kind":"codex","state":"blocked","started_by":{"name":"p/main","instance":"i"},"command":{"text":"cargo test","truncated":true}}' ;;
 "status q/main") echo '{"ok":true,"kind":"pi","state":"idle","labels":{"role":"controller"}}' ;;
+"history --since") echo "{\"ok\":true,\"now\":$(date +%s),\"agents\":[
+{\"name\":\"p/main\",\"started\":$(($(date +%s) - 9000)),\"segments\":[{\"state\":\"working\",\"start\":$(($(date +%s) - 9000)),\"end\":$(($(date +%s) - 60))},{\"state\":\"idle\",\"start\":$(($(date +%s) - 60)),\"end\":null}]},
+{\"name\":\"p/old\",\"labels\":{\"task\":\"P1\"},\"started_by\":{\"name\":\"p/main\"},\"started\":$(($(date +%s) - 5000)),\"ended\":$(($(date +%s) - 3000)),\"segments\":[{\"state\":\"blocked\",\"start\":$(($(date +%s) - 5000)),\"end\":$(($(date +%s) - 3000))}]}]}" ;;
 *) echo '{"ok":true}' ;;
 esac
 "#,
@@ -8482,14 +8486,13 @@ esac
             assert_eq!(focused(cx).as_ref(), Some(&had), "{close}");
             assert_eq!(panes(cx), before, "{close}");
         }
-        cx.simulate_keystrokes("cmd-shift-o");
-        let who = crate::overview::Who {
-            machine: None,
-            name: "p/dev".into(),
-        };
-        root.update_in(cx, |root, window, cx| {
-            root.open_from_overview(&who, window, cx)
-        });
+        // ↵ with nobody chosen, and ⌘↵ on one without a task file, do nothing.
+        cx.simulate_keystrokes("cmd-shift-o enter down down cmd-enter");
+        assert_eq!(
+            root.read_with(cx, |root, _| root.popup),
+            Some(Popup::Overview)
+        );
+        cx.simulate_keystrokes("enter");
         root.read_with(cx, |root, _| {
             assert_eq!(root.popup, None);
             assert_eq!(root.workspace.active_agent(), Some("p/dev"));

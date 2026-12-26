@@ -1,55 +1,107 @@
 //! The Overview (DESIGN §13 P5-216): every agent at a glance over the whole window, by the
-//! approved mock-up (`docs/设计稿/P5-216-总览页/`, A). What it says is `overview.rs`'s; here it opens
-//! and closes as the window's other popups do, gives the keyboard back, and is drawn. It only
+//! approved mock-up (`docs/设计稿/P5-216-总览页/day.html`): a sentence, who waits, and a line for
+//! each agent with its last six hours. What it says is `overview.rs`'s; here it opens and closes
+//! as the window's other popups do, gives the keyboard back, and is laid out and drawn. It only
 //! shows and goes to panes. Nothing of it is drawn or read while it is closed.
 use super::*;
 use crate::{
-    crown::crown,
-    overview::{self, Ask, Away, Block, Files, Page, Row, State, Wanted, Who},
+    activity::local_offset,
+    corral::{Client, NoHistory},
+    overview::{self, Ask, Away, Done, Files, Lane, Page, Past, Row, SPAN, State, Wanted, Who},
     reduce_motion,
-    sidebar::{SPIN_ARC, SPIN_TRACK},
 };
-use gpui::{FontFeatures, Transformation, WeakFocusHandle, percentage, svg};
+use gpui::{BorderStyle, FontFeatures, KeyDownEvent, PaintQuad, WeakFocusHandle, fill, quad};
+use std::collections::HashSet;
 
 /// The window the mock-up is drawn for, and the most the page grows in a larger one.
 const DRAWN: (f32, f32) = (1440.0, 880.0);
 const GROWN: f32 = 1.4;
-/// Sizes of the mock-up, at the base interface size. The page's sides; the blocks' columns.
-const SIDE: f32 = 34.0;
-const COLUMNS: usize = 3;
-const GAP: f32 = 14.0;
-/// A block's room above its heading and round its lines; its heading's lines and the room under
-/// them. All fixed, so the lines from the crown are drawn without measuring.
-const BLOCK_TOP: f32 = 14.0;
-const BLOCK_PAD: f32 = 8.0;
-const HEAD: f32 = 24.0;
-const TOPIC: f32 = 22.0;
-const SUB: f32 = 18.0;
-const HEAD_END: f32 = 11.0;
-/// An agent's lines: the room above, the two of them, the room below; how far in they start.
-const ROW_TOP: f32 = 8.0;
-const ROW_FIRST: f32 = 20.0;
-const ROW_SECOND: f32 = 18.0;
-const ROW: f32 = ROW_TOP + ROW_FIRST + ROW_SECOND + 9.0;
-const INDENT: f32 = 33.0;
-/// The room at the sides of a heading and of an agent's lines; a crown and a state's mark across,
-/// and where the text under either starts.
-const LINE_PAD: f32 = 9.0;
-const CROWN: f32 = 15.0;
-const MARK: f32 = 14.0;
-const UNDER: f32 = 24.0;
-/// The line from a crown: its corner, and a flowing dash and the room after it.
-const CORNER: f32 = 10.0;
-const DASH: f32 = 3.0;
-const DASH_EVERY: f32 = 12.0;
-/// How opaque what a block with nothing going on holds is, and its ground beside another's.
-const RESTING: f32 = 0.84;
-const GROUND: f32 = 0.035;
-const GROUND_RESTING: f32 = 0.018;
-/// How many are listed as cards before they take a line each; and how much of the window what
-/// waits may take before it scrolls, so that the blocks keep some room.
+/// How often what the agents have done is read again while the page is open.
+const EVERY: Duration = Duration::from_secs(60);
+
+// Sizes of the mock-up, at the base interface size.
+/// The room above the sentence, the sentence with the line under it, the room above what waits and
+/// above the lines, and the keys at the foot.
+const ABOVE: f32 = 62.0;
+const SENTENCE: f32 = 72.0;
+const OVER_ASKS: f32 = 24.0;
+const OVER_DAY: f32 = 24.0;
+const FOOT: f32 = 47.0;
+/// The page's sides, a line's inside them, and an agent's further in than its controller's.
+const SIDE: f32 = 40.0;
+const PAD: f32 = 16.0;
+const INDENT: f32 = 22.0;
+/// How much of the page the words of a line take, the room between them and the timeline, and
+/// the timeline's right end from the page's.
+const WORDS: f32 = 0.34;
+const WORDS_GAP: f32 = 30.0;
+const STATUS: f32 = 168.0;
+/// The hours over the lines; the line a repository without a controller, or a machine, has.
+const HOURS: f32 = 44.0;
+const REPOSITORY: f32 = 34.0;
+const MACHINE: f32 = 30.0;
+/// The line from a controller's to an agent's: how far it reaches, and how near to now it
+/// leaves at the latest.
+const FORK: f32 = 34.0;
+const FORK_LAST: f32 = 52.0;
+/// A task that ended, off its controller's line and back: how far each way reaches, how far
+/// under the line it goes, how far under one another they go when they overlap, how tall the
+/// controller's line is at least with one, and how short it is drawn at the least.
+const LOOP: f32 = 26.0;
+const LOOP_DROP: f32 = 21.0;
+const LOOP_EVERY: f32 = 30.0;
+const LOOP_ROOM: f32 = 66.0;
+const LOOP_LEAST: f32 = 12.0;
+/// How thick what a controller did is, an agent, and an ended task; and the thin line.
+const THICK: f32 = 7.0;
+const THINNER: f32 = 5.5;
+const ENDED: f32 = 5.0;
+const THIN: f32 = 1.5;
+/// The light on what goes on now.
+const LIGHT: f32 = 16.0;
+/// What fades out at the lower edge while more is below.
+const FADE: f32 = 34.0;
+
+/// How many wait as cards before they take a line each; and how much of the window what waits
+/// may take before it scrolls, so that the lines keep some room.
 const CARDS: usize = 2;
 const ASKS_MOST: f32 = 0.42;
+
+/// How much room the lines take: a controller's with something under it and by itself, an
+/// agent's, the room between repositories, and how many lines of its reply a controller has.
+#[derive(Debug, PartialEq)]
+struct Room {
+    lead: f32,
+    lone: f32,
+    row: f32,
+    gap: f32,
+    lines: usize,
+}
+
+/// From roomy to tight.
+const ROOMS: [Room; 3] = [
+    Room {
+        lead: 112.0,
+        lone: 92.0,
+        row: 60.0,
+        gap: 22.0,
+        lines: 2,
+    },
+    Room {
+        lead: 80.0,
+        lone: 72.0,
+        row: 54.0,
+        gap: 18.0,
+        lines: 1,
+    },
+    Room {
+        lead: 42.0,
+        lone: 42.0,
+        row: 31.0,
+        gap: 13.0,
+        lines: 0,
+    },
+];
 
 /// The page while it is open.
 pub(super) struct Open {
@@ -58,18 +110,42 @@ pub(super) struct Open {
     /// if both still stand.
     back: Option<WeakFocusHandle>,
     pane: PaneId,
-    /// The agent under the mouse, in the strip or below it.
-    hovered: Option<Who>,
-    blocks: ScrollHandle,
+    /// The agent whose line is lit, by the mouse or by the keys.
+    chosen: Option<Who>,
+    /// The keys chose it: it is to be scrolled into view.
+    reveal: bool,
+    tip: Option<Tip>,
+    day: ScrollHandle,
     /// The tasks whose files were last asked for, and the read.
     wanted: Wanted,
     reading: Option<Task<()>>,
+    /// What each machine's agents have done, `None` for this Mac.
+    pasts: HashMap<Option<String>, Reading>,
 }
 
 impl Open {
     fn lit(&self, who: &Who) -> bool {
-        self.hovered.as_ref() == Some(who)
+        self.chosen.as_ref() == Some(who)
     }
+}
+
+/// What a machine's agents have done, and when to read it again.
+struct Reading {
+    past: Option<Past>,
+    /// Its corral has no history: not asked again while the page is open.
+    old: bool,
+    due: bool,
+    /// The runs listed as last looked: one gone since has just ended.
+    running: HashSet<(String, Option<String>)>,
+    read: Option<Task<()>>,
+}
+
+/// What a stretch under the mouse was, and where to say it: over the lines, unscaled.
+#[derive(Clone, PartialEq)]
+struct Tip {
+    x: f32,
+    y: f32,
+    text: SharedString,
 }
 
 /// How much larger than drawn for the page is in a window `width` by `height`.
@@ -82,103 +158,368 @@ fn even() -> FontFeatures {
     FontFeatures(Arc::new(vec![("tnum".into(), 1)]))
 }
 
-/// How tall a block is, unscaled.
-fn block_height(block: &Block) -> f32 {
-    head_height(block) + ROW * block.rows.len() as f32 + BLOCK_PAD
+/// Where the timeline lies across a page `width` wide.
+#[derive(Clone, Copy, Debug)]
+struct Track {
+    left: f32,
+    now: f32,
 }
 
-/// A block's height above its first agent, unscaled.
-fn head_height(block: &Block) -> f32 {
-    let lines = match &block.lead {
-        Some(lead) => SUB + lead.topic.as_ref().map_or(0.0, |_| TOPIC),
-        None => 0.0,
+impl Track {
+    fn new(width: f32) -> Track {
+        Track {
+            left: words_end(width) + WORDS_GAP,
+            now: width - STATUS,
+        }
+    }
+
+    /// The place `ago` seconds before now; the left end for longer ago than it shows.
+    fn at(&self, ago: f64) -> f32 {
+        self.now - (self.now - self.left) * (ago.clamp(0.0, SPAN) / SPAN) as f32
+    }
+
+    /// Where a task that ended leaves its controller's line and comes back to it.
+    fn ends(&self, done: &Done) -> (f32, f32) {
+        let to = self.at(done.to).max(self.left + LOOP_LEAST);
+        (self.at(done.from).min(to - LOOP_LEAST), to)
+    }
+}
+
+/// Where the words of the lines end on a page `width` wide.
+fn words_end(width: f32) -> f32 {
+    SIDE + PAD + (width * WORDS).round()
+}
+
+/// How far down each of `done` goes, one lower for each it would run into with its name.
+fn levels(done: &[Done], track: Track) -> Vec<usize> {
+    // About as wide as a name's letters and digits are.
+    const LETTER: f32 = 6.5;
+    const APART: f32 = 8.0;
+    // Where each level is free again.
+    let mut free: Vec<f32> = Vec::new();
+    let level = |done: &Done| {
+        let (from, to) = track.ends(done);
+        let half = done.id.chars().count() as f32 * LETTER / 2.0;
+        let middle = (from + to) / 2.0;
+        let (from, to) = (from.min(middle - half), to.max(middle + half) + APART);
+        let level = free.iter().position(|free| *free <= from);
+        let level = level.unwrap_or_else(|| {
+            free.push(to);
+            free.len() - 1
+        });
+        free[level] = to;
+        level
     };
-    BLOCK_TOP + HEAD + lines + HEAD_END
+    done.iter().map(level).collect()
 }
 
-/// Which column each of the blocks, `heights` tall, goes in: one after another, the shortest.
-fn columns(heights: &[f32]) -> [Vec<usize>; COLUMNS] {
-    let mut columns: [Vec<usize>; COLUMNS] = Default::default();
-    let mut tall = [0.0; COLUMNS];
-    for (index, height) in heights.iter().enumerate() {
-        let shortest = (1..COLUMNS).fold(0, |a, b| if tall[b] < tall[a] { b } else { a });
-        columns[shortest].push(index);
-        tall[shortest] += height + GAP;
-    }
-    columns
+/// What a line of the page is.
+enum What<'a> {
+    /// A controller, named by its repository, with the tasks ended under it and how far down
+    /// each goes.
+    Lead(&'a str, &'a Row, Vec<(usize, &'a Done)>),
+    /// A repository without a controller.
+    Repository(&'a str),
+    Machine(&'a str),
+    /// An agent, and where its controller's line is.
+    Agent(&'a Row, Option<f32>),
 }
 
-/// The line from a crown to one agent: down from `top`, round a corner and on to `end`.
-#[derive(Clone, Copy)]
-struct Wire {
-    top: Point<f32>,
-    end: Point<f32>,
-    corner: f32,
+struct Line<'a> {
+    top: f32,
+    height: f32,
+    /// Where its line in the timeline lies, from its top.
+    middle: f32,
+    what: What<'a>,
 }
 
-impl Wire {
-    /// How far down it goes before the corner.
-    fn drop(&self) -> f32 {
-        (self.end.y - self.corner - self.top.y).max(0.0)
-    }
-
-    fn bend(&self) -> f32 {
-        self.corner * std::f32::consts::FRAC_PI_2
-    }
-
-    fn length(&self) -> f32 {
-        self.drop() + self.bend() + (self.end.x - self.top.x - self.corner).max(0.0)
-    }
-
-    /// The point `along` it from the crown.
-    fn at(&self, along: f32) -> Point<f32> {
-        let (drop, bend) = (self.drop(), self.bend());
-        if along <= drop {
-            return point(self.top.x, self.top.y + along);
+impl Line<'_> {
+    fn who(&self) -> Option<&Who> {
+        match &self.what {
+            What::Lead(_, row, _) | What::Agent(row, _) => Some(&row.who),
+            What::Repository(_) | What::Machine(_) => None,
         }
-        if along >= drop + bend {
-            let on = along - drop - bend;
-            return point(self.top.x + self.corner + on, self.end.y);
-        }
-        let (sin, cos) = ((along - drop) / self.corner).sin_cos();
-        point(
-            self.top.x + self.corner * (1.0 - cos),
-            self.end.y - self.corner * (1.0 - sin),
-        )
     }
+}
 
-    /// The stretch from `from` to `to` along it, as a line `width` wide from `origin`.
-    fn stretch(&self, from: f32, to: f32, path: &mut gpui::PathBuilder, origin: Point<Pixels>) {
-        let steps = ((to - from) / 2.0).ceil().max(1.0) as usize;
-        let place = |along: f32| {
-            let at = self.at(along);
-            origin + point(px(at.x), px(at.y))
+/// The lines as they lie, unscaled.
+struct Plan<'a> {
+    room: &'static Room,
+    width: f32,
+    track: Track,
+    lines: Vec<Line<'a>>,
+    height: f32,
+}
+
+impl<'a> Plan<'a> {
+    /// The lines of `page` on a page `width` wide.
+    fn new(page: &'a Page, room: &'static Room, width: f32) -> Plan<'a> {
+        let mut plan = Plan {
+            room,
+            width,
+            track: Track::new(width),
+            lines: Vec::new(),
+            height: HOURS,
         };
-        path.move_to(place(from));
-        for step in 1..=steps {
-            path.line_to(place(from + (to - from) * step as f32 / steps as f32));
+        let roomy = room.lines > 0;
+        let agent = if roomy { 18.0 } else { room.row / 2.0 };
+        for block in &page.blocks {
+            let from = match &block.lead {
+                None => {
+                    plan.put(REPOSITORY, 0.0, What::Repository(&block.name));
+                    None
+                }
+                Some(lead) => {
+                    let levels = levels(&block.done, plan.track);
+                    let height = match levels.iter().max() {
+                        Some(&deepest) => room.lead.max(LOOP_ROOM + LOOP_EVERY * deepest as f32),
+                        None if block.rows.is_empty() => room.lone,
+                        None => room.lead,
+                    };
+                    let done = levels.into_iter().zip(&block.done).collect();
+                    let what = What::Lead(&block.name, lead, done);
+                    Some(plan.put(height, if roomy { 25.0 } else { 21.0 }, what))
+                }
+            };
+            for row in &block.rows {
+                plan.put(room.row, agent, What::Agent(row, from));
+            }
+            plan.height += room.gap;
         }
+        for machine in &page.machines {
+            plan.put(MACHINE, 0.0, What::Machine(&machine.label));
+            for row in &machine.rows {
+                plan.put(room.row, agent, What::Agent(row, None));
+            }
+        }
+        plan
     }
 
-    /// Where its dashes are, those that begin at `from` or later, `phase` of a dash's round along.
-    fn dashes(&self, from: f32, phase: f32, scale: f32) -> Vec<(f32, f32)> {
-        let (every, dash, length) = (DASH_EVERY * scale, DASH * scale, self.length());
-        let mut dashes = Vec::new();
-        let mut at = phase * every + (from / every).floor() * every;
-        while at < length {
-            if at >= from {
-                dashes.push((at, (at + dash).min(length)));
-            }
-            at += every;
-        }
-        dashes
+    /// Adds a line at the foot; where its line in the timeline lies.
+    fn put(&mut self, height: f32, middle: f32, what: What<'a>) -> f32 {
+        let top = self.height;
+        self.lines.push(Line {
+            top,
+            height,
+            middle,
+            what,
+        });
+        self.height += height;
+        top + middle
     }
 }
 
-/// `path` painted in `color`.
-fn paint(path: gpui::PathBuilder, color: Hsla, window: &mut Window) {
-    if let Ok(path) = path.build() {
-        window.paint_path(path, color);
+/// How tall what waits is about, unscaled, the room above it with it.
+fn asks_height(asks: &[Ask]) -> f32 {
+    match asks.len() {
+        0 => 0.0,
+        1..=CARDS => {
+            let most = asks.iter().map(|ask| ask.asks.len()).max().unwrap_or(1);
+            146.0 + 70.0 * most.saturating_sub(1) as f32
+        }
+        many => 38.0 + 36.0 * many as f32,
+    }
+}
+
+/// How large `page` is in a window `width` by `height`, and which of [`ROOMS`] it takes: large
+/// and roomy while it all fits; else tighter first, then smaller, and then it scrolls. `base` is
+/// the interface font's share of the size.
+fn fit(page: &Page, (width, height): (f32, f32), base: f32) -> (f32, usize) {
+    let most = growth(width, height);
+    let tries = [
+        (most, 0),
+        (most, 1),
+        (most, 2),
+        ((1.0 + most) / 2.0, 2),
+        (1.0, 2),
+    ];
+    let fits = |&(grown, room): &(f32, usize)| {
+        let s = grown * base;
+        let (width, height) = (width / s, height / s);
+        let asks = asks_height(&page.asks).min(OVER_ASKS + ASKS_MOST * height);
+        let around = ABOVE + SENTENCE + asks + OVER_DAY + FOOT;
+        around + Plan::new(page, &ROOMS[room], width).height <= height
+    };
+    tries.into_iter().find(fits).unwrap_or(tries[4])
+}
+
+/// Where the lines are to be scrolled to, from `offset` (nought or less) in a view `view` tall,
+/// for what lies from `top` to `bottom` to be seen clear of the fading edge.
+fn reveal(offset: f32, view: f32, top: f32, bottom: f32) -> f32 {
+    let least = if top <= HOURS + REPOSITORY { 0.0 } else { -top };
+    if top + offset < 0.0 || least == 0.0 && bottom <= view - FADE {
+        least
+    } else {
+        offset.min(view - FADE - bottom)
+    }
+}
+
+/// The local clock at `time`, Unix seconds: `9:05`.
+fn clock(time: f64) -> String {
+    let time = time as i64;
+    let minute = (time + local_offset(time)).rem_euclid(86400) / 60;
+    format!("{}:{:02}", minute / 60, minute % 60)
+}
+
+/// The full hours in the timeline, in seconds before `now`, but for one too near to now for both
+/// to be read.
+fn hours(now: f64) -> impl Iterator<Item = f64> {
+    let offset = local_offset(now as i64) as f64;
+    let first = (now + offset).rem_euclid(3600.0);
+    (0..)
+        .map(move |hour| first + 3600.0 * f64::from(hour))
+        .take_while(|ago| *ago < SPAN)
+        .filter(|ago| *ago > 14.0 * 60.0)
+}
+
+/// The colours of the timeline, from the theme's.
+#[derive(Clone, Copy)]
+struct Shades {
+    ground: Hsla,
+    hour: Hsla,
+    line: Hsla,
+    fork: Hsla,
+}
+
+/// What is painted under the words, unscaled.
+#[derive(Default)]
+struct Ink {
+    /// Thin upright lines at the hours: where, and how far down from the top.
+    hours: Vec<(f32, f32)>,
+    /// Thin level lines: from, to and how far down.
+    lines: Vec<(f32, f32, f32, Hsla)>,
+    /// From, the two points it bends to, and to.
+    bends: Vec<[(f32, f32); 4]>,
+    bars: Vec<Bar>,
+    /// A state now: where, how large, its colour, and whether it is hollow.
+    dots: Vec<(f32, f32, f32, Hsla, bool)>,
+    halos: Vec<(f32, f32, f32, Hsla)>,
+    /// The halos of those that wait, which breathe.
+    beats: Vec<(f32, f32, f32, Hsla)>,
+    /// What goes on now with a light on it: from, to and how far down.
+    lights: Vec<(f32, f32, f32)>,
+    /// What to say under the mouse: from, to and how far down.
+    said: Vec<(f32, f32, f32, SharedString)>,
+}
+
+/// A thick stretch, `to` its colour at the right end where that is another.
+struct Bar {
+    from: f32,
+    to: f32,
+    y: f32,
+    thick: f32,
+    color: Hsla,
+    end: Option<Hsla>,
+}
+
+fn place(origin: Point<Pixels>, x: f32, y: f32, s: f32) -> Point<Pixels> {
+    origin + point(px(x * s), px(y * s))
+}
+
+/// A box from `(x, y)`, `width` by `height`, all unscaled.
+fn boxed(
+    origin: Point<Pixels>,
+    (x, y, width, height): (f32, f32, f32, f32),
+    s: f32,
+) -> Bounds<Pixels> {
+    Bounds::new(place(origin, x, y, s), size(px(width * s), px(height * s)))
+}
+
+fn round(origin: Point<Pixels>, (x, y, radius): (f32, f32, f32), color: Hsla, s: f32) -> PaintQuad {
+    let bounds = boxed(
+        origin,
+        (x - radius, y - radius, 2.0 * radius, 2.0 * radius),
+        s,
+    );
+    fill(bounds, color).corner_radii(px(radius * s))
+}
+
+impl Ink {
+    fn paint(&self, shades: Shades, origin: Point<Pixels>, s: f32, window: &mut Window) {
+        for &(x, down) in &self.hours {
+            let hour = boxed(origin, (x - 0.5, 26.0, 1.0, down - 26.0), s);
+            window.paint_quad(fill(hour, shades.hour));
+        }
+        for &(from, to, y, color) in &self.lines {
+            let line = boxed(origin, (from, y - THIN / 2.0, to - from, THIN), s);
+            window.paint_quad(fill(line, color));
+        }
+        if !self.bends.is_empty() {
+            let mut path = gpui::PathBuilder::stroke(px(THIN * s));
+            for bend in &self.bends {
+                let [from, a, b, to] = bend.map(|(x, y)| place(origin, x, y, s));
+                path.move_to(from);
+                path.cubic_bezier_to(to, a, b);
+            }
+            if let Ok(path) = path.build() {
+                window.paint_path(path, shades.fork);
+            }
+        }
+        for bar in &self.bars {
+            let width = bar.to - bar.from;
+            let bounds = boxed(
+                origin,
+                (bar.from, bar.y - bar.thick / 2.0, width, bar.thick),
+                s,
+            );
+            let radius = px(bar.thick.min(width) / 2.0 * s);
+            let painted = match bar.end {
+                None => fill(bounds, bar.color),
+                Some(end) => fill(
+                    bounds,
+                    gpui::linear_gradient(
+                        90.0,
+                        gpui::linear_color_stop(bar.color, 0.0),
+                        gpui::linear_color_stop(end, 1.0),
+                    ),
+                ),
+            };
+            window.paint_quad(painted.corner_radii(radius));
+        }
+        for &(x, y, radius, color) in &self.halos {
+            window.paint_quad(round(origin, (x, y, radius), color, s));
+        }
+        for &(x, y, radius, color, hollow) in &self.dots {
+            if !hollow {
+                window.paint_quad(round(origin, (x, y, radius), color, s));
+                continue;
+            }
+            let bounds = boxed(
+                origin,
+                (x - radius, y - radius, 2.0 * radius, 2.0 * radius),
+                s,
+            );
+            window.paint_quad(quad(
+                bounds,
+                px(radius * s),
+                shades.ground,
+                px(2.0 * s),
+                color,
+                BorderStyle::Solid,
+            ));
+        }
+    }
+
+    /// The lights, `phase` of their way along.
+    fn paint_lights(&self, phase: f32, origin: Point<Pixels>, s: f32, window: &mut Window) {
+        for &(from, to, y) in &self.lights {
+            let at = from + phase * (to - from + LIGHT) - LIGHT;
+            let (left, right) = (at.max(from), (at + LIGHT).min(to));
+            if right > left {
+                let light = boxed(origin, (left, y - 1.0, right - left, 2.0), s);
+                window.paint_quad(fill(light, gpui::white().opacity(0.6)).corner_radii(px(s)));
+            }
+        }
+    }
+
+    /// The breathing halos, `phase` of a breath along.
+    fn paint_beats(&self, phase: f32, origin: Point<Pixels>, s: f32, window: &mut Window) {
+        let out = ease_in_out(1.0 - (2.0 * phase - 1.0).abs());
+        for &(x, y, radius, color) in &self.beats {
+            let radius = radius * (1.0 + 0.55 * out);
+            let color = color.opacity(0.32 - 0.22 * out);
+            window.paint_quad(round(origin, (x, y, radius), color, s));
+        }
     }
 }
 
@@ -201,10 +542,13 @@ impl PaddockWindow {
             focus,
             back: back.map(|focus| focus.downgrade()),
             pane: self.workspace.active_pane(),
-            hovered: None,
-            blocks: ScrollHandle::new(),
+            chosen: None,
+            reveal: false,
+            tip: None,
+            day: ScrollHandle::new(),
             wanted: Wanted::new(),
             reading: None,
+            pasts: HashMap::new(),
         });
         self.popup = Some(Popup::Overview);
         cx.notify();
@@ -277,8 +621,76 @@ impl PaddockWindow {
         }));
     }
 
+    /// Reads what each machine's agents have done, off the UI thread: as the page opens, every
+    /// minute after, and at once when one has ended.
+    fn read_pasts(&mut self, cx: &mut Context<Self>) {
+        for seat in 0..self.seats.len() {
+            let link = self.machines.link(seat).cloned();
+            if link.as_ref().is_some_and(|link| !link.online()) {
+                continue;
+            }
+            let agents = &self.parts(seat).0.read(cx).panel().agents;
+            let running: HashSet<_> = agents
+                .iter()
+                .map(|agent| (agent.name.clone(), agent.instance.clone()))
+                .collect();
+            let machine = link.as_ref().map(|link| link.name.clone());
+            let Some(open) = &mut self.overview else {
+                return;
+            };
+            let reading = open.pasts.entry(machine.clone()).or_insert(Reading {
+                past: None,
+                old: false,
+                due: true,
+                running: HashSet::new(),
+                read: None,
+            });
+            let ended = !reading.running.is_subset(&running);
+            reading.running = running;
+            if reading.old || !(reading.due || ended) {
+                continue;
+            }
+            reading.due = false;
+            let client = Client {
+                program: self.template.corral.clone(),
+                remote: link,
+            };
+            reading.read = Some(cx.spawn(async move |this, cx| {
+                let read = cx.background_spawn(async move { Past::read(&client) });
+                let read = read.await;
+                this.update(cx, |this, cx| {
+                    if let Some(reading) = this.overview_reading(&machine) {
+                        match read {
+                            Ok(past) => reading.past = Some(past),
+                            Err(NoHistory::Old) => reading.old = true,
+                            Err(NoHistory::Failed) => {}
+                        }
+                        cx.notify();
+                    }
+                })
+                .ok();
+                cx.background_executor().timer(EVERY).await;
+                this.update(cx, |this, cx| {
+                    if let Some(reading) = this.overview_reading(&machine) {
+                        reading.due = true;
+                        cx.notify();
+                    }
+                })
+                .ok();
+            }));
+        }
+    }
+
+    fn overview_reading(&mut self, machine: &Option<String>) -> Option<&mut Reading> {
+        self.overview.as_mut()?.pasts.get_mut(machine)
+    }
+
     /// What the page says now.
     fn overview_page(&self, cx: &gpui::App) -> Page {
+        let past = |machine: Option<&str>| {
+            let open = self.overview.as_ref()?;
+            open.pasts.get(&machine.map(str::to_owned))?.past.as_ref()
+        };
         let here = self.local_sidebar().read(cx);
         let away: Vec<Away> = (1..self.seats.len())
             .filter_map(|seat| {
@@ -291,16 +703,38 @@ impl PaddockWindow {
                     name: &link.name,
                     label,
                     panel: self.parts(seat).0.read(cx).panel(),
+                    past: past(Some(&link.name)),
                 })
             })
             .collect();
         overview::page(
             here.panel(),
             here.read_error(),
+            past(None),
             &away,
             &self.task_files,
             now(),
         )
+    }
+
+    /// ↑ or ↓: the next line, or the one before, brought into view.
+    fn choose_in_overview(&mut self, down: bool, cx: &mut Context<Self>) {
+        let page = self.overview_page(cx);
+        if let Some(open) = &mut self.overview {
+            open.chosen = page.next(open.chosen.as_ref(), down).cloned();
+            open.reveal = true;
+            cx.notify();
+        }
+    }
+
+    /// ⌘↵: the chosen agent's task file, if it has one.
+    fn open_chosen_file(&mut self, cx: &mut Context<Self>) {
+        let page = self.overview_page(cx);
+        let chosen = self.overview.as_ref().and_then(|open| open.chosen.as_ref());
+        let row = page.rows().find(|row| Some(&row.who) == chosen);
+        if let Some(file) = row.and_then(|row| row.file.as_ref()) {
+            cx.open_with_system(file);
+        }
     }
 
     /// The Overview, over the whole window.
@@ -309,28 +743,44 @@ impl PaddockWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Stateful<Div>> {
-        self.read_task_files(cx);
+        // On its way out it reads nothing more.
+        if self.popup == Some(Popup::Overview) {
+            self.read_task_files(cx);
+            self.read_pasts(cx);
+        }
         let page = self.overview_page(cx);
-        let open = self.overview.as_ref()?;
         let window_size = window.viewport_size().map(f32::from);
+        let view = (window_size.width, window_size.height);
         let base = UiFont::get(cx);
+        let (grown, room) = fit(&page, view, base.scale(1.0));
         let ui = UiFont {
-            size: base.size * growth(window_size.width, window_size.height),
+            size: base.size * grown,
             ..base.clone()
         };
+        let plan = Plan::new(&page, &ROOMS[room], view.0 / ui.scale(1.0));
+        let open = self.overview.as_mut()?;
+        if std::mem::take(&mut open.reveal) {
+            let line = plan
+                .lines
+                .iter()
+                .find(|line| line.who() == open.chosen.as_ref());
+            if let Some(line) = line.filter(|_| open.chosen.is_some()) {
+                let s = ui.scale(1.0);
+                let offset = open.day.offset();
+                let height = f32::from(open.day.bounds().size.height) / s;
+                let to = reveal(
+                    f32::from(offset.y) / s,
+                    height,
+                    line.top,
+                    line.top + line.height,
+                );
+                open.day.set_offset(point(offset.x, px(to * s)));
+            }
+        }
+        let open = self.overview.as_ref()?;
         let ground = hsla(self.theme.bg(|t| t.agents_bg), 1.0);
-        let most = window_size.height * ASKS_MOST;
-        let body = div()
-            .flex_1()
-            .min_h(px(0.0))
-            .flex()
-            .flex_col()
-            .gap(ui.px(16.0))
-            .px(ui.px(SIDE))
-            .pb(ui.px(20.0))
-            .child(self.overview_asks(&page.asks, open, most, &ui, cx))
-            .child(self.overview_blocks(&page, open, ground, &ui, cx))
-            .children(self.overview_foot(&page, open, &ui, cx));
+        let accent = self.fg(|t| t.agents_accent);
+        let bar = title_bar_height(&base, self.pet.is_some());
         let panel = div()
             .id("overview")
             .track_focus(&open.focus)
@@ -343,6 +793,24 @@ impl PaddockWindow {
             .text_size(ui.px(13.0))
             .line_height(relative(1.45))
             .text_color(self.fg(|t| t.agents_text))
+            .on_action(
+                cx.listener(|this, _: &menu::SelectNext, _, cx| this.choose_in_overview(true, cx)),
+            )
+            .on_action(cx.listener(|this, _: &menu::SelectPrevious, _, cx| {
+                this.choose_in_overview(false, cx)
+            }))
+            .on_action(cx.listener(|this, _: &menu::OpenSelected, window, cx| {
+                let chosen = this.overview.as_ref().and_then(|open| open.chosen.clone());
+                if let Some(who) = chosen {
+                    this.open_from_overview(&who, window, cx);
+                }
+            }))
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                if event.keystroke.key == "enter" && event.keystroke.modifiers.platform {
+                    cx.stop_propagation();
+                    this.open_chosen_file(cx);
+                }
+            }))
             .on_action(
                 cx.listener(|this, _: &menu::ClosePane, window, cx| this.close_popup(window, cx)),
             )
@@ -381,34 +849,42 @@ impl PaddockWindow {
         );
         Some(
             panel
-                .child(self.overview_bar(window.is_fullscreen(), &base, &ui, cx))
-                .child(self.overview_pulse(&page, open, &ui, cx))
-                .child(body),
+                // A little light from above.
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .w_full()
+                        .h(relative(0.6))
+                        .bg(gpui::linear_gradient(
+                            180.0,
+                            gpui::linear_color_stop(accent.opacity(0.045), 0.0),
+                            gpui::linear_color_stop(accent.opacity(0.0), 1.0),
+                        )),
+                )
+                .child(self.overview_bar(bar, &ui, cx))
+                .child(self.overview_sentence(&page, ui.scale(ABOVE) - bar, &ui))
+                .children(self.overview_asks(&page.asks, window_size.height * ASKS_MOST, &ui, cx))
+                .child(self.overview_day(&plan, open, ground, &ui, cx))
+                .child(self.overview_keys(&ui)),
         )
     }
 
-    /// Its title bar: the window is moved by it, and the way back at its right. Its height and where
-    /// its title starts go by the traffic lights, so by the interface font as it is, `base`; what
-    /// the bar would have grown is left under it.
-    fn overview_bar(
-        &self,
-        full_screen: bool,
-        base: &UiFont,
-        ui: &UiFont,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        let pet = self.pet.is_some();
+    /// Its title bar, `height` tall as the traffic lights have it: the window is moved by it, and
+    /// the way back at its right.
+    fn overview_bar(&self, height: f32, ui: &UiFont, cx: &mut Context<Self>) -> Stateful<Div> {
         let cap = self.fg(|t| t.agents_text).opacity(0.1);
-        let lit = self.fg(|t| t.agents_text).opacity(0.06);
+        let bright = self.fg(|t| t.agents_text);
         div()
             .id("overview-bar")
+            .relative()
             .flex_shrink_0()
             .flex()
             .items_center()
-            .h(px(title_bar_height(base, pet)))
-            .mb(px(title_bar_height(ui, pet) - title_bar_height(base, pet)))
-            .pl(px(sidebar::title_start(full_screen, base)))
-            .pr(ui.px(18.0))
+            .justify_end()
+            .h(px(height))
+            .pr(ui.px(SIDE + PAD))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseDownEvent, window, _| {
@@ -430,31 +906,20 @@ impl PaddockWindow {
             }))
             .child(
                 div()
-                    .flex_1()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(self.fg(|t| t.bright))
-                    .child("Overview"),
-            )
-            .child(
-                div()
                     .id("overview-back")
                     .flex()
                     .items_center()
                     .gap(ui.px(6.0))
-                    .px(ui.px(6.0))
-                    .py(ui.px(3.0))
-                    .rounded(ui.px(6.0))
                     .cursor_pointer()
-                    .hover(move |style| style.bg(lit))
                     .text_size(ui.px(11.5))
-                    .text_color(self.fg(|t| t.agents_dim))
+                    .text_color(self.fg(|t| t.agents_dimmer))
+                    .hover(move |style| style.text_color(bright))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(
                         div()
                             .px(ui.px(6.0))
                             .rounded(ui.px(5.0))
                             .bg(cap)
-                            .text_size(ui.px(11.0))
                             .child("esc"),
                     )
                     .child("Back to panes")
@@ -466,102 +931,68 @@ impl PaddockWindow {
             )
     }
 
-    /// The three numbers and the strip.
-    fn overview_pulse(&self, page: &Page, open: &Open, ui: &UiFont, cx: &mut Context<Self>) -> Div {
-        let dim = self.fg(|t| t.agents_dim);
-        let number = |count: usize, words: &'static str, state: State| {
-            let none = count == 0;
-            div()
-                .flex_shrink_0()
-                .flex()
-                .items_baseline()
-                .gap(ui.px(9.0))
-                .child(
-                    div()
-                        .text_size(ui.px(46.0))
-                        .line_height(relative(1.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .font_features(even())
-                        .text_color(if none {
-                            self.fg(|t| t.agents_faint)
-                        } else {
-                            self.fg(state.color())
-                        })
-                        .child(count.to_string()),
-                )
-                .child(
-                    div()
-                        .text_size(ui.px(14.0))
-                        .text_color(if none {
-                            self.fg(|t| t.agents_dimmer)
-                        } else {
-                            dim
-                        })
-                        .child(words),
-                )
-        };
-        let cells = page.strip.iter().enumerate().map(|(index, cell)| {
-            let color = self.fg(cell.state.color());
-            let lit = open.lit(&cell.who);
-            let quiet = cell.state == State::Idle && !lit;
-            let who = cell.who.clone();
-            let tip = BarTip {
-                text: cell.label.clone().into(),
-                keys: String::new(),
-                size: ui.px(11.5),
-                color: self.fg(|t| t.agents_text),
-                dim,
-                background: hsla(self.theme.bg(|t| t.agents_bg), 1.0),
-                border: self.fg(|t| t.agents_rule),
-            };
-            // Taller than it looks, so that it is easy to point at.
-            div()
-                .id(("overview-cell", index))
-                .flex_1()
-                .min_w(px(0.0))
-                .h_full()
-                .flex()
-                .items_center()
-                .on_hover(self.overview_hover(who, cx))
-                .tooltip(move |_, cx| cx.new(|_| tip.clone()).into())
-                .child(
-                    div()
-                        .w_full()
-                        .h(ui.px(if lit { 12.0 } else { 8.0 }))
-                        .rounded(ui.px(4.0))
-                        .bg(color.opacity(if quiet { 0.4 } else { 1.0 })),
-                )
-        });
-        let needs = if page.needs == 1 {
-            "needs you"
-        } else {
-            "need you"
-        };
+    /// The sentence, `above` under the bar, and the smaller line under it.
+    fn overview_sentence(&self, page: &Page, above: f32, ui: &UiFont) -> Div {
+        let mut text = String::new();
+        let mut colored = Vec::new();
+        for (piece, state) in &page.sentence.pieces {
+            let from = text.len();
+            text.push_str(piece);
+            if let Some(state) = state {
+                let color = HighlightStyle {
+                    color: Some(self.fg(state.color())),
+                    ..HighlightStyle::default()
+                };
+                colored.push((from..text.len(), color));
+            }
+        }
         div()
+            .relative()
             .flex_shrink_0()
-            .flex()
-            .items_end()
-            .gap(ui.px(34.0))
-            .px(ui.px(SIDE))
-            .pt(ui.px(8.0))
-            .pb(ui.px(18.0))
-            .child(number(page.needs, needs, State::Waiting))
-            .child(number(page.working, "working", State::Working))
-            .child(number(page.idle, "idle", State::Idle))
+            .pt(px(above.max(0.0)))
+            .px(ui.px(SIDE + PAD))
             .child(
                 div()
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .flex()
-                    .items_center()
-                    .gap(ui.px(3.0))
-                    .h(ui.px(20.0))
-                    .mb(ui.px(4.0))
-                    .children(cells),
+                    .text_size(ui.px(37.0))
+                    .line_height(relative(1.18))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(self.fg(|t| t.bright))
+                    .child(StyledText::new(text).with_highlights(colored)),
+            )
+            .child(
+                div()
+                    .mt(ui.px(7.0))
+                    .min_h(ui.px(21.0))
+                    .text_size(ui.px(14.5))
+                    .text_color(self.fg(|t| t.agents_dim))
+                    .child(page.sentence.under.clone()),
             )
     }
 
-    /// The mouse came onto something of `who`'s, or left it.
+    /// What the keys do, at the foot.
+    fn overview_keys(&self, ui: &UiFont) -> Div {
+        let dim = self.fg(|t| t.agents_dim);
+        let keys = [("↑ ↓", "Choose"), ("↵", "Open pane"), ("⌘↵", "Task file")];
+        div()
+            .relative()
+            .flex_shrink_0()
+            .flex()
+            .gap(ui.px(20.0))
+            .pt(ui.px(12.0))
+            .pb(ui.px(18.0))
+            .px(ui.px(SIDE + PAD))
+            .text_size(ui.px(11.5))
+            .text_color(self.fg(|t| t.agents_dimmer))
+            .children(keys.map(|(keys, does)| {
+                div()
+                    .flex()
+                    .gap(ui.px(6.0))
+                    .child(div().text_color(dim).child(keys))
+                    .child(does)
+            }))
+    }
+
+    /// The mouse came onto `who`'s line, or left it.
     fn overview_hover(
         &self,
         who: Who,
@@ -576,8 +1007,8 @@ impl PaddockWindow {
                 false if open.lit(&who) => None,
                 false => return,
             };
-            if open.hovered != next {
-                open.hovered = next;
+            if open.chosen != next {
+                open.chosen = next;
                 cx.notify();
             }
         })
@@ -595,64 +1026,51 @@ impl PaddockWindow {
         })
     }
 
-    /// Who waits for the user: one or two as cards, more as a line each.
+    /// Who waits for the user: one or two as cards, more as a line each; nothing with nobody.
     fn overview_asks(
         &self,
         asks: &[Ask],
-        open: &Open,
         most: f32,
         ui: &UiFont,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> Option<Div> {
         if asks.is_empty() {
-            return div()
-                .flex_shrink_0()
-                .flex()
-                .items_center()
-                .gap(ui.px(9.0))
-                .text_color(self.fg(|t| t.agents_dim))
-                .child(
-                    div()
-                        .size(ui.px(8.0))
-                        .rounded_full()
-                        .bg(self.fg(State::Idle.color())),
-                )
-                .child("Nobody is waiting for you.")
-                .into_any_element();
+            return None;
         }
         let area = div()
             .id("overview-asks")
-            .flex_shrink_0()
             .max_h(px(most))
             .overflow_y_scroll();
-        if asks.len() <= CARDS {
-            let cards = asks
-                .iter()
-                .enumerate()
-                .map(|(index, ask)| self.overview_card(index, ask, open, ui, cx));
-            let cards: Vec<_> = cards.collect();
-            return area
-                .flex()
+        let area = if asks.len() <= CARDS {
+            let cards = asks.iter().enumerate();
+            let cards: Vec<_> = cards
+                .map(|(index, ask)| self.overview_card(index, ask, ui, cx))
+                .collect();
+            area.flex()
                 .items_start()
-                .gap(ui.px(12.0))
+                .gap(ui.px(16.0))
                 .children(cards)
                 // One alone is as wide as each of two.
                 .when(asks.len() == 1, |area| area.child(div().flex_1()))
-                .into_any_element();
-        }
-        let amber = self.fg(State::Waiting.color());
-        let lines = asks
-            .iter()
-            .enumerate()
-            .map(|(index, ask)| self.overview_line(index, ask, open, ui, cx));
-        let lines: Vec<_> = lines.collect();
-        area.border_1()
-            .border_color(amber.opacity(0.42))
-            .rounded(ui.px(14.0))
-            .bg(amber.opacity(0.08))
-            .p(ui.px(5.0))
-            .children(lines)
-            .into_any_element()
+        } else {
+            let lines = asks.iter().enumerate();
+            let lines: Vec<_> = lines
+                .map(|(index, ask)| self.overview_line(index, ask, ui, cx))
+                .collect();
+            area.px(ui.px(8.0))
+                .py(ui.px(7.0))
+                .rounded(ui.px(16.0))
+                .bg(wash(self.fg(State::Waiting.color()), 0.13, 0.045))
+                .children(lines)
+        };
+        Some(
+            div()
+                .relative()
+                .flex_shrink_0()
+                .pt(ui.px(OVER_ASKS))
+                .px(ui.px(SIDE))
+                .child(area),
+        )
     }
 
     /// The colour of someone waiting, or in error.
@@ -677,7 +1095,7 @@ impl PaddockWindow {
             .child("Incomplete")
     }
 
-    /// A small filled button, `Open pane` for someone waiting.
+    /// The way to the pane of someone waiting.
     fn ask_button(
         &self,
         index: usize,
@@ -686,20 +1104,19 @@ impl PaddockWindow {
         cx: &mut Context<Self>,
     ) -> Option<Stateful<Div>> {
         let who = ask.who.clone()?;
-        let ink = hsla(self.theme.bg(|t| t.agents_bg), 1.0);
         Some(
             div()
                 .id(("overview-ask-open", index))
                 .flex_shrink_0()
-                .px(ui.px(13.0))
+                .px(ui.px(14.0))
                 .py(ui.px(4.0))
-                .rounded(ui.px(8.0))
+                .rounded(ui.px(14.0))
                 .bg(self.ask_tone(ask))
                 .cursor_pointer()
                 .hover(|style| style.opacity(0.88))
-                .text_size(ui.px(12.0))
+                .text_size(ui.px(12.5))
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(ink)
+                .text_color(hsla(self.theme.bg(|t| t.agents_bg), 1.0))
                 .child("Open pane")
                 .on_click(self.overview_go(who, cx)),
         )
@@ -709,86 +1126,86 @@ impl PaddockWindow {
         &self,
         index: usize,
         ask: &Ask,
-        open: &Open,
         ui: &UiFont,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let tone = self.ask_tone(ask);
-        let lit = ask.who.as_ref().is_some_and(|who| open.lit(who));
-        let wash = |share: f32| tone.opacity(share);
-        let asked = ask.asks.iter().map(|(text, options)| {
-            div()
-                .flex()
-                .flex_col()
-                .gap(ui.px(8.0))
-                .child(
+        let last = ask.asks.len().saturating_sub(1);
+        let mut button = self.ask_button(index, ask, ui, cx);
+        let asked: Vec<_> = ask
+            .asks
+            .iter()
+            .enumerate()
+            .map(|(at, (question, options))| {
+                let options = options.iter().map(|option| {
                     div()
-                        .text_size(ui.px(15.0))
-                        .text_color(self.fg(|t| t.bright))
-                        .child(text.clone()),
-                )
-                .when(!options.is_empty(), |asked| {
-                    asked.child(div().flex().flex_wrap().gap(ui.px(7.0)).children(
-                        options.iter().map(|option| {
-                            div()
-                                .max_w_full()
-                                .px(ui.px(10.0))
-                                .py(ui.px(3.0))
-                                .rounded(ui.px(8.0))
-                                .border_1()
-                                .border_color(wash(0.32))
-                                .text_size(ui.px(12.0))
-                                .text_color(self.fg(|t| t.agents_text))
-                                .child(option.clone())
-                        }),
-                    ))
-                })
-        });
-        let code = ask.code.as_ref().map(|code| {
-            let text = if ask.cut {
-                format!("{code}…")
-            } else {
-                code.clone()
-            };
-            div().flex().child(
+                        .max_w_full()
+                        .px(ui.px(11.0))
+                        .py(ui.px(4.0))
+                        .rounded(ui.px(14.0))
+                        .bg(tone.opacity(0.13))
+                        .text_size(ui.px(12.5))
+                        .text_color(self.fg(|t| t.agents_text))
+                        .child(option.clone())
+                });
+                // With the last question, the command and the way to the pane.
+                let code = ask.code.as_ref().filter(|_| at == last).map(|code| {
+                    div()
+                        .min_w(px(0.0))
+                        .font(mono_font(&self.template))
+                        .text_size(ui.px(12.5))
+                        .text_color(tone)
+                        .child(if ask.cut {
+                            format!("{code}…")
+                        } else {
+                            code.clone()
+                        })
+                });
                 div()
-                    .min_w(px(0.0))
-                    .px(ui.px(9.0))
-                    .py(ui.px(5.0))
-                    .rounded(ui.px(7.0))
-                    .bg(gpui::black().opacity(self.theme.shade(0.32)))
-                    .font(mono_font(&self.template))
-                    .text_size(ui.px(13.0))
-                    .text_color(tone)
-                    .child(text),
-            )
-        });
+                    .child(
+                        div()
+                            .mt(ui.px(5.0))
+                            .mb(ui.px(12.0))
+                            .text_size(ui.px(18.0))
+                            .line_height(relative(1.35))
+                            .text_color(self.fg(|t| t.bright))
+                            .child(question.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(ui.px(8.0))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .flex()
+                                    .flex_wrap()
+                                    .gap(ui.px(8.0))
+                                    .children(options)
+                                    .children(code),
+                            )
+                            .children(button.take_if(|_| at == last)),
+                    )
+            })
+            .collect();
         div()
             .id(("overview-ask", index))
             .flex_1()
             .min_w(px(0.0))
-            .flex()
-            .flex_col()
-            .gap(ui.px(9.0))
-            .pt(ui.px(13.0))
-            .px(ui.px(16.0))
-            .pb(ui.px(14.0))
-            .border_1()
-            .border_color(wash(if lit { 0.9 } else { 0.42 }))
-            .rounded(ui.px(14.0))
-            .bg(gpui::linear_gradient(
-                180.0,
-                gpui::linear_color_stop(wash(0.15), 0.0),
-                gpui::linear_color_stop(wash(0.07), 1.0),
-            ))
+            .pt(ui.px(15.0))
+            .px(ui.px(18.0))
+            .pb(ui.px(16.0))
+            .rounded(ui.px(16.0))
+            .bg(wash(tone, 0.15, 0.05))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap(ui.px(8.0))
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(ui.px(12.5))
                     .text_color(tone)
-                    .child(self.ask_mark(("overview-ask-mark", index).into(), ask, ui))
                     .child(div().min_w(px(0.0)).truncate().child(ask.label.clone()))
                     .when(ask.cut, |who| who.child(self.incomplete(tone, ui)))
                     .child(div().flex_1())
@@ -800,26 +1217,17 @@ impl PaddockWindow {
                     ),
             )
             .children(asked)
-            .children(code)
-            .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .children(self.ask_button(index, ask, ui, cx)),
-            )
     }
 
     fn overview_line(
         &self,
         index: usize,
         ask: &Ask,
-        open: &Open,
         ui: &UiFont,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let tone = self.ask_tone(ask);
-        let lit = ask.who.as_ref().is_some_and(|who| open.lit(who));
-        let hover = tone.opacity(0.1);
+        let hover = tone.opacity(0.09);
         let (first, more) = match ask.asks.split_first() {
             Some(((text, _), [])) => (text.clone(), String::new()),
             Some(((text, _), rest)) => (text.clone(), format!("+{} more", rest.len())),
@@ -833,7 +1241,7 @@ impl PaddockWindow {
                 .flex_shrink(1.0)
                 .truncate()
                 .font(mono_font(&self.template))
-                .text_size(ui.px(12.0))
+                .text_size(ui.px(12.5))
                 .text_color(tone)
                 .child(if ask.cut { format!("{line}…") } else { line })
         });
@@ -841,20 +1249,18 @@ impl PaddockWindow {
             .id(("overview-ask", index))
             .flex()
             .items_center()
-            .gap(ui.px(10.0))
+            .gap(ui.px(14.0))
             .h(ui.px(36.0))
             .pl(ui.px(10.0))
-            .pr(ui.px(6.0))
-            .rounded(ui.px(9.0))
-            .when(lit, |line| line.bg(hover))
+            .pr(ui.px(8.0))
+            .rounded(ui.px(10.0))
             .hover(move |style| style.bg(hover))
-            .child(self.ask_mark(("overview-ask-mark", index).into(), ask, ui))
             .child(
                 div()
                     .flex_shrink_0()
-                    .w(ui.px(190.0))
+                    .w(ui.px(170.0))
                     .truncate()
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .font_weight(FontWeight::MEDIUM)
                     .text_color(tone)
                     .child(ask.label.clone()),
             )
@@ -864,6 +1270,7 @@ impl PaddockWindow {
                     // The question gives way; the few words before a command do not.
                     .flex_shrink(if code.is_some() { 0.0 } else { 1.0 })
                     .truncate()
+                    .text_size(ui.px(14.0))
                     .text_color(self.fg(|t| t.bright))
                     .child(first),
             )
@@ -882,7 +1289,6 @@ impl PaddockWindow {
             .child(
                 div()
                     .flex_shrink_0()
-                    .text_size(ui.px(12.0))
                     .font_features(even())
                     .text_color(tone)
                     .child(ask.time.clone()),
@@ -890,623 +1296,620 @@ impl PaddockWindow {
             .children(self.ask_button(index, ask, ui, cx))
     }
 
-    fn ask_mark(&self, id: gpui::ElementId, ask: &Ask, ui: &UiFont) -> AnyElement {
-        let state = if ask.error {
-            State::Error
-        } else {
-            State::Waiting
-        };
-        self.state_mark(id, state, ui)
-    }
-
-    /// A state's mark: the turning ring of one at work, the beating dot of one that waits, a
-    /// smaller dot for the rest.
-    fn state_mark(&self, id: gpui::ElementId, state: State, ui: &UiFont) -> AnyElement {
-        let color = self.fg(state.color());
-        let size = ui.px(MARK);
-        let still = reduce_motion::on();
-        let every = |ms| {
-            Animation::new(Duration::from_millis(ms))
-                .repeat_synced()
-                .with_max_fps(30.0)
-        };
-        let mark = div()
-            .flex_shrink_0()
-            .relative()
-            .size(size)
-            .flex()
-            .items_center()
-            .justify_center();
-        let ring = |data| svg().data(data).absolute().size(size);
-        match state {
-            State::Working => {
-                let arc = ring(SPIN_ARC).text_color(color);
-                mark.child(ring(SPIN_TRACK).text_color(color.opacity(0.25)))
-                    .child(if still {
-                        arc.into_any_element()
-                    } else {
-                        arc.with_animation(id, every(1100), |arc, turn| {
-                            arc.with_transformation(Transformation::rotate(percentage(turn)))
-                        })
-                        .into_any_element()
-                    })
-            }
-            State::Waiting => {
-                let dot = div().size(ui.px(12.0)).rounded_full().bg(color);
-                let reach = ui.scale(5.0);
-                mark.child(if still {
-                    dot.into_any_element()
-                } else {
-                    dot.with_animation(id, every(1600), move |dot, at| {
-                        let out = ease_in_out(1.0 - (2.0 * at - 1.0).abs());
-                        dot.shadow(vec![BoxShadow {
-                            color: color.opacity(0.2),
-                            offset: point(px(0.0), px(0.0)),
-                            blur_radius: px(0.0),
-                            spread_radius: px(reach * out),
-                            inset: false,
-                        }])
-                    })
-                    .into_any_element()
-                })
-            }
-            _ => mark.child(div().size(ui.px(8.0)).rounded_full().bg(color)),
+    fn shades(&self, ground: Hsla) -> Shades {
+        let toward = |share: f32| ground.blend(self.fg(|t| t.agents_dim).opacity(share));
+        Shades {
+            ground,
+            hour: toward(0.13),
+            line: toward(0.35),
+            fork: toward(0.5),
         }
-        .into_any_element()
     }
 
-    /// The repositories with something going on, in three columns that scroll together.
-    fn overview_blocks(
+    /// What someone did before in `state`, fainter than what goes on.
+    fn before(&self, state: State, ground: Hsla) -> Hsla {
+        let color = match state {
+            State::Working => self.fg(|t| t.agents_accent).opacity(0.45),
+            _ => self.fg(state.color()).opacity(0.5),
+        };
+        ground.blend(color)
+    }
+
+    /// A stretch's bar from `from` to `to`, and what is said of it.
+    fn overview_stretches(
         &self,
-        page: &Page,
+        ink: &mut Ink,
+        stretches: &[overview::Stretch],
+        (from, to): (f32, f32),
+        (y, thick): (f32, f32),
+        track: Track,
+        (shades, now): (Shades, f64),
+    ) {
+        for stretch in stretches {
+            let mut left = track.at(stretch.from).clamp(from, to);
+            let mut right = track.at(stretch.to).clamp(from, to);
+            let color = self.before(stretch.state, shades.ground);
+            if stretch.now {
+                left = left.min(right - 7.0);
+            } else if track.at(stretch.to) <= from || track.at(stretch.from) >= to {
+                continue;
+            } else {
+                // The shortest is still to be seen.
+                right = right.max(left + 2.0);
+            }
+            ink.bars.push(Bar {
+                from: left,
+                to: right,
+                y,
+                thick,
+                color,
+                end: stretch.now.then(|| self.fg(stretch.state.color())),
+            });
+            if stretch.now && stretch.state == State::Working && right - left > 26.0 {
+                ink.lights.push((left, right, y));
+            }
+            let did = match stretch.state {
+                State::Waiting => "Waited for you",
+                State::Quiet => "No output",
+                State::Error => "Error",
+                _ => "Worked",
+            };
+            let began = clock(now - stretch.from);
+            let ended = if stretch.now {
+                "now".to_owned()
+            } else {
+                clock(now - stretch.to)
+            };
+            let said = format!("{did} {began} to {ended}");
+            ink.said.push((left, right, y, said.into()));
+        }
+    }
+
+    /// An agent's line in the timeline, from `left` on.
+    fn overview_lane(
+        &self,
+        ink: &mut Ink,
+        (lane, state): (&Lane, State),
+        (left, y): (f32, f32),
+        lead: bool,
+        track: Track,
+        (shades, now): (Shades, f64),
+    ) {
+        for (index, (from, to)) in lane.runs.iter().enumerate() {
+            let from = if index == 0 { left } else { track.at(*from) };
+            let to = track.at(*to);
+            if to > from {
+                ink.lines.push((from, to, y, shades.line));
+            }
+        }
+        let thick = if lead { THICK } else { THINNER };
+        let within = (left.min(track.now), track.now);
+        let drawn = (shades, now);
+        self.overview_stretches(ink, &lane.stretches, within, (y, thick), track, drawn);
+        let color = self.fg(state.color());
+        let radius = if lead { 6.5 } else { 5.0 };
+        let halo = 2.1 * radius;
+        match state {
+            State::Waiting if !reduce_motion::on() => ink.beats.push((track.now, y, halo, color)),
+            State::Waiting | State::Error | State::Working => {
+                ink.halos.push((track.now, y, halo, color.opacity(0.2)))
+            }
+            _ => {}
+        }
+        let hollow = state == State::Idle;
+        ink.dots.push((track.now, y, radius, color, hollow));
+    }
+
+    /// Everything of the timeline but its words.
+    fn overview_ink(&self, plan: &Plan, shades: Shades, now: f64) -> Ink {
+        let track = plan.track;
+        let mut ink = Ink::default();
+        for ago in hours(now) {
+            ink.hours.push((track.at(ago), plan.height));
+        }
+        let drawn = (shades, now);
+        for line in &plan.lines {
+            let y = line.top + line.middle;
+            match &line.what {
+                What::Lead(_, row, done) => {
+                    for (level, done) in done {
+                        let (from, to) = track.ends(done);
+                        let low = y + LOOP_DROP + LOOP_EVERY * *level as f32;
+                        let reach = LOOP.min((to - from) / 2.0);
+                        let bent = reach / LOOP;
+                        // It was there before the timeline begins.
+                        let whole = done.from < SPAN;
+                        let flat = (if whole { from + reach } else { from }, to - reach);
+                        if whole {
+                            let (a, b) = (from + 16.0 * bent, from + 6.0 * bent);
+                            ink.bends.push([(from, y), (a, y), (b, low), (flat.0, low)]);
+                        }
+                        let (a, b) = (to - 6.0 * bent, to - 16.0 * bent);
+                        ink.bends.push([(flat.1, low), (a, low), (b, y), (to, y)]);
+                        ink.lines.push((flat.0, flat.1, low, shades.fork));
+                        let stretches = &done.stretches;
+                        self.overview_stretches(
+                            &mut ink,
+                            stretches,
+                            flat,
+                            (low, ENDED),
+                            track,
+                            drawn,
+                        );
+                    }
+                    let left = row.lane.began().map_or(track.now, |ago| track.at(ago));
+                    let lane = (&row.lane, row.state);
+                    self.overview_lane(&mut ink, lane, (left, y), true, track, drawn);
+                }
+                What::Agent(row, from) => {
+                    let began = row.lane.began();
+                    let mut left = began.map_or(track.now, |ago| track.at(ago));
+                    if let Some(from) = from
+                        && began.is_some_and(|ago| ago < SPAN)
+                    {
+                        let x = left.min(track.now - FORK_LAST);
+                        left = x + FORK;
+                        ink.bends
+                            .push([(x, *from), (x + 22.0, *from), (x + 8.0, y), (left, y)]);
+                    }
+                    let lane = (&row.lane, row.state);
+                    self.overview_lane(&mut ink, lane, (left, y), false, track, drawn);
+                }
+                What::Repository(_) | What::Machine(_) => {}
+            }
+        }
+        ink
+    }
+
+    /// The lines, which scroll when there are too many.
+    fn overview_day(
+        &self,
+        plan: &Plan,
         open: &Open,
         ground: Hsla,
         ui: &UiFont,
         cx: &mut Context<Self>,
     ) -> Div {
-        let heights: Vec<f32> = page.blocks.iter().map(block_height).collect();
-        let columns = columns(&heights).map(|column| {
-            let blocks: Vec<_> = column
-                .into_iter()
-                .map(|index| self.overview_block(index, &page.blocks[index], open, ui, cx))
-                .collect();
-            div()
-                .flex_1()
-                .min_w(px(0.0))
-                .flex()
-                .flex_col()
-                .gap(ui.px(GAP))
-                .children(blocks)
-        });
-        let more = open.blocks.max_offset().y + open.blocks.offset().y > px(1.0);
-        div()
-            .relative()
-            .flex_1()
-            .min_h(px(0.0))
-            .when(page.strip.is_empty(), |area| {
-                area.text_color(self.fg(|t| t.agents_dimmer))
-                    .child("No agents are running.")
-            })
-            .child(
-                div()
-                    .id("overview-blocks")
-                    .size_full()
-                    .overflow_y_scroll()
-                    .track_scroll(&open.blocks)
-                    .child(div().flex().items_start().gap(ui.px(GAP)).children(columns)),
-            )
-            // What goes on below fades out.
-            .when(more, |area| {
-                area.child(
-                    div()
-                        .absolute()
-                        .bottom_0()
-                        .left_0()
-                        .w_full()
-                        .h(ui.px(46.0))
-                        .bg(gpui::linear_gradient(
-                            180.0,
-                            gpui::linear_color_stop(ground.opacity(0.0), 0.0),
-                            gpui::linear_color_stop(ground, 1.0),
-                        )),
-                )
-            })
-    }
-
-    fn overview_block(
-        &self,
-        index: usize,
-        block: &Block,
-        open: &Open,
-        ui: &UiFont,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let text = self.fg(|t| t.agents_text);
-        // Fainter with nothing going on, until the mouse is on it or on one of its cells.
-        let rests = block.rests() && !block.members().any(|row| open.lit(&row.who));
-        let group: SharedString = format!("overview-block-{index}").into();
-        let border = if block.has(State::Error) {
-            self.fg(State::Error.color()).opacity(0.5)
-        } else if block.has(State::Waiting) {
-            self.fg(State::Waiting.color()).opacity(0.5)
-        } else {
-            self.fg(|t| t.agents_rule)
-        };
-        let rows: Vec<_> = block
-            .rows
-            .iter()
-            .enumerate()
-            .map(|(at, row)| self.overview_row((index, at), row, open, ui, cx))
-            .collect();
-        let head = match &block.lead {
-            Some(lead) => self.overview_lead(index, &block.name, lead, open, ui, cx),
-            None => div()
-                .id(("overview-lead", index))
-                .px(ui.px(LINE_PAD))
-                .child(self.block_name(&block.name, ui).h(ui.px(HEAD))),
-        };
-        div()
-            .relative()
-            .h(px(ui.scale(block_height(block)) + 2.0))
-            .overflow_hidden()
-            .border_1()
-            .border_color(border)
-            .rounded(ui.px(16.0))
-            .bg(text.opacity(if rests { GROUND_RESTING } else { GROUND }))
-            .group(group.clone())
-            .child(
-                div()
-                    .relative()
-                    .size_full()
-                    .pt(ui.px(BLOCK_TOP))
-                    .px(ui.px(BLOCK_PAD))
-                    .when(rests, |inside| {
-                        inside
-                            .opacity(RESTING)
-                            .group_hover(group, |style| style.opacity(1.0))
-                    })
-                    .when(block.lead.is_some() && !block.rows.is_empty(), |inside| {
-                        inside.child(self.overview_wires(index, block, open, ui))
-                    })
-                    .child(head.h(ui.px(head_height(block) - BLOCK_TOP)))
-                    .child(
-                        div()
-                            .when(block.lead.is_some(), |rows| rows.pl(ui.px(INDENT)))
-                            .children(rows),
-                    ),
-            )
-    }
-
-    fn block_name(&self, name: &str, ui: &UiFont) -> Div {
-        div()
-            .min_w(px(0.0))
-            .truncate()
-            .text_size(ui.px(18.0))
-            .line_height(ui.px(HEAD))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(self.fg(|t| t.bright))
-            .child(name.to_owned())
-    }
-
-    /// Which program runs an agent.
-    fn kind_chip(&self, row: &Row, ui: &UiFont) -> Option<Div> {
-        let kind = row.kind.as_ref()?;
-        Some(
-            div()
-                .flex_shrink_0()
-                .px(ui.px(5.0))
-                .rounded(ui.px(5.0))
-                .border_1()
-                .border_color(self.fg(|t| t.agents_rule))
-                .text_size(ui.px(11.0))
-                .line_height(ui.px(15.0))
-                .text_color(self.fg(|t| t.agents_dimmer))
-                .child(kind.clone()),
+        let area = div().relative().flex_1().min_h(px(0.0)).mt(ui.px(OVER_DAY));
+        if plan.lines.is_empty() {
+            return area;
+        }
+        let s = ui.scale(1.0);
+        let time = now();
+        let shades = self.shades(ground);
+        let ink = Rc::new(self.overview_ink(plan, shades, time));
+        let layer = || div().absolute().top_0().left_0().size_full();
+        let still = ink.clone();
+        let drawn = canvas(
+            |_, _, _| {},
+            move |bounds, _, window, _| still.paint(shades, bounds.origin, s, window),
         )
+        .size_full();
+        type Paint = fn(&Ink, f32, Point<Pixels>, f32, &mut Window);
+        let moving = |id: &'static str, every: u64, paint: Paint| {
+            let ink = ink.clone();
+            layer().with_animation(
+                id,
+                Animation::new(Duration::from_millis(every))
+                    .repeat_synced()
+                    .with_max_fps(30.0),
+                move |layer, phase| {
+                    let ink = ink.clone();
+                    layer.child(
+                        canvas(
+                            |_, _, _| {},
+                            move |bounds, _, window, _| {
+                                paint(&ink, phase, bounds.origin, s, window)
+                            },
+                        )
+                        .size_full(),
+                    )
+                },
+            )
+        };
+        let moves = !reduce_motion::on();
+        let track = plan.track;
+        let label = |x: f32, y: f32| {
+            div()
+                .absolute()
+                .left(ui.px(x - 40.0))
+                .top(ui.px(y))
+                .w(ui.px(80.0))
+                .text_center()
+                .whitespace_nowrap()
+                .text_size(ui.px(11.0))
+                .line_height(ui.px(16.0))
+                .font_features(even())
+                .text_color(self.fg(|t| t.agents_dimmer))
+        };
+        let marks = hours(time).map(|ago| label(track.at(ago), 2.0).child(clock(time - ago)));
+        let accent = self.fg(|t| t.agents_accent);
+        let names = plan.lines.iter().flat_map(|line| {
+            let done = match &line.what {
+                What::Lead(_, _, done) => done.as_slice(),
+                _ => &[],
+            };
+            let y = line.top + line.middle + LOOP_DROP + 5.0;
+            done.iter().map(move |(level, done)| {
+                let (from, to) = track.ends(done);
+                ((from + to) / 2.0, y + LOOP_EVERY * *level as f32, &done.id)
+            })
+        });
+        let names = names.map(|(x, y, id)| label(x, y).child(id.clone()));
+        let words: Vec<AnyElement> = plan
+            .lines
+            .iter()
+            .map(|line| self.overview_words(line, plan, open, ground, ui, cx))
+            .collect();
+        let tip = open.tip.as_ref().map(|tip| {
+            div()
+                .absolute()
+                .left(ui.px(tip.x - 160.0))
+                .top(ui.px(tip.y - 37.0))
+                .w(ui.px(320.0))
+                .flex()
+                .justify_center()
+                .child(
+                    div()
+                        .px(ui.px(10.0))
+                        .py(ui.px(4.0))
+                        .rounded(ui.px(9.0))
+                        .bg(ground.blend(self.fg(|t| t.agents_text).opacity(0.12)))
+                        .whitespace_nowrap()
+                        .text_size(ui.px(12.0))
+                        .line_height(ui.px(17.0))
+                        .font_features(even())
+                        .text_color(self.fg(|t| t.bright))
+                        .child(tip.text.clone()),
+                )
+        });
+        let more = open.day.max_offset().y + open.day.offset().y > px(1.0);
+        let day = open.day.clone();
+        let under = ink.clone();
+        area.child(
+            div()
+                .id("overview-day")
+                .size_full()
+                .overflow_y_scroll()
+                .track_scroll(&open.day)
+                .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
+                    let at = event.position - day.bounds().origin - day.offset();
+                    let (x, y) = (f32::from(at.x) / s, f32::from(at.y) / s);
+                    let said = under
+                        .said
+                        .iter()
+                        .rev()
+                        .find(|(from, to, middle, _)| {
+                            (*from..=*to).contains(&x) && (middle - y).abs() < 13.0
+                        })
+                        .map(|(_, _, y, text)| Tip {
+                            x,
+                            y: *y,
+                            text: text.clone(),
+                        });
+                    this.show_overview_tip(said, cx);
+                }))
+                .on_hover(cx.listener(|this, on: &bool, _, cx| {
+                    if !on {
+                        this.show_overview_tip(None, cx);
+                    }
+                }))
+                .child(
+                    div()
+                        .relative()
+                        .w_full()
+                        .h(ui.px(plan.height))
+                        .children(words)
+                        .child(layer().child(drawn))
+                        .when(moves && !ink.lights.is_empty(), |day| {
+                            day.child(moving("overview-lights", 2800, Ink::paint_lights))
+                        })
+                        .when(moves && !ink.beats.is_empty(), |day| {
+                            day.child(moving("overview-beats", 2200, Ink::paint_beats))
+                        })
+                        // Now: from its clock down through every line.
+                        .child(
+                            div()
+                                .absolute()
+                                .left(ui.px(track.now - 0.5))
+                                .top(ui.px(24.0))
+                                .w(ui.px(1.0))
+                                .h(ui.px(plan.height - 24.0))
+                                .bg(wash_down(accent, 0.75, 0.08)),
+                        )
+                        .children(marks)
+                        .child(
+                            label(track.now, 2.0)
+                                .text_size(ui.px(12.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(accent)
+                                .child(clock(time)),
+                        )
+                        .children(names)
+                        .children(tip),
+                ),
+        )
+        // What goes on below fades out.
+        .when(more, |area| {
+            area.child(
+                div()
+                    .absolute()
+                    .bottom_0()
+                    .left_0()
+                    .w_full()
+                    .h(ui.px(FADE))
+                    .bg(gpui::linear_gradient(
+                        180.0,
+                        gpui::linear_color_stop(ground.opacity(0.0), 0.0),
+                        gpui::linear_color_stop(ground, 1.0),
+                    )),
+            )
+        })
     }
 
-    /// The controller at a block's head: the repository's name beside its crown, how it is doing,
-    /// what it is busy with and the tool it runs or its last reply.
-    fn overview_lead(
+    fn show_overview_tip(&mut self, tip: Option<Tip>, cx: &mut Context<Self>) {
+        if let Some(open) = &mut self.overview
+            && open.tip != tip
+        {
+            open.tip = tip;
+            cx.notify();
+        }
+    }
+
+    /// A line's words, and what a click on it does.
+    fn overview_words(
         &self,
-        index: usize,
-        name: &str,
-        lead: &Row,
+        line: &Line,
+        plan: &Plan,
         open: &Open,
+        ground: Hsla,
         ui: &UiFont,
         cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        let accent = self.fg(|t| t.agents_accent);
-        let wash = accent.opacity(0.09);
-        let words = match lead.time.as_str() {
-            "" => lead.words.to_owned(),
-            time => format!("{} {time}", lead.words),
-        };
-        let line = |high: f32| {
-            div()
-                .h(ui.px(high))
-                .line_height(ui.px(high))
-                .pl(ui.px(UNDER))
-                .truncate()
-        };
-        div()
-            .id(("overview-lead", index))
-            .px(ui.px(LINE_PAD))
-            .rounded(ui.px(10.0))
-            .cursor_pointer()
-            .when(open.lit(&lead.who), |head| head.bg(wash))
-            .hover(move |style| style.bg(wash))
-            .on_hover(self.overview_hover(lead.who.clone(), cx))
-            .on_click(self.overview_go(lead.who.clone(), cx))
-            .child(
-                div()
-                    .h(ui.px(HEAD))
-                    .flex()
-                    .items_center()
-                    .gap(ui.px(9.0))
-                    .child(crown(accent, Some(accent), ui.scale(CROWN)))
-                    .child(self.block_name(name, ui))
-                    .children(self.kind_chip(lead, ui))
-                    .child(div().flex_1())
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .flex()
-                            .items_center()
-                            .gap(ui.px(7.0))
-                            .text_size(ui.px(12.0))
-                            .font_features(even())
-                            .text_color(self.fg(lead.state.color()))
-                            .child(self.state_mark(
-                                ("overview-lead-mark", index).into(),
-                                lead.state,
-                                ui,
-                            ))
-                            .child(words),
-                    ),
-            )
-            .children(
-                lead.topic
-                    .as_ref()
-                    .map(|topic| line(TOPIC).child(topic.clone())),
-            )
-            .child(
-                line(SUB)
+    ) -> AnyElement {
+        let at = |x: f32, y: f32| div().absolute().left(ui.px(x)).top(ui.px(y));
+        let (name, row) = match &line.what {
+            What::Lead(name, row, _) => (Some(*name), *row),
+            What::Agent(row, _) => (None, *row),
+            What::Repository(name) => {
+                return at(SIDE + PAD, line.top)
+                    .w(ui.px(words_end(plan.width) - SIDE - PAD))
+                    .child(self.overview_name(name, true, plan.room, ui).truncate())
+                    .into_any_element();
+            }
+            What::Machine(name) => {
+                return at(SIDE + PAD, line.top + 4.0)
                     .text_size(ui.px(12.0))
                     .text_color(self.fg(|t| t.agents_dimmer))
-                    .child(lead.now.clone()),
-            )
-    }
-
-    /// An agent under its controller: its task, how long, and the tool it runs or its last reply;
-    /// under the mouse, the ways to its pane and its task file instead of the time.
-    fn overview_row(
-        &self,
-        (block, at): (usize, usize),
-        row: &Row,
-        open: &Open,
-        ui: &UiFont,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        let id = |part: &str| -> SharedString { format!("overview-{part}-{block}-{at}").into() };
+                    .child(format!("On {name}"))
+                    .into_any_element();
+            }
+        };
+        let who = match &row.who.machine {
+            Some(machine) => format!("{machine}:{}", row.who.name),
+            None => row.who.name.clone(),
+        };
+        let id = |part: &str| SharedString::from(format!("overview-{part}-{who}"));
+        let idle = row.state == State::Idle;
         let accent = self.fg(|t| t.agents_accent);
         let lit = open.lit(&row.who);
-        let color = self.fg(row.state.color());
+        let lit_ground = accent.opacity(0.065);
+        let start = SIDE + PAD + if name.is_some() { 0.0 } else { INDENT };
+        let width = words_end(plan.width) - start;
+        let text = if idle {
+            self.soft()
+        } else {
+            self.fg(|t| t.agents_text)
+        };
+        let dimmer = self.fg(|t| t.agents_dimmer);
+        let first = div().flex().items_baseline().gap(ui.px(11.0));
+        let first = match name {
+            Some(name) => first
+                .child(self.overview_name(name, !idle, plan.room, ui))
+                .children(row.topic.as_ref().map(|topic| {
+                    div()
+                        .min_w(px(0.0))
+                        .truncate()
+                        .text_size(ui.px(if plan.room.lines > 0 { 14.5 } else { 13.5 }))
+                        .text_color(text)
+                        .child(topic.clone())
+                })),
+            None => first
+                .text_size(ui.px(if plan.room.lines > 0 { 14.0 } else { 13.5 }))
+                .line_height(ui.px(22.0))
+                .children(row.id.as_ref().map(|task| {
+                    div()
+                        .flex_shrink_0()
+                        .font_features(even())
+                        .text_color(self.fg(|t| t.agents_dim))
+                        .child(task.clone())
+                }))
+                .child(
+                    div()
+                        .min_w(px(0.0))
+                        .truncate()
+                        .text_color(text)
+                        .child(row.title.clone()),
+                ),
+        };
+        let first = first.when(plan.room.lines == 0, |first| {
+            first.child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .truncate()
+                    .text_size(ui.px(12.5))
+                    .text_color(dimmer)
+                    .child(row.now.clone()),
+            )
+        });
+        let second = (plan.room.lines > 0).then(|| {
+            let words = match &row.kind {
+                Some(kind) => format!("{kind} · {}", row.now),
+                None => row.now.clone(),
+            };
+            let second = div().overflow_hidden().text_ellipsis();
+            match name {
+                Some(_) => second
+                    .mt(ui.px(2.0))
+                    .text_size(ui.px(13.0))
+                    .text_color(self.fg(|t| t.agents_dim))
+                    .line_clamp(plan.room.lines),
+                None => second
+                    .text_size(ui.px(12.5))
+                    .text_color(dimmer)
+                    .line_clamp(1),
+            }
+            .child(words)
+        });
+        let half = match (name, plan.room.lines) {
+            (None, _) => 11.0,
+            (Some(_), 0) => 12.0,
+            _ => 13.0,
+        };
+        let status = match row.time.as_str() {
+            "" => row.words.to_owned(),
+            time => format!("{} {time}", row.words),
+        };
         let button = |part: &str, words: &'static str| {
             div()
                 .id(id(part))
                 .flex_shrink_0()
-                .flex()
-                .items_center()
-                .h(ui.px(ROW_FIRST))
-                .px(ui.px(8.0))
-                .rounded(ui.px(6.0))
-                .border_1()
+                .px(ui.px(10.0))
+                .rounded(ui.px(11.0))
                 .cursor_pointer()
                 .hover(|style| style.opacity(0.88))
-                .text_size(ui.px(11.5))
+                .text_size(ui.px(12.0))
+                .line_height(ui.px(22.0))
                 .child(words)
         };
-        let right = div().flex_shrink_0().flex().items_center();
-        let right = if lit {
-            right
+        let lit_solid = ground.blend(lit_ground);
+        // Over the end of the words, which fade under them.
+        let ways = lit.then(|| {
+            div()
+                .absolute()
+                .right_0()
+                .top(ui.px(half - 11.0))
+                .flex()
                 .gap(ui.px(6.0))
+                .pl(ui.px(26.0))
+                .child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top_0()
+                        .w(ui.px(22.0))
+                        .h_full()
+                        .bg(gpui::linear_gradient(
+                            90.0,
+                            gpui::linear_color_stop(lit_solid.opacity(0.0), 0.0),
+                            gpui::linear_color_stop(lit_solid, 1.0),
+                        )),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .left(ui.px(22.0))
+                        .right_0()
+                        .top_0()
+                        .h_full()
+                        .bg(lit_solid),
+                )
                 .child(
                     button("open", "Open pane")
-                        .border_color(accent)
                         .bg(accent)
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(hsla(self.theme.bg(|t| t.agents_bg), 1.0))
+                        .text_color(ground)
                         .on_click(self.overview_go(row.who.clone(), cx)),
                 )
                 .children(row.file.clone().map(|file| {
                     button("file", "Task file")
-                        .border_color(self.fg(|t| t.agents_rule))
-                        .bg(accent.opacity(0.1))
+                        .bg(ground.blend(accent.opacity(0.18)))
+                        .text_color(self.fg(|t| t.agents_text))
                         .on_click(move |_, _, cx| {
                             cx.stop_propagation();
                             cx.open_with_system(&file);
                         })
                 }))
-        } else {
-            let time = if row.time.is_empty() {
-                row.words.to_owned()
-            } else {
-                row.time.clone()
-            };
-            right
-                .gap(ui.px(8.0))
-                .children(self.kind_chip(row, ui))
-                .child(
-                    div()
-                        .text_size(ui.px(12.0))
-                        .font_features(even())
-                        .text_color(color)
-                        .child(time),
-                )
-        };
+        });
         div()
             .id(id("row"))
-            .h(ui.px(ROW))
-            .pt(ui.px(ROW_TOP))
-            .px(ui.px(LINE_PAD))
-            .rounded(ui.px(10.0))
+            .absolute()
+            .left(ui.px(SIDE))
+            .right(ui.px(SIDE))
+            .top(ui.px(line.top))
+            .h(ui.px(line.height - 2.0))
+            .rounded(ui.px(12.0))
             .cursor_pointer()
-            .when(lit, |line| line.bg(accent.opacity(0.09)))
+            .when(lit, |line| line.bg(lit_ground))
             .on_hover(self.overview_hover(row.who.clone(), cx))
             .on_click(self.overview_go(row.who.clone(), cx))
             .child(
-                div()
-                    .h(ui.px(ROW_FIRST))
-                    .flex()
-                    .items_center()
-                    .gap(ui.px(8.0))
-                    .child(self.state_mark(id("mark").into(), row.state, ui))
-                    .children(row.id.as_ref().map(|task| {
-                        div()
-                            .flex_shrink_0()
-                            .text_size(ui.px(12.0))
-                            .font_features(even())
-                            .text_color(self.fg(|t| t.agents_dim))
-                            .child(task.clone())
-                    }))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .truncate()
-                            .text_color(self.fg(|t| t.bright))
-                            .child(row.title.clone()),
-                    )
-                    .child(right),
+                at(start - SIDE, line.middle - half)
+                    .w(ui.px(width))
+                    .child(first)
+                    .children(second)
+                    .children(ways),
             )
             .child(
-                div()
-                    .h(ui.px(ROW_SECOND))
-                    .line_height(ui.px(ROW_SECOND))
-                    .pl(ui.px(UNDER))
-                    .truncate()
-                    .text_size(ui.px(12.0))
-                    .text_color(self.fg(|t| t.agents_dimmer))
-                    .child(row.now.clone()),
+                at(plan.track.now + 22.0 - SIDE, line.middle - 9.0)
+                    .text_size(ui.px(12.5))
+                    .line_height(ui.px(18.0))
+                    .whitespace_nowrap()
+                    .font_features(even())
+                    .text_color(if idle {
+                        self.fg(|t| t.agents_dim)
+                    } else {
+                        self.fg(row.state.color())
+                    })
+                    .child(status),
             )
-    }
-
-    /// The lines from the crown to each agent under it, flowing to those at work; under the text.
-    fn overview_wires(&self, index: usize, block: &Block, open: &Open, ui: &UiFont) -> AnyElement {
-        let s = ui.scale(1.0);
-        let top = point(
-            (BLOCK_PAD + LINE_PAD + CROWN / 2.0) * s,
-            (BLOCK_TOP + (HEAD + CROWN) / 2.0 + 4.0) * s,
-        );
-        let first = head_height(block) + ROW_TOP + ROW_FIRST / 2.0;
-        let end = BLOCK_PAD + INDENT + LINE_PAD - 5.0;
-        let wires: Vec<(Wire, State, bool)> = block
-            .rows
-            .iter()
-            .enumerate()
-            .map(|(at, row)| {
-                let end = point(end * s, (first + ROW * at as f32) * s);
-                let corner = CORNER * s;
-                (Wire { top, end, corner }, row.state, open.lit(&row.who))
-            })
-            .collect();
-        let trunk = self.fg(|t| t.agents_rule);
-        let blue = self.fg(State::Working.color());
-        let arms: Vec<(Wire, Hsla, f32)> = wires
-            .iter()
-            .map(|(wire, state, lit)| {
-                let color = match state {
-                    State::Working => blue.opacity(0.3),
-                    State::Idle | State::Reply => self.fg(|t| t.agents_faint),
-                    _ => self.fg(state.color()),
-                };
-                (*wire, color, if *lit { 3.0 } else { 1.6 } * s)
-            })
-            .collect();
-        let still = canvas(
-            |_, _, _| {},
-            move |bounds, _, window, _| {
-                if let Some((last, ..)) = arms.last() {
-                    let mut path = gpui::PathBuilder::stroke(px(1.6 * s));
-                    last.stretch(0.0, last.drop(), &mut path, bounds.origin);
-                    paint(path, trunk, window);
-                }
-                for (wire, color, width) in &arms {
-                    let mut path = gpui::PathBuilder::stroke(px(*width));
-                    wire.stretch(wire.drop(), wire.length(), &mut path, bounds.origin);
-                    paint(path, *color, window);
-                }
-            },
-        )
-        .size_full();
-        let layer = || div().absolute().top_0().left_0().size_full();
-        // Down the trunk once, as far as the last at work; then out along each arm.
-        let working: Vec<Wire> = wires
-            .into_iter()
-            .filter(|(_, state, _)| *state == State::Working)
-            .map(|(wire, ..)| wire)
-            .collect();
-        let flow = move |phase: Option<f32>| {
-            let working = working.clone();
-            canvas(
-                |_, _, _| {},
-                move |bounds, _, window, _| {
-                    let mut path = gpui::PathBuilder::stroke(px(2.2 * s));
-                    for (at, wire) in working.iter().enumerate() {
-                        let from = if at + 1 == working.len() {
-                            0.0
-                        } else {
-                            wire.drop()
-                        };
-                        match phase {
-                            Some(phase) => {
-                                for (a, b) in wire.dashes(from, phase, s) {
-                                    wire.stretch(a, b, &mut path, bounds.origin);
-                                }
-                            }
-                            // Without motion, only the colour says it.
-                            None => wire.stretch(from, wire.length(), &mut path, bounds.origin),
-                        }
-                    }
-                    paint(path, blue, window);
-                },
-            )
-            .size_full()
-        };
-        let any = block.rows.iter().any(|row| row.state == State::Working);
-        layer()
-            .child(still)
-            .when(any, |wires| {
-                if reduce_motion::on() {
-                    return wires.child(layer().child(flow(None)));
-                }
-                wires.child(
-                    layer().with_animation(
-                        ("overview-flow", index),
-                        Animation::new(Duration::from_secs(1))
-                            .repeat_synced()
-                            .with_max_fps(30.0),
-                        move |layer, phase| layer.child(flow(Some(phase))),
-                    ),
-                )
-            })
             .into_any_element()
     }
 
-    /// The foot: the other machines, a line each; nothing without one.
-    fn overview_foot(
-        &self,
-        page: &Page,
-        open: &Open,
-        ui: &UiFont,
-        cx: &mut Context<Self>,
-    ) -> Option<Div> {
-        let mut lines: Vec<Div> = Vec::new();
-        for (at, machine) in page.machines.iter().enumerate() {
-            let chips: Vec<_> = machine
-                .rows
-                .iter()
-                .enumerate()
-                .map(|(index, row)| self.remote_chip((at, index), row, open, ui, cx))
-                .collect();
-            lines.push(self.foot_line(format!("Remote · {}", machine.label), chips, ui));
-        }
-        (!lines.is_empty()).then(|| {
-            div()
-                .flex_shrink_0()
-                .flex()
-                .flex_col()
-                .gap(ui.px(9.0))
-                .children(lines)
-        })
-    }
-
-    fn foot_line(&self, label: String, chips: Vec<Stateful<Div>>, ui: &UiFont) -> Div {
-        div()
-            .flex()
-            .items_start()
-            .gap(ui.px(8.0))
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .w(ui.px(128.0))
-                    .py(ui.px(5.0))
-                    .text_color(self.fg(|t| t.agents_dimmer))
-                    .child(label),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .flex()
-                    .flex_wrap()
-                    .gap(ui.px(8.0))
-                    .children(chips),
-            )
-    }
-
-    fn foot_chip(&self, id: SharedString, lit: bool, ui: &UiFont) -> Stateful<Div> {
+    /// The names of those with nothing going on: softer than the others, not faint.
+    fn soft(&self) -> Hsla {
         let text = self.fg(|t| t.agents_text);
-        let edge = self.fg(|t| t.agents_dimmer);
-        div()
-            .id(id)
-            .max_w_full()
-            .flex()
-            .items_center()
-            .gap(ui.px(8.0))
-            .px(ui.px(11.0))
-            .py(ui.px(4.0))
-            .rounded(ui.px(9.0))
-            .border_1()
-            .border_color(if lit {
-                self.fg(|t| t.agents_accent)
-            } else {
-                self.fg(|t| t.agents_rule)
-            })
-            .bg(text.opacity(0.03))
-            .text_color(self.fg(|t| t.agents_dim))
-            .cursor_pointer()
-            .when(!lit, |chip| {
-                chip.hover(move |style| style.border_color(edge))
-            })
+        self.fg(|t| t.agents_dim).blend(text.opacity(0.45))
     }
 
-    fn remote_chip(
-        &self,
-        (machine, index): (usize, usize),
-        row: &Row,
-        open: &Open,
-        ui: &UiFont,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        let id = format!("overview-remote-{machine}-{index}");
-        self.foot_chip(id.clone().into(), open.lit(&row.who), ui)
-            .on_hover(self.overview_hover(row.who.clone(), cx))
-            .on_click(self.overview_go(row.who.clone(), cx))
-            .child(self.state_mark(
-                SharedString::from(format!("{id}-mark")).into(),
-                row.state,
-                ui,
-            ))
-            .child(
-                div()
-                    .min_w(px(0.0))
-                    .truncate()
-                    .text_color(self.fg(|t| t.agents_text))
-                    .child(row.label()),
-            )
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .font_features(even())
-                    .child(if row.time.is_empty() {
-                        row.words.to_owned()
-                    } else {
-                        row.time.clone()
-                    }),
-            )
+    /// A repository's name at the head of its lines.
+    fn overview_name(&self, name: &str, bright: bool, room: &Room, ui: &UiFont) -> Div {
+        let (size, height) = if room.lines > 0 {
+            (19.0, 26.0)
+        } else {
+            (16.0, 24.0)
+        };
+        div()
+            .flex_shrink_0()
+            .max_w_full()
+            .text_size(ui.px(size))
+            .line_height(ui.px(height))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(if bright {
+                self.fg(|t| t.bright)
+            } else {
+                self.soft()
+            })
+            .child(name.to_owned())
     }
+}
+
+/// `color` across what waits, fainter to the right.
+fn wash(color: Hsla, from: f32, to: f32) -> gpui::Background {
+    gpui::linear_gradient(
+        100.0,
+        gpui::linear_color_stop(color.opacity(from), 0.0),
+        gpui::linear_color_stop(color.opacity(to), 1.0),
+    )
+}
+
+/// `color` from the top down.
+fn wash_down(color: Hsla, from: f32, to: f32) -> gpui::Background {
+    gpui::linear_gradient(
+        180.0,
+        gpui::linear_color_stop(color.opacity(from), 0.0),
+        gpui::linear_color_stop(color.opacity(to), 1.0),
+    )
 }
 
 #[cfg(test)]
@@ -1530,30 +1933,125 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_block_goes_in_the_shortest_column() {
-        assert_eq!(
-            columns(&[300.0, 100.0, 200.0, 50.0, 10.0]),
-            [vec![0], vec![1, 3, 4], vec![2]]
-        );
+    fn row(name: &str) -> Row {
+        Row {
+            who: Who {
+                machine: None,
+                name: name.into(),
+            },
+            state: State::Idle,
+            words: "Idle",
+            time: "4m".into(),
+            kind: None,
+            id: None,
+            title: name.into(),
+            topic: None,
+            now: "Done.".into(),
+            file: None,
+            lane: Lane::default(),
+        }
+    }
+
+    /// `count` repositories, each a controller with `agents` under it.
+    fn page(count: usize, agents: usize) -> Page {
+        let block = |at: usize| overview::Block {
+            name: format!("r{at}"),
+            lead: Some(row(&format!("r{at}/main"))),
+            done: Vec::new(),
+            rows: (0..agents).map(|a| row(&format!("r{at}/{a}"))).collect(),
+        };
+        Page {
+            blocks: (0..count).map(block).collect(),
+            ..Page::default()
+        }
+    }
+
+    fn done(id: &str, from: f64, to: f64) -> Done {
+        Done {
+            id: id.into(),
+            from: from * 60.0,
+            to: to * 60.0,
+            stretches: Vec::new(),
+        }
     }
 
     #[test]
-    fn a_line_goes_from_the_crown_to_its_agent_and_its_dashes_stay_on_it() {
-        let wire = Wire {
-            top: point(10.0, 20.0),
-            end: point(40.0, 100.0),
-            corner: 10.0,
+    fn more_lines_are_first_closer_then_smaller_and_only_then_scroll() {
+        let large = (2045.0, 1275.0);
+        let fits = |count, agents, window| fit(&page(count, agents), window, 1.0);
+        assert_eq!(fits(3, 0, large), (1.4, 0));
+        assert_eq!(fits(4, 1, large), (1.4, 1));
+        assert_eq!(fits(7, 1, large), (1.4, 2));
+        let (grown, room) = fits(9, 1, large);
+        assert!((grown - 1.2).abs() < 1e-3 && room == 2, "{grown} {room}");
+        assert_eq!(fits(11, 1, large), (1.0, 2));
+        assert_eq!(fits(60, 1, large), (1.0, 2));
+        // In a window as drawn for, there is no smaller; a larger font takes room as growing does.
+        assert_eq!(fits(3, 0, DRAWN), (1.0, 0));
+        assert_eq!(fits(5, 1, DRAWN), (1.0, 2));
+        assert_eq!(fit(&page(4, 0), DRAWN, 1.5), (1.0, 2));
+        // What waits takes room too.
+        let mut waits = page(3, 1);
+        assert_eq!(fit(&waits, DRAWN, 1.0), (1.0, 0));
+        waits.asks = vec![Ask {
+            who: None,
+            label: String::new(),
+            error: false,
+            time: String::new(),
+            asks: Vec::new(),
+            code: None,
+            cut: false,
+        }];
+        assert_eq!(fit(&waits, DRAWN, 1.0), (1.0, 1));
+    }
+
+    #[test]
+    fn tasks_that_overlap_go_under_one_another_and_the_line_grows_with_them() {
+        let track = Track::new(1440.0);
+        let of = |done: &[Done]| levels(done, track);
+        let apart = [done("a", 300.0, 200.0), done("b", 100.0, 20.0)];
+        assert_eq!(of(&apart), [0, 0]);
+        let overlapping = [
+            done("a", 300.0, 200.0),
+            done("b", 250.0, 100.0),
+            done("c", 210.0, 90.0),
+            done("d", 180.0, 150.0),
+            done("e", 60.0, 10.0),
+        ];
+        assert_eq!(of(&overlapping), [0, 1, 2, 0, 0]);
+        // Too short for their names to stand side by side.
+        let short = [done("P5-214", 100.0, 99.0), done("P5-215", 98.0, 97.0)];
+        assert_eq!(of(&short), [0, 1]);
+        let height = |done: Vec<Done>, room| {
+            let mut page = page(1, 0);
+            page.blocks[0].done = done;
+            Plan::new(&page, &ROOMS[room], 1440.0).lines[0].height
         };
-        assert_eq!(wire.at(0.0), wire.top);
-        let end = wire.at(wire.length());
-        assert!((end.x - 40.0).abs() < 0.01 && (end.y - 100.0).abs() < 0.01);
-        for phase in [0.0, 0.4, 0.99] {
-            let dashes = wire.dashes(wire.drop(), phase, 1.0);
-            assert!(!dashes.is_empty());
-            for (from, to) in dashes {
-                assert!(from >= wire.drop() && to <= wire.length() && from < to);
-            }
+        assert_eq!(height(vec![], 2), 42.0);
+        assert_eq!(height(apart.to_vec(), 0), 112.0);
+        assert_eq!(height(apart.to_vec(), 2), 66.0);
+        assert_eq!(height(overlapping.to_vec(), 0), 126.0);
+    }
+
+    #[test]
+    fn the_line_chosen_by_the_keys_comes_into_view_clear_of_the_fading_edge() {
+        // In view already.
+        assert_eq!(reveal(0.0, 400.0, 44.0, 100.0), 0.0);
+        assert_eq!(reveal(-200.0, 400.0, 300.0, 360.0), -200.0);
+        // Below, and above; the first with the hours over it.
+        assert_eq!(reveal(0.0, 400.0, 500.0, 560.0), -194.0);
+        assert_eq!(reveal(-200.0, 400.0, 150.0, 210.0), -150.0);
+        assert_eq!(reveal(-200.0, 400.0, HOURS, 100.0), 0.0);
+    }
+
+    #[test]
+    fn the_hours_stand_at_the_full_hour_clear_of_now() {
+        let now = 1_798_265_510.0;
+        let hours: Vec<f64> = hours(now).collect();
+        assert!((5..=6).contains(&hours.len()), "{hours:?}");
+        for ago in hours {
+            assert!(ago > 840.0 && ago < SPAN);
+            assert!(clock(now - ago).ends_with(":00"), "{}", clock(now - ago));
         }
     }
 }

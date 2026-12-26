@@ -251,8 +251,8 @@ const CHEVRON: f32 = 9.0;
 /// words.
 const HEADING_Y: f32 = 4.0;
 /// A working agent's spinner, drawn as a mask: the faint track and the arc that turns.
-pub(crate) const SPIN_TRACK: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12"><circle cx="6" cy="6" r="4.5" fill="none" stroke="#000" stroke-width="2"/></svg>"##;
-pub(crate) const SPIN_ARC: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12"><path d="M6 1.5a4.5 4.5 0 0 1 4.5 4.5" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round"/></svg>"##;
+const SPIN_TRACK: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12"><circle cx="6" cy="6" r="4.5" fill="none" stroke="#000" stroke-width="2"/></svg>"##;
+const SPIN_ARC: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12"><path d="M6 1.5a4.5 4.5 0 0 1 4.5 4.5" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round"/></svg>"##;
 /// The strip's own line icons for This Mac and another machine (P5-192).
 const THIS_MAC: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 14"><rect x="2.5" y="2" width="11" height="7.5" rx="1.3" fill="none" stroke="#000" stroke-width="1.3"/><path d="M1 11.5H15" fill="none" stroke="#000" stroke-width="1.3" stroke-linecap="round"/></svg>"##;
 const OTHER_MACHINE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 14"><rect x="2" y="1.5" width="12" height="4.5" rx="1.2" fill="none" stroke="#000" stroke-width="1.2"/><rect x="2" y="8" width="12" height="4.5" rx="1.2" fill="none" stroke="#000" stroke-width="1.2"/><circle cx="4.6" cy="3.75" r="0.8" fill="#000"/><circle cx="4.6" cy="10.25" r="0.8" fill="#000"/></svg>"##;
@@ -383,16 +383,6 @@ pub fn list_bottom(ui: &UiFont, frosted: bool) -> f32 {
 /// Where the header row starts in the title bar.
 pub fn head_start(full_screen: bool) -> f32 {
     if full_screen { FULL_SCREEN } else { LIGHTS }
-}
-
-/// Where the header row's `Agents` starts, past the collapse button; at the edge in full screen.
-/// The Overview's title starts there (P5-216).
-pub fn title_start(full_screen: bool, ui: &UiFont) -> f32 {
-    if full_screen {
-        FULL_SCREEN
-    } else {
-        LIGHTS + ui.scale(TOGGLE + TITLE_GAP)
-    }
 }
 
 /// The expand button and the room after it, collapsed to the strip, past [`head_start`].

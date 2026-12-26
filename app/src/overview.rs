@@ -1,21 +1,26 @@
 //! What the Overview shows (DESIGN §13 P5-216), worked out apart from drawing so it can be tested:
-//! how every agent is doing, what the waiting ones ask, which controller each belongs to, and which
-//! repositories have nothing going on. It reads what the sidebars already have from corral and
-//! asks for nothing more. Drawing, opening and closing are `window_overview.rs`'s.
+//! the sentence at its top, what the waiting agents ask, which controller each belongs to, and
+//! what each has done in the last hours. It reads what the sidebars already have from corral, and
+//! `corral history` for the hours before. Drawing, opening and closing are `window_overview.rs`'s.
 use crate::{
     agents::{Panel, Status},
     attention,
     card::{Pick, short_time},
-    corral::{Agent, Role},
-    inbox, integrations, kanban,
+    corral::{Agent, Client, History, NoHistory, Role, Run, Segment, StartedBy},
+    integrations, kanban,
+    markdown::{self, Block as Said},
     window::session_topic,
 };
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     path::{Path, PathBuf},
+    sync::atomic::AtomicBool,
 };
 
-/// How an agent is doing, in the strip's order.
+/// How far back the timeline goes, in seconds.
+pub const SPAN: f64 = 6.0 * 3600.0;
+
+/// How an agent is doing, the most urgent first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum State {
     Waiting,
@@ -28,7 +33,7 @@ pub enum State {
     Idle,
 }
 
-/// Which of the three numbers an agent counts in.
+/// What an agent counts as in the sentence.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tally {
     NeedsYou,
@@ -77,7 +82,44 @@ pub struct Who {
     pub name: String,
 }
 
-/// An agent as its line, its controller's heading or its chip shows it.
+/// A stretch of time in one state, `from` and `to` in seconds before now.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Stretch {
+    pub from: f64,
+    pub to: f64,
+    pub state: State,
+    /// It is what the agent is doing now.
+    pub now: bool,
+}
+
+/// An agent's line in the timeline.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Lane {
+    /// When it ran, from and to in seconds before now, the oldest first: more than once when it
+    /// was started again under its name. None when nobody says since when it runs.
+    pub runs: Vec<(f64, f64)>,
+    /// When it worked or waited, the oldest first.
+    pub stretches: Vec<Stretch>,
+}
+
+impl Lane {
+    /// When it first ran, in seconds before now.
+    pub fn began(&self) -> Option<f64> {
+        self.runs.first().map(|(from, _)| *from)
+    }
+}
+
+/// A task an agent has ended, on its controller's line.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Done {
+    /// The task's id.
+    pub id: String,
+    pub from: f64,
+    pub to: f64,
+    pub stretches: Vec<Stretch>,
+}
+
+/// An agent's line.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Row {
     pub who: Who,
@@ -86,6 +128,7 @@ pub struct Row {
     pub words: &'static str,
     /// For how long; empty when corral does not say.
     pub time: String,
+    /// The program it is, as people call it.
     pub kind: Option<String>,
     /// Its `task` label.
     pub id: Option<String>,
@@ -93,19 +136,10 @@ pub struct Row {
     pub title: String,
     /// What it is busy with, from its terminal's title.
     pub topic: Option<String>,
-    /// The tool it runs, its last reply, or what is the matter.
+    /// The tool it runs, how its last reply opens, or what is the matter.
     pub now: String,
     pub file: Option<PathBuf>,
-}
-
-impl Row {
-    /// The task's id and title, or the agent's name.
-    pub fn label(&self) -> String {
-        match &self.id {
-            Some(id) => format!("{id} {}", self.title),
-            None => self.title.clone(),
-        }
-    }
+    pub lane: Lane,
 }
 
 /// A repository's controller, none when it has none, and the agents under it.
@@ -113,24 +147,10 @@ impl Row {
 pub struct Block {
     pub name: String,
     pub lead: Option<Row>,
+    /// The tasks ended under it, the oldest first.
+    pub done: Vec<Done>,
+    /// The last started first, so that the lines from the controller's do not cross.
     pub rows: Vec<Row>,
-}
-
-impl Block {
-    /// Its controller, then the others.
-    pub fn members(&self) -> impl Iterator<Item = &Row> {
-        self.lead.iter().chain(&self.rows)
-    }
-
-    /// Whether one of its agents is in `state`.
-    pub fn has(&self, state: State) -> bool {
-        self.members().any(|row| row.state == state)
-    }
-
-    /// Whether nothing goes on in it and nothing in it is new.
-    pub fn rests(&self) -> bool {
-        self.members().all(|row| row.state == State::Idle)
-    }
 }
 
 /// Someone waiting for the user.
@@ -150,31 +170,53 @@ pub struct Ask {
     pub cut: bool,
 }
 
-/// An agent in the strip.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Cell {
-    pub who: Who,
-    pub state: State,
-    pub label: String,
-}
-
-/// Another machine's agents, a line of chips.
+/// Another machine's agents.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Machine {
     pub label: String,
     pub rows: Vec<Row>,
 }
 
+/// How it all goes, in a sentence: its pieces, those that count in their state's colour; and a
+/// smaller line under it, empty when there is nothing to add.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Sentence {
+    pub pieces: Vec<(String, Option<State>)>,
+    pub under: String,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Page {
-    pub needs: usize,
-    pub working: usize,
-    pub idle: usize,
-    /// Every agent once.
-    pub strip: Vec<Cell>,
+    pub sentence: Sentence,
     pub asks: Vec<Ask>,
     pub blocks: Vec<Block>,
     pub machines: Vec<Machine>,
+}
+
+impl Page {
+    /// Every agent once, from the top down.
+    pub fn rows(&self) -> impl Iterator<Item = &Row> {
+        let here = self
+            .blocks
+            .iter()
+            .flat_map(|b| b.lead.iter().chain(&b.rows));
+        here.chain(self.machines.iter().flat_map(|machine| &machine.rows))
+    }
+
+    /// The agent after `from`, or before it: round from the last to the first, and from the edge
+    /// when `from` is nobody here.
+    pub fn next(&self, from: Option<&Who>, down: bool) -> Option<&Who> {
+        let rows: Vec<&Who> = self.rows().map(|row| &row.who).collect();
+        let last = rows.len().checked_sub(1)?;
+        let at = from.and_then(|from| rows.iter().position(|who| *who == from));
+        let next = match (at, down) {
+            (None, true) => 0,
+            (None, false) => last,
+            (Some(at), true) => (at + 1) % rows.len(),
+            (Some(at), false) => at.checked_sub(1).unwrap_or(last),
+        };
+        Some(rows[next])
+    }
 }
 
 /// Another machine as its sidebar has it.
@@ -182,6 +224,57 @@ pub struct Away<'a> {
     pub name: &'a str,
     pub label: String,
     pub panel: &'a Panel,
+    pub past: Option<&'a Past>,
+}
+
+/// What a machine's agents have done, as read from its corral.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Past {
+    pub history: History,
+    /// How far that machine's clock is ahead of this one's, in seconds.
+    pub ahead: f64,
+    /// The main worktrees of the directories of those that have ended, where one is still there.
+    pub places: HashMap<String, PathBuf>,
+}
+
+impl Past {
+    /// Reads the last hours from `client`'s corral; blocks, so off the UI thread.
+    pub fn read(client: &Client) -> Result<Past, NoHistory> {
+        let clock = crate::sidebar::now;
+        let history = client.history(clock() - SPAN, &AtomicBool::new(false))?;
+        let ahead = history.now - clock();
+        let ended = history.agents.iter().filter(|run| run.ended.is_some());
+        let places = ended
+            .filter(|_| client.remote.is_none())
+            .filter_map(|run| {
+                let cwd = run.cwd.as_ref()?;
+                Some((cwd.clone(), main_worktree(Path::new(cwd))?))
+            })
+            .collect();
+        Ok(Past {
+            history,
+            ahead,
+            places,
+        })
+    }
+}
+
+/// The main worktree of the repository `directory` is in, by Git's own files.
+fn main_worktree(directory: &Path) -> Option<PathBuf> {
+    let directory = directory.canonicalize().ok()?;
+    let (at, git) = directory
+        .ancestors()
+        .map(|at| (at, at.join(".git")))
+        .find(|(_, git)| git.exists())?;
+    if git.is_dir() {
+        return Some(at.to_owned());
+    }
+    // A linked worktree's says where its own part is: `<main>/.git/worktrees/<name>`.
+    let text = std::fs::read_to_string(git).ok()?;
+    let own = at.join(text.strip_prefix("gitdir:")?.trim());
+    let held = own.parent().filter(|at| at.ends_with(".git/worktrees"))?;
+    let main = held.parent()?.parent()?;
+    main.canonicalize().ok()
 }
 
 /// A task file: its title and where it is.
@@ -195,21 +288,26 @@ pub struct TaskFile {
 pub type Wanted = BTreeSet<(PathBuf, String)>;
 pub type Files = HashMap<(PathBuf, String), TaskFile>;
 
-/// The controller `agent` belongs to: the one that started it, whatever repository either is in
-/// and whether it has been started again since; else the controller of its repository. None for a
-/// controller itself and where there is none.
+fn controllers(panel: &Panel) -> impl Iterator<Item = &Agent> {
+    panel.agents.iter().filter(|a| is_controller(a))
+}
+
+/// The controller that started an agent, if it is one now: whatever repository either is in and
+/// whether it has been started again since.
+fn starter<'a>(panel: &'a Panel, by: Option<&StartedBy>) -> Option<&'a Agent> {
+    let by = by?;
+    controllers(panel).find(|a| a.name == by.name)
+}
+
+/// The controller `agent` belongs to: the one that started it; else the controller of its
+/// repository. None for a controller itself and where there is none.
 pub fn owner<'a>(panel: &'a Panel, agent: &Agent) -> Option<&'a Agent> {
     if is_controller(agent) {
         return None;
     }
-    let controllers = || panel.agents.iter().filter(|a| is_controller(a));
-    let starter = agent
-        .started_by
-        .as_ref()
-        .and_then(|by| controllers().find(|a| a.name == by.name));
-    starter.or_else(|| {
+    starter(panel, agent.started_by.as_ref()).or_else(|| {
         let repository = panel.repository(agent);
-        controllers()
+        controllers(panel)
             .filter(|a| match (repository, panel.repository(a)) {
                 (Some(own), Some(its)) => own == its,
                 // Git has not told of one of them: by the group both are listed in.
@@ -219,12 +317,22 @@ pub fn owner<'a>(panel: &'a Panel, agent: &Agent) -> Option<&'a Agent> {
     })
 }
 
+/// [`owner`] of a run that has ended: nobody's when its repository cannot be told any more.
+fn owner_of_ended<'a>(panel: &'a Panel, run: &Run, past: &Past) -> Option<&'a Agent> {
+    starter(panel, run.started_by.as_ref()).or_else(|| {
+        let place = past.places.get(run.cwd.as_ref()?)?;
+        controllers(panel)
+            .filter(|a| panel.repository(a) == Some(place))
+            .min_by(|a, b| a.name.cmp(&b.name))
+    })
+}
+
 fn is_controller(agent: &Agent) -> bool {
     agent.role() == Some(Role::Controller)
 }
 
-fn task(agent: &Agent) -> Option<&str> {
-    let id = agent.labels.get("task")?.as_str()?.trim();
+fn task(labels: &serde_json::Map<String, serde_json::Value>) -> Option<&str> {
+    let id = labels.get("task")?.as_str()?.trim();
     (!id.is_empty()).then_some(id)
 }
 
@@ -239,7 +347,7 @@ fn places<'a>(panel: &'a Panel, agent: &Agent) -> impl Iterator<Item = &'a Path>
 pub fn wanted(panel: &Panel) -> Wanted {
     let mut wanted = Wanted::new();
     for agent in panel.agents.iter().filter(|a| panel.listed(a)) {
-        if let Some(id) = task(agent) {
+        if let Some(id) = task(&agent.labels) {
             for place in places(panel, agent) {
                 wanted.insert((place.to_owned(), id.to_owned()));
             }
@@ -316,6 +424,7 @@ fn short<'a>(name: &'a str, repository: &str) -> &'a str {
 const ERROR: &str = "Stopped with an error";
 const COMMAND: &str = "Wants to run a command";
 const INPUT: &str = "Waiting for input";
+const UNREAD: &str = "Can’t read the agents";
 
 /// What a waiting `agent` asks, each question with the answers it offers.
 fn questions(agent: &Agent) -> Vec<(String, Vec<String>)> {
@@ -341,13 +450,71 @@ fn questions(agent: &Agent) -> Vec<(String, Vec<String>)> {
     vec![(line.to_owned(), Vec::new())]
 }
 
+/// How a reply opens, without its Markdown marks and code: enough for two lines.
+fn opening(reply: &str) -> String {
+    const ENOUGH: usize = 280;
+    let start: String = reply.chars().take(4 * ENOUGH).collect();
+    let mut opening = String::new();
+    for said in markdown::blocks(&start) {
+        let (Said::Heading(_, spans) | Said::Paragraph(spans) | Said::Item { spans, .. }) = said
+        else {
+            continue;
+        };
+        if opening.chars().count() > ENOUGH {
+            break;
+        }
+        for word in spans.iter().flat_map(|span| span.text.split_inclusive(' ')) {
+            opening.push_str(word);
+        }
+        opening.push(' ');
+    }
+    opening.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 /// What heads a block: the repository, by its name and its main worktree, and the controller.
 type Head<'a> = (&'a str, Option<&'a Path>, Option<&'a str>);
+
+/// The state a segment of history shows as; none for one that is only the thin line.
+fn past_state(segment: &Segment) -> Option<State> {
+    match segment.state.as_str() {
+        "starting" | "working" | "exiting" => Some(State::Working),
+        "blocked" => Some(State::Waiting),
+        _ => None,
+    }
+}
+
+/// When a run worked or waited, as far as `until`, where one still going on is taken to end;
+/// `now` the time there.
+fn stretches(segments: &[Segment], until: f64, now: f64) -> Vec<Stretch> {
+    let mut stretches: Vec<Stretch> = Vec::new();
+    let mut last_end = f64::NEG_INFINITY;
+    for segment in segments {
+        let end = segment.end.unwrap_or(until).min(until);
+        let Some(state) = past_state(segment).filter(|_| end > segment.start) else {
+            continue;
+        };
+        let to = (now - end).max(0.0);
+        match stretches.last_mut() {
+            // Starting and then working is one stretch of work.
+            Some(last) if last.state == state && last_end == segment.start => last.to = to,
+            _ => stretches.push(Stretch {
+                from: now - segment.start,
+                to,
+                state,
+                now: false,
+            }),
+        }
+        last_end = end;
+    }
+    stretches.retain(|stretch| stretch.to < SPAN);
+    stretches
+}
 
 /// A machine's agents as the page reads them.
 struct Source<'a> {
     machine: Option<&'a str>,
     panel: &'a Panel,
+    past: Option<&'a Past>,
     files: &'a Files,
     now: f64,
 }
@@ -378,6 +545,88 @@ impl Source<'_> {
             .map_or_else(String::new, |age| short_time(Some(age)))
     }
 
+    /// `agent`'s line in the timeline. What it does now is by its status, whatever the history's
+    /// last segment says; what the history does not tell is left out.
+    fn lane(&self, agent: &Agent, state: State) -> Lane {
+        let now = self.now + self.past.map_or(0.0, |past| past.ahead);
+        let named = self.past.into_iter().flat_map(|past| {
+            let runs = past.history.agents.iter();
+            runs.filter(|run| run.name == agent.name)
+        });
+        let (current, before): (Vec<&Run>, Vec<&Run>) =
+            named.partition(|run| run.instance == agent.instance);
+        let current = current.first();
+        // Since when it does what it does now.
+        let since = match self.panel.shown(agent, self.now) {
+            Status::Paused => agent.paused_at,
+            _ => agent
+                .state_started
+                .or_else(|| Some(current?.segments.last()?.start)),
+        };
+        let started = agent.started.or_else(|| current?.started);
+        let mut lane = Lane::default();
+        for run in before {
+            let read = self.past.map_or(now, |past| past.history.now);
+            // Read before it ended: as far as it was seen to run.
+            let ended = run.ended.unwrap_or(read);
+            if now - ended < SPAN {
+                let from = run.started.unwrap_or(ended);
+                lane.runs.push((now - from, (now - ended).max(0.0)));
+                lane.stretches.extend(stretches(&run.segments, ended, now));
+            }
+        }
+        lane.runs
+            .extend(started.map(|at| ((now - at).max(0.0), 0.0)));
+        if let Some(run) = current {
+            let until = since.unwrap_or(now);
+            lane.stretches.extend(stretches(&run.segments, until, now));
+        }
+        if let Some(since) = since.filter(|_| state.tally() != Tally::Idle) {
+            lane.stretches.push(Stretch {
+                from: (now - since).max(0.0),
+                to: 0.0,
+                state,
+                now: true,
+            });
+        }
+        lane.runs.sort_by(|a, b| b.0.total_cmp(&a.0));
+        lane.stretches.sort_by(|a, b| b.from.total_cmp(&a.from));
+        lane
+    }
+
+    /// The tasks that ended in the last hours, by the controller each belonged to, the oldest
+    /// first. Another machine's have no controller's line to be on.
+    fn done(&self) -> HashMap<&str, Vec<Done>> {
+        let mut done: HashMap<&str, Vec<Done>> = HashMap::new();
+        let Some(past) = self.past.filter(|_| self.machine.is_none()) else {
+            return done;
+        };
+        let now = self.now + past.ahead;
+        let running: HashSet<&str> = self.agents().map(|(a, _)| a.name.as_str()).collect();
+        for run in &past.history.agents {
+            let (Some(ended), Some(id)) = (run.ended, task(&run.labels)) else {
+                continue;
+            };
+            // One started again under its name has its earlier runs on its own line.
+            if running.contains(run.name.as_str()) || now - ended >= SPAN {
+                continue;
+            }
+            let Some(lead) = owner_of_ended(self.panel, run, past) else {
+                continue;
+            };
+            done.entry(&lead.name).or_default().push(Done {
+                id: id.to_owned(),
+                from: now - run.started.unwrap_or(ended),
+                to: (now - ended).max(0.0),
+                stretches: stretches(&run.segments, ended, now),
+            });
+        }
+        for done in done.values_mut() {
+            done.sort_by(|a, b| b.from.total_cmp(&a.from));
+        }
+        done
+    }
+
     /// `agent` as listed under `repository`.
     fn row(&self, agent: &Agent, state: State, repository: &str) -> Row {
         let status = self.panel.shown(agent, self.now);
@@ -395,7 +644,7 @@ impl Source<'_> {
         let time = self.time(agent);
         let said = || {
             let said = self.panel.said(agent, self.now);
-            said.map(|said| inbox::first_sentence(&said.reply.text))
+            said.map(|said| opening(&said.reply.text))
                 .filter(|line| !line.is_empty())
         };
         let now = match state {
@@ -413,7 +662,7 @@ impl Source<'_> {
                 _ => said().unwrap_or_else(|| "No reply yet".into()),
             },
         };
-        let id = task(agent);
+        let id = task(&agent.labels);
         let file = id.and_then(|id| {
             places(self.panel, agent).find_map(|place| self.files.get(&(place.into(), id.into())))
         });
@@ -422,7 +671,10 @@ impl Source<'_> {
             state,
             words,
             time,
-            kind: agent.kind.clone(),
+            kind: agent.kind.as_deref().map(|kind| match kind {
+                "claude" => "Claude".into(),
+                kind => integrations::name(kind),
+            }),
             id: id.map(str::to_owned),
             title: match file {
                 Some(file) => file.title.clone(),
@@ -431,24 +683,12 @@ impl Source<'_> {
             topic: topic(self.panel, agent),
             now,
             file: file.map(|file| file.path.clone()),
+            lane: self.lane(agent, state),
         }
     }
 
-    /// The agent's name with its repository, for a line that stands by itself.
-    fn label(&self, agent: &Agent, machine: Option<&str>) -> String {
-        let group = self.panel.group(agent);
-        match machine {
-            _ if is_controller(agent) => {
-                let lead = format!("{group} controller");
-                machine.map_or(lead.clone(), |machine| format!("{lead} · {machine}"))
-            }
-            Some(machine) => format!("{} · {machine}", agent.name),
-            None => format!("{} · {group}", short(&agent.name, group)),
-        }
-    }
-
-    /// The agents waiting or in error, each with for how long.
-    fn asks(&self, machine: Option<&str>) -> Vec<(f64, Ask)> {
+    /// The agents waiting or in error, each with for how long, called what `label` says.
+    fn asks(&self, label: impl Fn(&Agent) -> String) -> Vec<(f64, Ask)> {
         self.agents()
             .filter(|(_, state)| state.tally() == Tally::NeedsYou)
             .map(|(agent, state)| {
@@ -456,7 +696,7 @@ impl Source<'_> {
                 let command = agent.command.as_ref().filter(|_| !error);
                 let ask = Ask {
                     who: Some(self.who(agent)),
-                    label: self.label(agent, machine),
+                    label: label(agent),
                     error,
                     time: self.time(agent),
                     asks: if error {
@@ -473,6 +713,17 @@ impl Source<'_> {
                         || !error && agent.questions.as_ref().is_some_and(|q| q.truncated),
                 };
                 (self.age(agent).unwrap_or(0.0), ask)
+            })
+            .collect()
+    }
+
+    /// The agents as the sentence counts them, each by the name `name` gives.
+    fn count(&self, name: impl Fn(&Agent) -> String) -> Vec<Counted> {
+        self.agents()
+            .map(|(agent, state)| Counted {
+                state,
+                age: self.age(agent),
+                name: name(agent),
             })
             .collect()
     }
@@ -498,6 +749,7 @@ impl Source<'_> {
         for (group, _, lead) in held.keys() {
             *leads.entry(group).or_default() += usize::from(lead.is_some());
         }
+        let mut done = self.done();
         let block = |((group, _, lead), agents): (&Head, &Vec<(&Agent, State)>)| {
             let name = match lead {
                 Some(lead) if leads[group] > 1 => format!("{group} · {}", short(lead, group)),
@@ -507,16 +759,11 @@ impl Source<'_> {
                 .iter()
                 .map(|(agent, state)| self.row(agent, *state, group))
                 .partition(|row| Some(row.who.name.as_str()) == *lead);
-            rows.sort_by(|a, b| {
-                let ids = match (&a.id, &b.id) {
-                    (Some(a), Some(b)) => kanban::natural(a, b),
-                    (a, b) => b.is_some().cmp(&a.is_some()),
-                };
-                ids.then_with(|| a.who.name.cmp(&b.who.name))
-            });
+            newest_first(&mut rows);
             Block {
                 name,
                 lead: heads.into_iter().next(),
+                done: lead.and_then(|lead| done.remove(lead)).unwrap_or_default(),
                 rows,
             }
         };
@@ -529,72 +776,184 @@ impl Source<'_> {
     }
 }
 
-/// The Overview of this Mac (`here`, and why its corral could not be read) and the machines `away`.
-pub fn page(here: &Panel, error: Option<&str>, away: &[Away], files: &Files, now: f64) -> Page {
+/// The last started first, one that nobody says of last.
+fn newest_first(rows: &mut [Row]) {
+    let began = |row: &Row| row.lane.began().unwrap_or(f64::INFINITY);
+    rows.sort_by(|a, b| {
+        let by_start = began(a).total_cmp(&began(b));
+        by_start.then_with(|| a.who.name.cmp(&b.who.name))
+    });
+}
+
+/// `count` in words, up to twelve.
+fn number(count: usize) -> String {
+    const WORDS: [&str; 13] = [
+        "No one", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten",
+        "Eleven", "Twelve",
+    ];
+    WORDS
+        .get(count)
+        .map_or_else(|| count.to_string(), |word| (*word).to_owned())
+}
+
+/// How long in words: `4 minutes`.
+fn long_time(seconds: f64) -> String {
+    let s = seconds.max(0.0) as u64;
+    let (count, unit) = match s {
+        0..60 => (s, "second"),
+        60..3600 => (s / 60, "minute"),
+        3600..172_800 => (s / 3600, "hour"),
+        _ => (s / 86400, "day"),
+    };
+    let plural = if count == 1 { "" } else { "s" };
+    format!("{count} {unit}{plural}")
+}
+
+/// An agent as the sentence counts it: its state, for how long, and its name.
+struct Counted {
+    state: State,
+    age: Option<f64>,
+    name: String,
+}
+
+/// How `all` are doing; `unread` when corral could not be read, which is never all quiet.
+fn sentence(all: &[Counted], unread: bool) -> Sentence {
+    let of = |tally: Tally| all.iter().filter(move |one| one.state.tally() == tally);
+    let (needs, working) = (of(Tally::NeedsYou).count(), of(Tally::Working).count());
+    let idle = of(Tally::Idle).count();
+    let be = |count: usize| if count > 1 { "are" } else { "is" };
+    let mut pieces = Vec::new();
+    if of(Tally::NeedsYou).any(|one| one.state == State::Waiting) {
+        pieces.push((number(needs), Some(State::Waiting)));
+        let need = if needs > 1 { "need" } else { "needs" };
+        pieces.push((format!(" {need} you."), None));
+    } else if needs > 0 {
+        pieces.push((number(needs), Some(State::Error)));
+        pieces.push((" stopped with an error.".into(), None));
+    }
+    if working > 0 {
+        if needs > 0 {
+            pieces.push((" ".into(), None));
+        }
+        pieces.push((number(working), Some(State::Working)));
+        pieces.push((format!(" {} working.", be(working)), None));
+    }
+    if pieces.is_empty() {
+        pieces.push(match unread {
+            true => (format!("{UNREAD}."), Some(State::Error)),
+            false => ("All quiet.".into(), None),
+        });
+    }
+    let last = of(Tally::Idle)
+        .filter_map(|one| Some((one.age?, &one.name)))
+        .min_by(|(a, _), (b, _)| a.total_cmp(b));
+    let under = if needs > 0 {
+        let ages = of(Tally::NeedsYou).filter_map(|one| one.age);
+        let longest = ages.max_by(f64::total_cmp).map_or_else(String::new, |age| {
+            format!("The longest has waited {}. ", long_time(age))
+        });
+        format!("{longest}{} {} idle.", number(idle), be(idle))
+    } else if working > 0 {
+        "No one is waiting for you.".into()
+    } else if unread {
+        "Trying again by itself.".into()
+    } else {
+        match (all.len(), last) {
+            (0, _) => "No agents are running.".into(),
+            (1, Some((age, _))) => {
+                format!("One agent, idle. It stopped {} ago.", long_time(age))
+            }
+            (1, None) => "One agent, idle.".into(),
+            (count, Some((age, name))) => format!(
+                "{} agents, all idle. {name} was the last to stop, {} ago.",
+                number(count),
+                long_time(age)
+            ),
+            (count, None) => format!("{} agents, all idle.", number(count)),
+        }
+    };
+    Sentence { pieces, under }
+}
+
+/// The Overview of this Mac (`here`, why its corral could not be read, and what its agents have
+/// done) and the machines `away`.
+pub fn page(
+    here: &Panel,
+    error: Option<&str>,
+    past: Option<&Past>,
+    away: &[Away],
+    files: &Files,
+    now: f64,
+) -> Page {
     let none = Files::new();
     let local = Source {
         machine: None,
         panel: here,
+        past,
         files,
         now,
     };
-    let mut page = Page::default();
-    let mut asks = local.asks(None);
-    let strip = |source: &Source, page: &mut Page| {
-        for (agent, state) in source.agents() {
-            match state.tally() {
-                Tally::NeedsYou => page.needs += 1,
-                Tally::Working => page.working += 1,
-                Tally::Idle => page.idle += 1,
+    let blocks = local.blocks();
+    // Where each is, and whether it is its block's controller.
+    let mut places: HashMap<&str, (&str, bool)> = HashMap::new();
+    for block in &blocks {
+        for (rows, lead) in [(block.lead.as_slice(), true), (&block.rows, false)] {
+            for row in rows {
+                places.insert(&row.who.name, (&block.name, lead));
             }
-            page.strip.push(Cell {
-                who: source.who(agent),
-                state,
-                label: agent.name.clone(),
-            });
+        }
+    }
+    // What each is called by itself, and in a line that says where it is.
+    let called = |agent: &Agent| match places[agent.name.as_str()] {
+        (block, true) => (block.to_owned(), block.to_owned()),
+        (block, false) => {
+            let name = task(&agent.labels).unwrap_or_else(|| short(&agent.name, here.group(agent)));
+            (name.to_owned(), format!("{name} in {block}"))
         }
     };
-    strip(&local, &mut page);
-    page.blocks = local.blocks();
+    let mut asks = local.asks(|agent| called(agent).1);
+    let mut all = local.count(|agent| called(agent).0);
+    let mut machines = Vec::new();
     for machine in away {
         let source = Source {
             machine: Some(machine.name),
             panel: machine.panel,
+            past: machine.past,
             files: &none,
             now,
         };
-        strip(&source, &mut page);
-        asks.extend(source.asks(Some(&machine.label)));
+        // Whole names: no block says whose they are.
+        all.extend(source.count(|agent| agent.name.clone()));
+        asks.extend(source.asks(|agent| format!("{} on {}", agent.name, machine.label)));
         let mut rows: Vec<Row> = source
             .agents()
-            // Whole names: no block says whose they are.
             .map(|(agent, state)| source.row(agent, state, ""))
             .collect();
-        rows.sort_by(|a, b| a.who.name.cmp(&b.who.name));
+        newest_first(&mut rows);
         if !rows.is_empty() {
-            page.machines.push(Machine {
+            machines.push(Machine {
                 label: machine.label.clone(),
                 rows,
             });
         }
     }
-    page.strip.sort_by(|a, b| {
-        let key = |cell: &Cell| (cell.state, cell.who.machine.clone(), cell.who.name.clone());
-        key(a).cmp(&key(b))
-    });
     asks.sort_by(|(a, _), (b, _)| b.total_cmp(a));
     let unread = error.map(|error| Ask {
         who: None,
         label: "corral".into(),
         error: true,
         time: String::new(),
-        asks: vec![("Can’t read the agents".into(), Vec::new())],
+        asks: vec![(UNREAD.into(), Vec::new())],
         code: Some(error.to_owned()),
         cut: false,
     });
-    page.asks = unread
-        .into_iter()
-        .chain(asks.into_iter().map(|(_, ask)| ask))
-        .collect();
-    page
+    Page {
+        sentence: sentence(&all, error.is_some()),
+        asks: unread
+            .into_iter()
+            .chain(asks.into_iter().map(|(_, ask)| ask))
+            .collect(),
+        blocks,
+        machines,
+    }
 }

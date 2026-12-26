@@ -105,6 +105,48 @@ pub struct Command {
     pub truncated: bool,
 }
 
+/// What agents have done in the last day, as `corral history` says (ranch R61), those that have
+/// ended since among them.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct History {
+    /// The time there as it answered.
+    pub now: f64,
+    pub agents: Vec<Run>,
+}
+
+/// One run of an agent, from its start to its end: started again under its name, it has another.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Run {
+    pub name: String,
+    pub instance: Option<String>,
+    pub cwd: Option<String>,
+    pub labels: serde_json::Map<String, Value>,
+    #[serde(deserialize_with = "known")]
+    pub started_by: Option<StartedBy>,
+    pub started: Option<f64>,
+    /// None while it runs.
+    pub ended: Option<f64>,
+    /// One after another, the oldest first.
+    pub segments: Vec<Segment>,
+}
+
+/// A state a run was in, and from when to when; no end while it still is.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct Segment {
+    pub state: String,
+    pub start: f64,
+    pub end: Option<f64>,
+}
+
+/// Why there is no history.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoHistory {
+    /// That corral is from before it had any: asking again is no use.
+    Old,
+    Failed,
+}
+
 /// A field for show only: `null`, or a shape paddock does not know, is as if it were left out, and
 /// never makes the whole answer unreadable.
 fn known<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
@@ -305,6 +347,23 @@ impl Client {
             text: value.get("text")?.as_str()?.to_owned(),
             at: value.get("at").and_then(Value::as_f64),
         })
+    }
+
+    /// What agents have done since `since`, Unix seconds there (DESIGN §13 P5-216):
+    /// `corral history --since <since>`.
+    pub fn history(&self, since: f64, cancel: &AtomicBool) -> Result<History, NoHistory> {
+        let since = format!("{since:.0}");
+        let args = ["history", "--since", &since];
+        let output = self
+            .output(&args, Duration::from_secs(15), cancel)
+            .map_err(|_| NoHistory::Failed)?;
+        let said: Value = serde_json::from_slice(&output.stdout).map_err(|_| NoHistory::Failed)?;
+        if said["error"] == "usage" {
+            return Err(NoHistory::Old);
+        }
+        checked(&args, output.status.success(), said)
+            .and_then(|said| Ok(serde_json::from_value(said)?))
+            .map_err(|_| NoHistory::Failed)
     }
 
     /// Sends `text` to `name` as the Inbox's reply box has it (DESIGN §13 P5-87):
