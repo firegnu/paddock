@@ -110,7 +110,9 @@ const TILE_FOOT_SIZE: f32 = 11.5;
 const BRANCH_SIZE: f32 = 11.0;
 const REVIEWER_SIZE: f32 = 10.5;
 const UNDER_SIZE: f32 = 12.0;
-const ARROW: f32 = 9.0;
+const ARROW: f32 = 10.0;
+/// The link before what a queued card waits for.
+const LINK: f32 = 11.5;
 const RING: f32 = 13.0;
 const RING_GAP: f32 = 6.0;
 /// A group's name, and how much an empty group's ring is faded.
@@ -126,20 +128,6 @@ const BRANCH_SHARE: f32 = 0.4;
 
 const SPIN_TRACK: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12"><circle cx="6" cy="6" r="4.5" fill="none" stroke="#000" stroke-width="2"/></svg>"##;
 const SPIN_ARC: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12"><path d="M6 1.5a4.5 4.5 0 0 1 4.5 4.5" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round"/></svg>"##;
-/// Line drawings for a card's Edit and the task dialog: a pencil, a padlock (the id of a task being
-/// edited), angle brackets (the file's head).
-const PENCIL: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12"><path d="M7.5 2.5l2 2L4 10H2V8z" fill="none" stroke="#000" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>"##;
-const LOCK: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12"><rect x="2.5" y="5.5" width="7" height="5" rx="1" fill="none" stroke="#000" stroke-width="1.3"/><path d="M4 5.5V4a2 2 0 0 1 4 0v1.5" fill="none" stroke="#000" stroke-width="1.3" stroke-linecap="round"/></svg>"##;
-const BRACKETS: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 14 14"><path d="M5 3.5L1.5 7 5 10.5M9 3.5L12.5 7 9 10.5" fill="none" stroke="#000" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>"##;
-/// Queue task: an arrow entering the queue.
-const QUEUE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12"><path d="M1.5 6h6m-2-2 2 2-2 2M9.5 2.5v7" fill="none" stroke="#000" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>"##;
-/// Move to draft: an arrow leaving the queue.
-const MOVE_TO_DRAFT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12"><path d="M7.5 6h-6m2-2-2 2 2 2M9.5 2.5v7" fill="none" stroke="#000" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>"##;
-/// For a card's Delete draft and Drop task: a bin, and a circle struck through.
-const BIN: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12"><path d="M2.5 3.5h7M5 3.5v-1h2v1M3.5 3.5l.5 6.5h4l.5-6.5" fill="none" stroke="#000" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>"##;
-const STRUCK: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12"><circle cx="6" cy="6" r="4" fill="none" stroke="#000" stroke-width="1.3"/><path d="M3.2 8.8l5.6-5.6" fill="none" stroke="#000" stroke-width="1.3" stroke-linecap="round"/></svg>"##;
-/// A link, on the mark of what a queued card waits for; chevrons on Show all and Show fewer.
-const LINK: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><path d="M4 6l2-2M3.2 4.6l-1 1a1.6 1.6 0 002.2 2.2l1-1M6.8 5.4l1-1a1.6 1.6 0 00-2.2-2.2l-1 1" fill="none" stroke="#000" stroke-width="1.3" stroke-linecap="round"/></svg>"##;
 /// The rings before a task's id and in a group's header (P5-114): open, dashed (a draft), half and
 /// three quarters filled, filled with a tick cut out, struck through.
 const RING_OPEN: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 14 14"><circle cx="7" cy="7" r="5.2" fill="none" stroke="#000" stroke-width="1.6"/></svg>"##;
@@ -148,19 +136,11 @@ const RING_HALF: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0
 const RING_MOST: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 14 14"><circle cx="7" cy="7" r="5.2" fill="none" stroke="#000" stroke-width="1.6"/><path d="M7 3.6a3.4 3.4 0 1 1-3.4 3.4H7z" fill="#000"/></svg>"##;
 const RING_TICK: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 14 14"><mask id="m"><rect width="14" height="14" fill="#fff"/><path d="M4.3 7.2l1.8 1.8 3.6-3.8" fill="none" stroke="#000" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></mask><circle cx="7" cy="7" r="6" fill="#000" mask="url(#m)"/></svg>"##;
 const RING_STRUCK: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 14 14"><circle cx="7" cy="7" r="5.2" fill="none" stroke="#000" stroke-width="1.5"/><path d="M3.4 10.6l7.2-7.2" fill="none" stroke="#000" stroke-width="1.5" stroke-linecap="round"/></svg>"##;
-const CHEVRON_DOWN: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><path d="M2.5 3.8L5 6.3l2.5-2.5" fill="none" stroke="#000" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>"##;
-const CHEVRON_UP: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><path d="M2.5 6.2L5 3.7l2.5 2.5" fill="none" stroke="#000" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>"##;
-/// A pin, on a repository the board stays on or keeps in its menu; an arrow turning back, on the
-/// button that follows the focused pane again (P5-85).
-const PIN: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M6 2.5h4l-.6 4 2.1 2.2H4.5l2.1-2.2zM8 8.7v4.8" fill="none" stroke="#000" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>"##;
-const TURN_BACK: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M6.5 4L3 7.5 6.5 11M3.5 7.5H10a3 3 0 010 6H8.5" fill="none" stroke="#000" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>"##;
 /// The menu under the repository's name: how wide.
 const MENU_WIDTH: f32 = 276.0;
 /// How often a repository whose loop is on is read for it, whichever the tab shows; and how long
 /// after paddock opens the first is, so that nothing is handed over before the agents are read.
 const LOOP_EVERY: Duration = Duration::from_secs(5);
-/// Two arrows round a circle: the Loop's group and Add to loop.
-const LOOP_ARROWS: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12"><path d="M2.4 6a3.6 3.6 0 0 1 6.2-2.5M9.6 6a3.6 3.6 0 0 1-6.2 2.5" fill="none" stroke="#000" stroke-width="1.3" stroke-linecap="round"/><path d="M8.9 1.5v2.3H6.6M3.1 10.5V8.2h2.3" fill="none" stroke="#000" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>"##;
 
 /// What the window tells the tab every time it draws.
 pub struct Frame {
@@ -1841,7 +1821,7 @@ impl KanbanView {
             .child(footer_icon::icon(
                 Icon::Plus,
                 c.text,
-                ui.scale(12.0 / footer_icon::SIZE),
+                ui.scale(14.0 / footer_icon::SIZE),
             ))
             .on_click(cx.listener(|view, _: &ClickEvent, _, cx| view.new_task(cx)));
         top.child(new_task)
@@ -1872,14 +1852,9 @@ impl KanbanView {
             .shown_name()
             .unwrap_or_else(|| "No repository".to_owned());
         let lead = if pinned {
-            svg()
-                .data(PIN)
-                .flex_shrink_0()
-                .size(ui.px(14.0))
-                .text_color(c.accent)
-                .into_any_element()
+            footer_icon::icon(Icon::Pin, c.accent, ui.scale(1.0)).into_any_element()
         } else {
-            footer_icon::icon(Icon::Folder, c.muted, ui.scale(13.0 / footer_icon::SIZE))
+            footer_icon::icon(Icon::Folder, c.muted, ui.scale(15.0 / footer_icon::SIZE))
                 .into_any_element()
         };
         let button = div()
@@ -1918,13 +1893,7 @@ impl KanbanView {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(name),
             )
-            .child(
-                svg()
-                    .data(CHEVRON_DOWN)
-                    .flex_shrink_0()
-                    .size(ui.px(10.0))
-                    .text_color(c.bright),
-            )
+            .child(footer_icon::sized(Icon::Down, c.bright, ui.scale(11.5)))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|view, event: &MouseDownEvent, window, cx| {
@@ -1970,13 +1939,7 @@ impl KanbanView {
             .whitespace_nowrap()
             .cursor_pointer()
             .hover(move |style| style.bg(c.text.opacity(0.12)))
-            .child(
-                svg()
-                    .data(TURN_BACK)
-                    .flex_shrink_0()
-                    .size(ui.px(11.0))
-                    .text_color(c.bright),
-            )
+            .child(footer_icon::sized(Icon::TurnBack, c.bright, ui.scale(12.5)))
             .child(kanban_repos::back_label(focus, chosen))
             .on_click(cx.listener(|view, _: &ClickEvent, window, cx| view.follow(window, cx)))
     }
@@ -2046,13 +2009,9 @@ impl KanbanView {
                     .child(popover::heading(theme, ui, heading)),
                 Row::Repo { path, kept, on } => {
                     let lead = if kept {
-                        svg()
-                            .data(PIN)
-                            .size(ui.px(13.0))
-                            .text_color(c.accent)
-                            .into_any_element()
+                        footer_icon::sized(Icon::Pin, c.accent, ui.scale(15.0)).into_any_element()
                     } else {
-                        footer_icon::icon(Icon::Folder, c.muted, ui.scale(13.0 / footer_icon::SIZE))
+                        footer_icon::icon(Icon::Folder, c.muted, ui.scale(15.0 / footer_icon::SIZE))
                             .into_any_element()
                     };
                     // The whole path: two repositories of one name are told apart by it.
@@ -2082,7 +2041,7 @@ impl KanbanView {
                                         .child(footer_icon::icon(
                                             Icon::Close,
                                             c.bright,
-                                            ui.scale(10.0 / footer_icon::SIZE),
+                                            ui.scale(11.5 / footer_icon::SIZE),
                                         ))
                                         .on_click(cx.listener(
                                             move |view, _: &ClickEvent, _, cx| {
@@ -2192,7 +2151,7 @@ impl KanbanView {
             .child(footer_icon::icon(
                 Icon::Plus,
                 c.muted,
-                ui.scale(13.0 / footer_icon::SIZE),
+                ui.scale(15.0 / footer_icon::SIZE),
             ))
             .child("New task")
             .on_click(cx.listener(|view, _: &ClickEvent, _, cx| view.new_task(cx)))
@@ -2358,16 +2317,11 @@ impl KanbanView {
             .items_center()
             .gap(px(gap))
             .min_w(px(0.0))
-            .child(
-                svg()
-                    .data(CHEVRON_DOWN)
-                    .flex_shrink_0()
-                    .size(ui.px(RING))
-                    .text_color(c.yellow)
-                    .when(!open, |arrow| {
-                        arrow.with_transformation(Transformation::rotate(percentage(-0.25)))
-                    }),
-            )
+            .child(footer_icon::sized(
+                if open { Icon::Down } else { Icon::Forward },
+                c.yellow,
+                ui.scale(RING),
+            ))
             .child(
                 div()
                     .flex_shrink_0()
@@ -2662,9 +2616,9 @@ impl KanbanView {
             return None;
         }
         let (words, chevron) = if self.all_done {
-            ("Show fewer".to_owned(), CHEVRON_UP)
+            ("Show fewer".to_owned(), Icon::Up)
         } else {
-            (format!("Show all {total}"), CHEVRON_DOWN)
+            (format!("Show all {total}"), Icon::Down)
         };
         Some(
             div()
@@ -2682,7 +2636,7 @@ impl KanbanView {
                 .cursor_pointer()
                 .hover(move |style| style.bg(c.text.opacity(0.11)).text_color(c.text))
                 .child(words)
-                .child(svg().data(chevron).size(ui.px(10.0)).text_color(c.muted))
+                .child(footer_icon::sized(chevron, c.muted, ui.scale(11.5)))
                 .on_click(cx.listener(|view, _: &ClickEvent, _, cx| {
                     view.all_done = !view.all_done;
                     cx.notify();
@@ -2783,13 +2737,11 @@ impl KanbanView {
             .when(inline, |head| {
                 head.child(div().flex_shrink_0().w(ui.px(ARROW)))
             })
-            .child(
-                svg()
-                    .data(LOOP_ARROWS)
-                    .flex_shrink_0()
-                    .size(ui.px(RING))
-                    .text_color(if lp.on { c.accent } else { c.dim }),
-            )
+            .child(footer_icon::sized(
+                Icon::Loop,
+                if lp.on { c.accent } else { c.dim },
+                ui.scale(RING),
+            ))
             .child(
                 div()
                     .flex_shrink_0()
@@ -3111,7 +3063,7 @@ impl KanbanView {
                                 .gap(ui.px(3.0))
                                 .text_size(ui.px(11.5))
                                 .text_color(c.muted)
-                                .child(svg().data(LINK).size(ui.px(10.0)).text_color(c.dim))
+                                .child(footer_icon::sized(Icon::Link, c.dim, ui.scale(LINK)))
                                 .child(id.clone())
                         })
                     })
@@ -3623,7 +3575,7 @@ impl KanbanView {
                 .child(footer_icon::icon(
                     Icon::Warning,
                     self.colors.yellow,
-                    ui.scale(12.0 / footer_icon::SIZE),
+                    ui.scale(14.0 / footer_icon::SIZE),
                 ))
                 .tooltip(move |_, cx| cx.new(|_| note.clone()).into()),
         )
@@ -3636,7 +3588,7 @@ impl KanbanView {
         }
         let c = self.colors;
         let (words, _) = card.state.as_ref()?;
-        let left = room - ui.scale(10.0 + 5.0) - SPARE;
+        let left = room - ui.scale(LINK + 5.0) - SPARE;
         let words = card::elide(words, &|cut| fit.normal(cut, UNDER_SIZE) <= left);
         Some(
             div()
@@ -3646,7 +3598,7 @@ impl KanbanView {
                 .whitespace_nowrap()
                 .text_size(ui.px(UNDER_SIZE))
                 .text_color(c.muted)
-                .child(svg().data(LINK).size(ui.px(10.0)).text_color(c.dim))
+                .child(footer_icon::sized(Icon::Link, c.dim, ui.scale(LINK)))
                 .child(words),
         )
     }
@@ -3923,7 +3875,9 @@ impl KanbanView {
         }
         let c = self.colors;
         let theme = self.theme.clone();
-        let glyph = |id: &'static str, glyph: AnyElement, words: &'static str| {
+        let drawn =
+            |icon: Icon| footer_icon::icon(icon, c.muted, ui.scale(15.0 / footer_icon::SIZE));
+        let button = |id: &'static str, icon: Icon, words: &'static str| {
             let tip = Tip::new(words, &theme, ui);
             div()
                 .id(id)
@@ -3935,11 +3889,7 @@ impl KanbanView {
                 .cursor_pointer()
                 .hover(move |style| style.bg(c.text.opacity(0.09)))
                 .tooltip(move |_, cx| cx.new(|_| tip.clone()).into())
-                .child(glyph)
-        };
-        let button = |id: &'static str, icon: Icon, words: &'static str| {
-            let icon = footer_icon::icon(icon, c.muted, ui.scale(13.0 / footer_icon::SIZE));
-            glyph(id, icon.into_any_element(), words)
+                .child(drawn(icon))
         };
         let path = self
             .board
@@ -4006,26 +3956,17 @@ impl KanbanView {
                 kanban::Editing::Dialog => "Edit task",
                 kanban::Editing::Editor => "Open file: its header can't be read here",
             };
-            let pencil = svg()
-                .data(PENCIL)
-                .size(ui.px(13.0))
-                .text_color(c.muted)
-                .into_any_element();
             let card = card.clone();
-            bar = bar.child(glyph("kanban-edit", pencil, words).on_click(cx.listener(
-                move |view, _: &ClickEvent, _, cx| {
-                    cx.stop_propagation();
-                    view.edit(&card, cx);
-                },
-            )));
+            bar = bar.child(
+                button("kanban-edit", Icon::Pencil, words).on_click(cx.listener(
+                    move |view, _: &ClickEvent, _, cx| {
+                        cx.stop_propagation();
+                        view.edit(&card, cx);
+                    },
+                )),
+            );
         }
-        let drawn = |data: &'static [u8]| {
-            svg()
-                .data(data)
-                .size(ui.px(13.0))
-                .text_color(c.muted)
-                .into_any_element()
-        };
+
         // The Loop's (P5-106): a queued task on main is added to its end, unless it waits for
         // another; in it, moved and taken out, the one handed over taken out while not begun.
         let queued = card.column == Column::Queued && !card.draft && !card.id.is_empty();
@@ -4044,11 +3985,11 @@ impl KanbanView {
                                 .size(ui.px(size))
                                 .opacity(0.4)
                                 .tooltip(move |_, cx| cx.new(|_| tip.clone()).into())
-                                .child(drawn(LOOP_ARROWS)),
+                                .child(drawn(Icon::Loop)),
                         );
                     } else {
                         bar = bar.child(
-                            glyph("kanban-loop-add", drawn(LOOP_ARROWS), "Add to loop").on_click(
+                            button("kanban-loop-add", Icon::Loop, "Add to loop").on_click(
                                 cx.listener(move |view, _: &ClickEvent, _, cx| {
                                     cx.stop_propagation();
                                     view.edit_loop(|lp| lp.add(&id), cx);
@@ -4064,21 +4005,21 @@ impl KanbanView {
                         .filter(|card| matches!(self.slot(card), Some(Slot::At(_))))
                         .count();
                     if let Slot::At(n) = slot {
-                        for (up, show, name, words, data) in [
-                            (true, n > 1, "kanban-loop-up", "Move up", CHEVRON_UP),
+                        for (up, show, name, words, icon) in [
+                            (true, n > 1, "kanban-loop-up", "Move up", Icon::Up),
                             (
                                 false,
                                 n < places,
                                 "kanban-loop-down",
                                 "Move down",
-                                CHEVRON_DOWN,
+                                Icon::Down,
                             ),
                         ] {
                             if !show {
                                 continue;
                             }
                             let id = id.clone();
-                            bar = bar.child(glyph(name, drawn(data), words).on_click(cx.listener(
+                            bar = bar.child(button(name, icon, words).on_click(cx.listener(
                                 move |view, _: &ClickEvent, _, cx| {
                                     cx.stop_propagation();
                                     view.edit_loop(|lp| lp.shift(&id, up), cx);
@@ -4086,20 +4027,13 @@ impl KanbanView {
                             )));
                         }
                     }
-                    let icon =
-                        footer_icon::icon(Icon::Close, c.muted, ui.scale(11.0 / footer_icon::SIZE));
                     bar = bar.child(
-                        glyph(
-                            "kanban-loop-remove",
-                            icon.into_any_element(),
-                            "Remove from loop",
-                        )
-                        .on_click(cx.listener(
-                            move |view, _: &ClickEvent, _, cx| {
+                        button("kanban-loop-remove", Icon::Close, "Remove from loop").on_click(
+                            cx.listener(move |view, _: &ClickEvent, _, cx| {
                                 cx.stop_propagation();
                                 view.edit_loop(|lp| lp.remove(&id), cx);
-                            },
-                        )),
+                            }),
+                        ),
                     );
                 }
                 Some(Slot::Under) => {}
@@ -4107,7 +4041,7 @@ impl KanbanView {
         }
         if self.offers_delete(card) {
             let file = card.file.clone();
-            bar = bar.child(glyph("kanban-delete", drawn(BIN), "Delete draft").on_click(
+            bar = bar.child(button("kanban-delete", Icon::Bin, "Delete draft").on_click(
                 cx.listener(move |view, _: &ClickEvent, window, cx| {
                     cx.stop_propagation();
                     view.ask_delete(&file, window, cx);
@@ -4123,7 +4057,7 @@ impl KanbanView {
             {
                 let file = card.file.clone();
                 bar = bar.child(
-                    glyph("kanban-move", drawn(MOVE_TO_DRAFT), "Move to draft").on_click(
+                    button("kanban-move", Icon::MoveToDraft, "Move to draft").on_click(
                         cx.listener(move |view, _: &ClickEvent, window, cx| {
                             cx.stop_propagation();
                             view.take_back(&file, window, cx);
@@ -4140,7 +4074,7 @@ impl KanbanView {
                 )
             {
                 let file = card.file.clone();
-                bar = bar.child(glyph("kanban-queue", drawn(QUEUE), "Queue task").on_click(
+                bar = bar.child(button("kanban-queue", Icon::Queue, "Queue task").on_click(
                     cx.listener(move |view, _: &ClickEvent, window, cx| {
                         cx.stop_propagation();
                         view.take_back(&file, window, cx);
@@ -4150,7 +4084,7 @@ impl KanbanView {
                 ));
             }
             let file = card.file.clone();
-            bar = bar.child(glyph("kanban-drop", drawn(STRUCK), "Drop task").on_click(
+            bar = bar.child(button("kanban-drop", Icon::Struck, "Drop task").on_click(
                 cx.listener(move |view, _: &ClickEvent, window, cx| {
                     cx.stop_propagation();
                     view.ask_drop(&file, window, cx);
@@ -5116,7 +5050,7 @@ impl Render for TaskDialog {
             .child(footer_icon::icon(
                 Icon::Close,
                 dim,
-                ui.scale(12.0 / footer_icon::SIZE),
+                ui.scale(14.0 / footer_icon::SIZE),
             ))
             .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(TaskDialogEvent::Cancel)));
         let header = div()
@@ -5201,7 +5135,7 @@ impl Render for TaskDialog {
                 .text_size(ui.px(12.5))
                 .text_color(dim)
                 .child(self.id.read(cx).text().to_owned())
-                .child(svg().data(LOCK).size(ui.px(11.0)).text_color(dim))
+                .child(footer_icon::lock(false, dim, None, ui.scale(12.5)))
         } else {
             field(&self.id).font(mono.clone()).text_size(ui.px(12.5))
         };
@@ -5293,7 +5227,7 @@ impl Render for TaskDialog {
             .child(footer_icon::icon(
                 Icon::Down,
                 dim,
-                ui.scale(9.0 / footer_icon::SIZE),
+                ui.scale(10.0 / footer_icon::SIZE),
             ))
             .on_mouse_down(
                 MouseButton::Left,
@@ -5502,11 +5436,11 @@ impl Render for TaskDialog {
             .text_color(if shown { text } else { dim })
             .cursor_pointer()
             .hover(move |style| style.text_color(text))
-            .child(svg().data(BRACKETS).size(ui.px(14.0)).text_color(if shown {
-                text
-            } else {
-                dim
-            }))
+            .child(footer_icon::icon(
+                Icon::Brackets,
+                if shown { text } else { dim },
+                ui.scale(1.0),
+            ))
             .child(if shown {
                 "Hide file header"
             } else {
@@ -5694,13 +5628,9 @@ impl TaskDialog {
                             .cursor_pointer()
                             .hover(move |style| style.bg(lit.opacity(0.6)))
                             .when(row == index, |line| line.bg(lit))
-                            .child(
-                                div()
-                                    .w(px(12.0))
-                                    .flex_shrink_0()
-                                    .text_color(accent)
-                                    .child(if picked { "✓" } else { "" }),
-                            )
+                            .child(div().w(px(12.0)).flex_shrink_0().children(
+                                picked.then(|| footer_icon::sized(Icon::Check, accent, 12.0)),
+                            ))
                             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                                 this.pick_wait(row, window, cx)
                             }));
@@ -5778,7 +5708,7 @@ impl TaskDialog {
                     .child(footer_icon::icon(
                         Icon::Search,
                         dim,
-                        ui.scale(12.0) / footer_icon::SIZE,
+                        ui.scale(14.0) / footer_icon::SIZE,
                     ))
                     .child(div().flex_1().min_w(px(0.0)).child(waits.search.clone())),
             )
@@ -5867,7 +5797,7 @@ fn root_empty(title: &str, sub: &str, c: &Colors, ui: &UiFont) -> Div {
         .child(footer_icon::icon(
             Icon::Kanban,
             c.faint.blend(c.dim.opacity(0.5)),
-            ui.scale(26.0 / footer_icon::SIZE),
+            ui.scale(30.0 / footer_icon::SIZE),
         ))
         .child(
             div()

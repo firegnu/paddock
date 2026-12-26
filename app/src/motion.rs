@@ -107,10 +107,11 @@ const POP_FROM: f32 = 0.4;
 const PRESS_MS: f32 = 160.0;
 /// The CSS `ease-out` curve.
 const EASE_OUT: Bezier = Bezier(0.0, 0.0, 0.58, 1.0);
-/// Stop's square, pressed: its size and its corners' radius, from resting 1 and 2.5.
+/// Stop's square, pressed: its size and its corners' radius in points, from resting 1 and Lucide's
+/// 2 of 24 units; rounder by as much as in the demo, 2.5 to 3.4.
 const PRESSED_SCALE: f32 = 0.84;
-const PRESSED_RADIUS: f32 = 3.4;
-const RESTING_RADIUS: f32 = 2.5;
+const PRESSED_RADIUS: f32 = RESTING_RADIUS * 3.4 / 2.5;
+const RESTING_RADIUS: f32 = 4.0 / 3.0;
 /// Stop's ground when pressed, over the red.
 pub const PRESSED_GROUND: f32 = 0.12;
 const SLIDE_MS: f32 = 620.0;
@@ -653,14 +654,14 @@ mod tests {
             press(1.0, false),
             Pose::Press {
                 scale: 0.84,
-                radius: 3.4
+                radius: 4.0 / 3.0 * 3.4 / 2.5
             }
         );
         assert_eq!(
             press(0.0, false),
             Pose::Press {
                 scale: 1.0,
-                radius: 2.5
+                radius: 4.0 / 3.0
             }
         );
     }

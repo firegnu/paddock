@@ -148,7 +148,7 @@ impl SettingsView {
             .child(div().mt(px(2.0)).child(footer_icon::icon(
                 Icon::Warning,
                 yellow,
-                ui.scale(12.0) / footer_icon::SIZE,
+                ui.scale(14.0) / footer_icon::SIZE,
             )))
             .child(div().flex_1().min_w(px(0.0)).child(words))
     }
@@ -504,7 +504,7 @@ impl SettingsView {
                     .child(name.clone())
                     .children(
                         (channel.private == Some(true))
-                            .then(|| footer_icon::lock(false, dimmer, None, ui.scale(11.0))),
+                            .then(|| footer_icon::lock(false, dimmer, None, ui.scale(12.5))),
                     ),
                 None => div()
                     .font_family(MONO)

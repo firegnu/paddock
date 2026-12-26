@@ -1271,7 +1271,7 @@ impl PaddockWindow {
                 .child(footer_icon::icon(
                     Icon::External,
                     dim,
-                    ui.scale(11.0 / footer_icon::SIZE),
+                    ui.scale(12.5 / footer_icon::SIZE),
                 )),
         );
 
@@ -1478,9 +1478,10 @@ impl PaddockWindow {
                         .when(reading.sending, |button| button.opacity(0.5))
                 }
             })
-            .child(send_arrow(
+            .child(footer_icon::sized(
+                Icon::ArrowUp,
                 if ready { ground } else { dimmer },
-                ui.scale(14.0),
+                ui.scale(16.0),
             ));
         let reply_box = match composer {
             // Written into its input box, not submitted: corral would submit it with the next
@@ -1543,26 +1544,4 @@ impl PaddockWindow {
         );
         column.child(header).child(body).child(foot)
     }
-}
-
-/// The send button's arrow, `size` points square, in `color`.
-fn send_arrow(color: Hsla, size: f32) -> impl IntoElement {
-    gpui::canvas(
-        |_, _, _| {},
-        move |bounds, _, window, _| {
-            let unit = size / 24.0;
-            let at = |x: f32, y: f32| bounds.origin + point(px(x * unit), px(y * unit));
-            let mut path = gpui::PathBuilder::stroke(px(2.4 * unit));
-            path.move_to(at(12.0, 19.0));
-            path.line_to(at(12.0, 5.0));
-            path.move_to(at(5.0, 12.0));
-            path.line_to(at(12.0, 5.0));
-            path.line_to(at(19.0, 12.0));
-            if let Ok(path) = path.build() {
-                window.paint_path(path, color);
-            }
-        },
-    )
-    .flex_shrink_0()
-    .size(px(size))
 }

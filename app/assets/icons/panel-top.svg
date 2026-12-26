@@ -1,0 +1,6 @@
+<!-- @license lucide-static v1.96.0 - ISC, tint added for paddock -->
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+  <path fill="currentColor" fill-opacity=".17" stroke="none" d="M3 9h18V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2z" />
+  <rect width="18" height="18" x="3" y="3" rx="2" />
+  <path d="M3 9h18" />
+</svg>

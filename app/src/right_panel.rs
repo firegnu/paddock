@@ -36,8 +36,8 @@ pub const TERMINAL_MIN: f32 = 360.0;
 /// its ends, inside its ring; its icon and the room after it; its label's size; and the room between
 /// capsules.
 const TAB_HEIGHT: f32 = 26.0;
-const TAB_PAD: f32 = 9.0;
-const TAB_ICON: f32 = 12.0;
+const TAB_PAD: f32 = 8.0;
+const TAB_ICON: f32 = 14.0;
 const TAB_GAP: f32 = 7.0;
 const TAB_TEXT: f32 = 12.5;
 const TAB_SPACING: f32 = 5.0;
@@ -252,25 +252,16 @@ impl RightPanel {
             } else {
                 fg(|t| t.agents_dim)
             };
-            let glyph = match tab {
-                Tab::Changes => div()
-                    .flex_shrink_0()
-                    .w(ui.px(TAB_ICON))
-                    .flex()
-                    .justify_center()
-                    .child("±")
-                    .into_any_element(),
-                Tab::Browser | Tab::Kanban | Tab::Cairn => footer_icon::icon(
-                    match tab {
-                        Tab::Browser => Icon::Browser,
-                        Tab::Kanban => Icon::Kanban,
-                        _ => Icon::Cairn,
-                    },
-                    mark,
-                    ui.scale(TAB_ICON / footer_icon::SIZE),
-                )
-                .into_any_element(),
-            };
+            let glyph = footer_icon::icon(
+                match tab {
+                    Tab::Changes => Icon::Changes,
+                    Tab::Browser => Icon::Browser,
+                    Tab::Kanban => Icon::Kanban,
+                    Tab::Cairn => Icon::Cairn,
+                },
+                mark,
+                ui.scale(TAB_ICON / footer_icon::SIZE),
+            );
             let pick = pick.clone();
             tabs = tabs.child(
                 div()
@@ -319,7 +310,7 @@ impl RightPanel {
                 .child(footer_icon::icon(
                     icon,
                     fg(|t| t.muted),
-                    ui.scale(12.0 / footer_icon::SIZE),
+                    ui.scale(14.0 / footer_icon::SIZE),
                 ))
         };
         let (icon, words) = if self.wide {
@@ -372,7 +363,7 @@ pub fn placeholder(theme: &Theme, ui: &UiFont, tab: Tab) -> Div {
         .child(footer_icon::icon(
             icon,
             hsla(theme.fg(|t| t.agents_dimmer), 0.7),
-            ui.scale(26.0 / footer_icon::SIZE),
+            ui.scale(30.0 / footer_icon::SIZE),
         ))
         .child(
             div()

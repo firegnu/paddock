@@ -339,7 +339,7 @@ impl SettingsView {
                 .flex_wrap()
                 .items_center()
                 .gap(px(7.0))
-                .child(footer_icon::lock(false, stroke, fill, ui.scale(13.0)))
+                .child(footer_icon::lock(false, stroke, fill, ui.scale(15.0)))
                 .child(
                     div()
                         .text_size(ui.px(13.5))
@@ -559,7 +559,7 @@ impl SettingsView {
                     .child(footer_icon::icon(
                         Icon::Down,
                         dimmer,
-                        ui.scale(10.0) / footer_icon::SIZE,
+                        ui.scale(11.5) / footer_icon::SIZE,
                     ))
                     // Open; a press outside the list closes it.
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
@@ -849,7 +849,7 @@ impl SettingsView {
                     .child(div().mt(px(2.0)).child(footer_icon::icon(
                         Icon::Warning,
                         yellow,
-                        ui.scale(12.0) / footer_icon::SIZE,
+                        ui.scale(14.0) / footer_icon::SIZE,
                     )))
                     .child(div().flex_1().min_w(px(0.0)).child(warning.clone())),
             );

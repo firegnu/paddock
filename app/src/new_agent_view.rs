@@ -24,10 +24,10 @@ use crate::{
     view::hsla,
 };
 use gpui::{
-    Animation, AnimationExt, AnyElement, App, BorderStyle, Bounds, BoxShadow, ClickEvent, Context,
-    Div, DragMoveEvent, ElementId, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, Hsla,
-    MouseButton, MouseDownEvent, PathBuilder, PathPromptOptions, Pixels, Render, SharedString,
-    Stateful, Subscription, TextRun, Window, canvas, div, point, prelude::*, px, relative,
+    Animation, AnimationExt, AnyElement, App, Bounds, BoxShadow, ClickEvent, Context, Div,
+    DragMoveEvent, ElementId, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, Hsla,
+    MouseButton, MouseDownEvent, PathPromptOptions, Pixels, Render, SharedString, Stateful,
+    Subscription, TextRun, Window, canvas, div, point, prelude::*, px, relative,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -75,6 +75,8 @@ const PRESET_GAP: f32 = 4.0;
 const MORE: f32 = 34.0;
 const NAMING: f32 = 170.0;
 const RENAMING: f32 = 300.0;
+/// The pencil after the name, which renames it.
+const RENAME_ICON: f32 = 14.0;
 const PROMPT: f32 = 96.0;
 const PROMPT_MOST: f32 = 280.0;
 /// The height of the foot's parts.
@@ -1201,13 +1203,12 @@ impl NewAgentView {
                 .bg(popover::ground(&self.theme))
                 .border_1()
                 .border_color(self.fg(|t| t.agents_rule))
-                .text_size(ui.px(10.0))
                 .text_color(dim)
                 .invisible()
                 .group_hover(group.clone(), |style| style.visible())
                 .hover(move |style| style.text_color(text))
                 .cursor_pointer()
-                .child("×")
+                .child(footer_icon::as_text(Icon::Close, ui.scale(10.0)))
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     cx.stop_propagation();
                     this.delete_preset(index, cx);
@@ -1380,7 +1381,7 @@ impl NewAgentView {
                         .child(format!("{}/", self.form.prefix))
                         .child(div().text_color(self.fg(|t| t.agents_branch)).child(name)),
                 )
-                .child(stroke_icon(PENCIL, true, dim, ui.scale(12.0), 2.0))
+                .child(footer_icon::sized(Icon::Pencil, dim, ui.scale(RENAME_ICON)))
                 .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                     this.renaming = true;
                     this.open = None;
@@ -1501,16 +1502,14 @@ impl NewAgentView {
         let dimmer = self.fg(|t| t.agents_dimmer);
         let accent = self.fg(|t| t.agents_accent);
         let chevron = |menu: Menu, color: Hsla| {
-            stroke_icon(
+            footer_icon::sized(
                 if self.open == Some(menu) {
-                    CHEVRON_UP
+                    Icon::Up
                 } else {
-                    CHEVRON_DOWN
+                    Icon::Down
                 },
-                false,
                 color,
-                ui.scale(11.0),
-                2.2,
+                ui.scale(12.5),
             )
         };
         let seam = |height: f32, alpha: f32| {
@@ -1592,7 +1591,11 @@ impl NewAgentView {
             place_tip(self.form.place),
             None,
         )
-        .child(place_icon(self.form.place, dim, ui.scale(16.0)))
+        .child(footer_icon::sized(
+            place_icon(self.form.place),
+            dim,
+            ui.scale(18.0),
+        ))
         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle(Menu::Place, cx)));
         let lock = self.lock_button(ui, cx);
         let controller = !self.form.regular;
@@ -1622,12 +1625,10 @@ impl NewAgentView {
             .justify_center()
             .rounded(ui.px(9.0))
             .when(self.show_command, |button| button.bg(text.opacity(0.08)))
-            .child(stroke_icon(
-                CODE,
-                false,
+            .child(footer_icon::sized(
+                Icon::Brackets,
                 if self.show_command { text } else { dimmer },
-                ui.scale(16.0),
-                2.0,
+                ui.scale(18.0),
             ))
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                 this.show_command = !this.show_command;
@@ -1643,12 +1644,10 @@ impl NewAgentView {
             .justify_center()
             .rounded_full()
             .bg(accent)
-            .child(stroke_icon(
-                ARROW_UP,
-                false,
+            .child(footer_icon::sized(
+                Icon::ArrowUp,
                 self.bg(|t| t.agents_bg),
-                ui.scale(16.0),
-                2.4,
+                ui.scale(18.0),
             ));
         let start = if self.busy || self.start_waits() {
             start.opacity(0.5)
@@ -1722,7 +1721,7 @@ impl NewAgentView {
                     .justify_center()
                     .opacity(0.4)
                     .tooltip(tip(why))
-                    .child(footer_icon::lock(true, dim, None, ui.scale(16.0))),
+                    .child(footer_icon::lock(true, dim, None, ui.scale(18.0))),
             );
         }
         let base = |ground: Option<Hsla>| {
@@ -1734,7 +1733,7 @@ impl NewAgentView {
                 .size(ui.px(32.0))
                 .justify_center()
                 .tooltip(tip("No sandbox".into()))
-                .child(footer_icon::lock(true, dim, None, ui.scale(16.0))),
+                .child(footer_icon::lock(true, dim, None, ui.scale(18.0))),
             Some(profile) => {
                 let check = self.check.as_ref();
                 let refused = check.and_then(SandboxCheck::failed);
@@ -1847,7 +1846,7 @@ impl NewAgentView {
             popover::heading(&self.theme, ui, "Sandbox").into_any_element(),
             row(
                 "sandbox-none".into(),
-                footer_icon::lock(true, dimmer, None, ui.scale(16.0)).into_any_element(),
+                footer_icon::lock(true, dimmer, None, ui.scale(18.0)).into_any_element(),
                 div().text_size(ui.px(13.0)).text_color(text).child("None"),
                 vec![note("Runs the way agents run today.".into(), dimmer)],
                 chosen.is_none(),
@@ -1901,7 +1900,7 @@ impl NewAgentView {
             rows.push(
                 row(
                     ElementId::NamedInteger("sandbox-profile".into(), index as u64),
-                    footer_icon::lock(false, stroke, fill, ui.scale(16.0)).into_any_element(),
+                    footer_icon::lock(false, stroke, fill, ui.scale(18.0)).into_any_element(),
                     title,
                     notes,
                     on,
@@ -1928,7 +1927,7 @@ impl NewAgentView {
                         footer_icon::icon(
                             Icon::Warning,
                             yellow,
-                            ui.scale(12.0) / footer_icon::SIZE,
+                            ui.scale(14.0) / footer_icon::SIZE,
                         )
                         .into_any_element(),
                     ),
@@ -1936,7 +1935,7 @@ impl NewAgentView {
                     dimmer,
                 ),
                 (Some(_), Some(Some(Ok(_)))) => (
-                    Some(stroke_icon(CHECK, false, green, ui.scale(13.0), 2.4).into_any_element()),
+                    Some(footer_icon::sized(Icon::Check, green, ui.scale(15.0)).into_any_element()),
                     format!("Checked for {place}"),
                     dimmer,
                 ),
@@ -2032,7 +2031,7 @@ impl NewAgentView {
                                 .child(footer_icon::icon(
                                     Icon::Warning,
                                     yellow,
-                                    ui.scale(12.0) / footer_icon::SIZE,
+                                    ui.scale(14.0) / footer_icon::SIZE,
                                 )),
                         )
                         .child(div().flex_1().min_w(px(0.0)).child(warning.clone()))
@@ -2156,7 +2155,7 @@ impl NewAgentView {
                         )
                     })
                     .when(on, |row| {
-                        row.child(stroke_icon(CHECK, false, accent, ui.scale(14.0), 2.4))
+                        row.child(footer_icon::icon(Icon::Check, accent, ui.scale(1.0)))
                     })
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         if this.form.tool != kind {
@@ -2246,7 +2245,7 @@ impl NewAgentView {
                     )
                 })
                 .when(on, |row| {
-                    row.child(stroke_icon(CHECK, false, accent, ui.scale(13.0), 2.4))
+                    row.child(footer_icon::sized(Icon::Check, accent, ui.scale(15.0)))
                 })
                 .map(|row| {
                     if on {
@@ -2736,7 +2735,7 @@ impl NewAgentView {
                                 .invisible()
                                 .group_hover(group, |style| style.visible())
                                 .hover(move |style| style.text_color(text))
-                                .child("×")
+                                .child(footer_icon::as_text(Icon::Close, ui.scale(14.0)))
                                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                     cx.stop_propagation();
                                     this.delete_preset(index, cx);
@@ -2916,113 +2915,17 @@ impl NewAgentView {
     }
 }
 
-/// Line drawings in a 24-point square: each path's corners, joined in order.
-type Drawing = &'static [&'static [(f32, f32)]];
-const PENCIL: Drawing = &[&[
-    (4.0, 20.0),
-    (8.0, 20.0),
-    (19.0, 9.0),
-    (15.0, 5.0),
-    (4.0, 16.0),
-]];
-const ARROW_UP: Drawing = &[
-    &[(12.0, 19.0), (12.0, 5.0)],
-    &[(5.0, 12.0), (12.0, 5.0), (19.0, 12.0)],
-];
-const CODE: Drawing = &[
-    &[(8.0, 7.0), (3.0, 12.0), (8.0, 17.0)],
-    &[(16.0, 7.0), (21.0, 12.0), (16.0, 17.0)],
-];
-const CHEVRON_DOWN: Drawing = &[&[(6.0, 9.0), (12.0, 15.0), (18.0, 9.0)]];
-const CHEVRON_UP: Drawing = &[&[(6.0, 15.0), (12.0, 9.0), (18.0, 15.0)]];
-const CHECK: Drawing = &[&[(5.0, 12.0), (10.0, 17.0), (19.0, 7.0)]];
-
-/// `drawing` stroked in `color`, `size` points square, its lines `weight` of the 24 thick;
-/// `closed` joins each path's last corner to its first.
-fn stroke_icon(
-    drawing: Drawing,
-    closed: bool,
-    color: Hsla,
-    size: f32,
-    weight: f32,
-) -> impl IntoElement {
-    canvas(
-        |_, _, _| {},
-        move |bounds, _, window, _| {
-            let unit = size / 24.0;
-            for corners in drawing {
-                let at = |(x, y): (f32, f32)| bounds.origin + point(px(x * unit), px(y * unit));
-                let mut path = PathBuilder::stroke(px(weight * unit));
-                path.move_to(at(corners[0]));
-                for &corner in &corners[1..] {
-                    path.line_to(at(corner));
-                }
-                if closed {
-                    path.close();
-                }
-                if let Ok(path) = path.build() {
-                    window.paint_path(path, color);
-                }
-            }
-        },
-    )
-    .flex_shrink_0()
-    .size(px(size))
-}
-
-/// A pane's frame, `size` points square, with the part `place` takes filled: all of it for this
-/// pane, a tab along the top for a new tab, the half it splits to beside a seam (P5-102).
-fn place_icon(place: Place, color: Hsla, size: f32) -> impl IntoElement {
-    canvas(
-        |_, _, _| {},
-        move |bounds, _, window, _| {
-            let unit = size / 24.0;
-            let rect = |(left, top): (f32, f32), (right, bottom): (f32, f32)| {
-                Bounds::from_corners(
-                    bounds.origin + point(px(left * unit), px(top * unit)),
-                    bounds.origin + point(px(right * unit), px(bottom * unit)),
-                )
-            };
-            let fill = color.opacity(0.45);
-            let (seam, part) = match place {
-                Place::Current => (None, rect((5.0, 6.0), (19.0, 18.0))),
-                Place::Tab => (
-                    Some(rect((5.0, 9.0), (19.0, 10.5))),
-                    rect((5.0, 6.0), (11.0, 9.0)),
-                ),
-                Place::Split(Direction::Right) => (
-                    Some(rect((11.0, 6.0), (13.0, 18.0))),
-                    rect((13.0, 6.0), (19.0, 18.0)),
-                ),
-                Place::Split(Direction::Left) => (
-                    Some(rect((11.0, 6.0), (13.0, 18.0))),
-                    rect((5.0, 6.0), (11.0, 18.0)),
-                ),
-                Place::Split(Direction::Up) => (
-                    Some(rect((5.0, 11.0), (19.0, 13.0))),
-                    rect((5.0, 6.0), (19.0, 11.0)),
-                ),
-                Place::Split(Direction::Down) => (
-                    Some(rect((5.0, 11.0), (19.0, 13.0))),
-                    rect((5.0, 13.0), (19.0, 18.0)),
-                ),
-            };
-            window.paint_quad(gpui::fill(part, fill));
-            if let Some(seam) = seam {
-                window.paint_quad(gpui::fill(seam, color));
-            }
-            window.paint_quad(gpui::quad(
-                rect((3.0, 4.0), (21.0, 20.0)),
-                px(2.5 * unit),
-                gpui::transparent_black(),
-                px(2.0 * unit),
-                color,
-                BorderStyle::Solid,
-            ));
-        },
-    )
-    .flex_shrink_0()
-    .size(px(size))
+/// A pane's frame with the part `place` takes tinted: all of it for this pane, a strip along the top
+/// for a new tab, the half it splits to beside a seam (P5-102).
+fn place_icon(place: Place) -> Icon {
+    match place {
+        Place::Current => Icon::Stop,
+        Place::Tab => Icon::TopStrip,
+        Place::Split(Direction::Right) => Icon::Panes,
+        Place::Split(Direction::Left) => Icon::LeftPane,
+        Place::Split(Direction::Up) => Icon::TopPane,
+        Place::Split(Direction::Down) => Icon::Rows,
+    }
 }
 
 impl Render for NewAgentView {
@@ -3046,7 +2949,8 @@ impl Render for NewAgentView {
                 "main"
             };
             let shown = format!("{}/{name}", self.form.prefix);
-            ui.scale(10.0 + 6.0 + 12.0 + 10.0) + self.text_width(&shown, 12.0, true, window, &ui)
+            ui.scale(10.0 + 6.0 + RENAME_ICON + 10.0)
+                + self.text_width(&shown, 12.0, true, window, &ui)
         };
         let room = width - 2.0 * ui.scale(PAD) - name_width - ui.scale(12.0);
         let header = div()
@@ -3218,7 +3122,7 @@ impl Render for NewAgentView {
                                 .text_color(text)
                                 .child(self.form.continue_from.label(tool)),
                         )
-                        .child(stroke_icon(CHEVRON_DOWN, false, dim, ui.scale(11.0), 2.2))
+                        .child(footer_icon::sized(Icon::Down, dim, ui.scale(12.5)))
                         .on_click(
                             cx.listener(|this, _: &ClickEvent, _, cx| this.open_sessions(cx)),
                         ),

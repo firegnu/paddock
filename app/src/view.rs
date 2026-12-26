@@ -24,6 +24,7 @@ pub mod zoom;
 use crate::{
     damage,
     find::{self, Find},
+    footer_icon::{self, Icon},
     glyphs,
     grid::{self, Metrics, Scroll},
     ime::Composition,
@@ -1490,15 +1491,19 @@ impl TerminalView {
         };
         let ui = crate::fonts::UiFont::get(cx);
         let highlight = hsla(self.theme.bg(|t| t.agent_selected), 1.0);
-        let button = |id: &'static str, label: &'static str| {
+        let button = |id: &'static str, icon: Icon| {
             div()
                 .id(id)
-                .px(px(5.0))
+                .flex_shrink_0()
+                .w(ui.px(18.0))
+                .h(ui.px(19.5))
+                .flex()
+                .items_center()
+                .justify_center()
                 .rounded(px(4.0))
-                .text_color(fg(|t| t.muted))
                 .cursor_pointer()
                 .hover(move |style| style.bg(highlight))
-                .child(label)
+                .child(footer_icon::sized(icon, fg(|t| t.muted), ui.scale(14.0)))
         };
         div()
             .id("find-bar")
@@ -1546,15 +1551,13 @@ impl TerminalView {
                     )
                 },
             )
-            .child(button("find-older", "↑").on_click(
+            .child(button("find-older", Icon::ArrowUp).on_click(
                 cx.listener(|this, _, window, cx| this.find_next(&menu::FindNext, window, cx)),
             ))
-            .child(
-                button("find-newer", "↓").on_click(cx.listener(|this, _, window, cx| {
-                    this.find_previous(&menu::FindPrevious, window, cx)
-                })),
-            )
-            .child(button("find-close", "×").on_click(
+            .child(button("find-newer", Icon::ArrowDown).on_click(cx.listener(
+                |this, _, window, cx| this.find_previous(&menu::FindPrevious, window, cx),
+            )))
+            .child(button("find-close", Icon::Close).on_click(
                 cx.listener(|this, _, window, cx| this.close_find(&menu::CloseFind, window, cx)),
             ))
     }
@@ -3372,16 +3375,18 @@ impl TerminalView {
             size: size(width, height),
         };
         let lit = crate::popover::lit(&self.theme);
-        let button = |id: &'static str, label: &'static str| {
+        let button = |id: &'static str, label: &'static str, icon: Option<Icon>| {
             div()
                 .id(id)
                 .h_full()
                 .flex()
                 .items_center()
+                .gap(ui.px(4.0))
                 .px(ui.px(8.0))
                 .rounded(ui.px(5.0))
                 .cursor_pointer()
                 .hover(move |style| style.bg(lit))
+                .children(icon.map(|icon| footer_icon::as_text(icon, ui.scale(14.0))))
                 .child(label)
         };
         crate::popover::panel(&self.theme, &ui)
@@ -3405,10 +3410,11 @@ impl TerminalView {
                 button(
                     "selection-copy",
                     if self.toolbar.is_copied() {
-                        "✓ Copied"
+                        "Copied"
                     } else {
                         "Copy"
                     },
+                    self.toolbar.is_copied().then_some(Icon::Copied),
                 )
                 .w(ui.px(76.0))
                 .flex_shrink_0()
@@ -3426,7 +3432,7 @@ impl TerminalView {
                     .bg(crate::popover::edge_rule(&self.theme)),
             )
             .child(
-                button("selection-send", "Send to agent…")
+                button("selection-send", "Send to agent…", None)
                     .on_click(cx.listener(move |this, _, _, cx| this.send_selection(at, cx))),
             )
     }

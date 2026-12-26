@@ -1455,7 +1455,7 @@ impl SettingsView {
             .child(footer_icon::icon(
                 Icon::Reload,
                 yellow,
-                ui.scale(11.0) / footer_icon::SIZE,
+                ui.scale(12.5) / footer_icon::SIZE,
             ))
             .child("after restart")
     }
@@ -1672,7 +1672,7 @@ impl SettingsView {
             .as_ref()
             .is_some_and(|input| input.read(cx).focus_handle(cx).is_focused(window));
         let (dim, text) = (self.fg(|t| t.agents_dim), self.fg(|t| t.agents_text));
-        let button = |id: &str, glyph: &'static str, by: f64| {
+        let button = |id: &str, icon: Icon, by: f64| {
             let key = key.to_owned();
             div()
                 .id(ElementId::Name(format!("{key}-{id}").into()))
@@ -1685,10 +1685,13 @@ impl SettingsView {
                 .text_color(dim)
                 .cursor_pointer()
                 .hover(move |style| style.text_color(text))
-                .child(glyph)
+                .child(footer_icon::as_text(icon, ui.scale(14.0)))
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.step(&key, by, cx)))
         };
-        let (less, more) = (button("less", "−", -1.0), button("more", "+", 1.0));
+        let (less, more) = (
+            button("less", Icon::Minus, -1.0),
+            button("more", Icon::Plus, 1.0),
+        );
         let mut value = div()
             .id(ElementId::Name(format!("{key}-value").into()))
             .min_w(ui.px(if key == "refresh_ms" { 66.0 } else { 52.0 }))
@@ -1872,7 +1875,7 @@ impl SettingsView {
                             .child(footer_icon::icon(
                                 Icon::Close,
                                 dim,
-                                ui.scale(10.0) / footer_icon::SIZE,
+                                ui.scale(11.5) / footer_icon::SIZE,
                             ))
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                 this.remove_fallback(index, cx)
@@ -1968,7 +1971,7 @@ impl SettingsView {
             .child(footer_icon::icon(
                 Icon::Down,
                 self.fg(|t| t.agents_dim),
-                ui.scale(12.0) / footer_icon::SIZE,
+                ui.scale(14.0) / footer_icon::SIZE,
             ))
             .on_mouse_down(
                 MouseButton::Left,
@@ -2044,11 +2047,10 @@ impl SettingsView {
                                 .hover(move |style| style.bg(highlight.opacity(0.6)))
                                 .when(index == selected, |row| row.bg(highlight))
                                 .child(
-                                    div()
-                                        .w(px(14.0))
-                                        .flex_shrink_0()
-                                        .text_color(check)
-                                        .child(if name == current { "✓" } else { "" }),
+                                    div().w(px(14.0)).flex_shrink_0().children(
+                                        (name == current)
+                                            .then(|| footer_icon::sized(Icon::Check, check, 14.0)),
+                                    ),
                                 )
                                 .child(div().text_color(text).font_family(family).child(name))
                                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
@@ -2102,7 +2104,7 @@ impl SettingsView {
                     .child(footer_icon::icon(
                         Icon::Search,
                         self.fg(|t| t.agents_dim),
-                        ui.scale(12.0) / footer_icon::SIZE,
+                        ui.scale(14.0) / footer_icon::SIZE,
                     ))
                     .child(div().flex_1().min_w(px(0.0)).child(picker.input.clone())),
             )
@@ -2327,7 +2329,7 @@ impl SettingsView {
                     name.child(footer_icon::icon(
                         Icon::Check,
                         accent,
-                        ui.scale(14.0) / footer_icon::SIZE,
+                        ui.scale(16.0) / footer_icon::SIZE,
                     ))
                 });
             let card = div()
@@ -2614,7 +2616,7 @@ impl SettingsView {
                     } else {
                         self.fg(|t| t.agents_dimmer)
                     },
-                    ui.scale(16.0) / footer_icon::SIZE,
+                    ui.scale(18.0) / footer_icon::SIZE,
                 ))
                 .child(page.label())
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.show_page(page, cx)));
@@ -2716,7 +2718,7 @@ impl SettingsView {
                     .child(footer_icon::icon(
                         Icon::Close,
                         dim,
-                        ui.scale(12.0) / footer_icon::SIZE,
+                        ui.scale(14.0) / footer_icon::SIZE,
                     ))
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                         this.message = None;
@@ -2769,7 +2771,7 @@ impl SettingsView {
                             .child(footer_icon::icon(
                                 Icon::Reload,
                                 dim,
-                                ui.scale(15.0) / footer_icon::SIZE,
+                                ui.scale(17.0) / footer_icon::SIZE,
                             ))
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                 this.refresh_diagnostics(cx)

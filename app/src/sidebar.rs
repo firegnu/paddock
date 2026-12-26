@@ -42,7 +42,6 @@ use std::{
 #[path = "sidebar_workspaces.rs"]
 mod workspaces_view;
 use workspaces_view::Floating;
-pub(crate) use workspaces_view::{LAYERS, STAR};
 
 #[path = "sidebar_sandbox.rs"]
 mod sandbox_view;
@@ -216,7 +215,7 @@ const HERE: f32 = 5.0;
 const HERE_RING: f32 = 1.5;
 const HERE_BOX: f32 = 9.0;
 /// The lock in a controller's delegates mark and menu (P5-141).
-const LOCK: f32 = 12.0;
+const LOCK: f32 = 14.0;
 /// The open card: between its cells' columns, and a chip's sides.
 const CELL_GAP: f32 = 12.0;
 const CHIP_X: f32 = 7.0;
@@ -244,18 +243,13 @@ const TILE_SIZE: f32 = 12.5;
 const PREVIEW_LINES: usize = 2;
 const PREVIEW_OPEN_LINES: usize = 6;
 /// The arrow after a group's count: down while its cards show, right while it is folded.
-const CHEVRON_DOWN: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><path d="M2.5 3.8L5 6.3l2.5-2.5" fill="none" stroke="#000" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>"##;
-const CHEVRON_RIGHT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><path d="M3.8 2.5L6.3 5 3.8 7.5" fill="none" stroke="#000" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>"##;
-const CHEVRON: f32 = 9.0;
+const CHEVRON: f32 = 10.0;
 /// How far a group's heading takes clicks, and lights under the pointer, above and below its
 /// words.
 const HEADING_Y: f32 = 4.0;
 /// A working agent's spinner, drawn as a mask: the faint track and the arc that turns.
 const SPIN_TRACK: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12"><circle cx="6" cy="6" r="4.5" fill="none" stroke="#000" stroke-width="2"/></svg>"##;
 const SPIN_ARC: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12"><path d="M6 1.5a4.5 4.5 0 0 1 4.5 4.5" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round"/></svg>"##;
-/// The strip's own line icons for This Mac and another machine (P5-192).
-const THIS_MAC: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 14"><rect x="2.5" y="2" width="11" height="7.5" rx="1.3" fill="none" stroke="#000" stroke-width="1.3"/><path d="M1 11.5H15" fill="none" stroke="#000" stroke-width="1.3" stroke-linecap="round"/></svg>"##;
-const OTHER_MACHINE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 14"><rect x="2" y="1.5" width="12" height="4.5" rx="1.2" fill="none" stroke="#000" stroke-width="1.2"/><rect x="2" y="8" width="12" height="4.5" rx="1.2" fill="none" stroke="#000" stroke-width="1.2"/><circle cx="4.6" cy="3.75" r="0.8" fill="#000"/><circle cx="4.6" cy="10.25" r="0.8" fill="#000"/></svg>"##;
 
 /// The collapsed strip's width, in points at the base interface size.
 pub const RAIL: f32 = 52.0;
@@ -285,7 +279,7 @@ const COUNT_X: f32 = 5.0;
 const COUNT_SIZE: f32 = 11.0;
 const COUNT_DIGIT: f32 = 6.8;
 /// The bell as a pill (its sides, and the room between the icon and the count) and compact.
-const PILL_X: f32 = 8.0;
+const PILL_X: f32 = 7.0;
 const PILL_GAP: f32 = 5.0;
 const COMPACT_BELL: f32 = 28.0;
 /// The button that pauses or resumes every agent, before the bell, and the room between them.
@@ -297,7 +291,7 @@ const NEW_WORKSPACE: f32 = PAUSE_ALL;
 /// is centred.
 const FOOTER: f32 = 50.0;
 const BUTTON: f32 = 32.0;
-const BUTTON_ICON: f32 = 17.0;
+const BUTTON_ICON: f32 = 19.5;
 /// Under the list's last card, before the activity panel: the list's own end and the panel's gap
 /// above it, as when the panel lay under the list.
 const LIST_END: f32 = 10.0;
@@ -346,11 +340,11 @@ const RAIL_CROWN: f32 = 10.0;
 const RAIL_CROWN_RING: f32 = 2.0;
 /// The narrow machine switcher: its buttons and the icons drawn in them.
 const RAIL_MACHINE: f32 = 28.0;
-const RAIL_MACHINE_ICON: f32 = 16.0;
+const RAIL_MACHINE_ICON: f32 = 18.0;
 /// The strip's bell: its height (and least width), its sides, and the room between the icon and
 /// the count.
 const RAIL_BELL: f32 = 28.0;
-const RAIL_BELL_X: f32 = 6.0;
+const RAIL_BELL_X: f32 = 5.0;
 const RAIL_BELL_GAP: f32 = 3.0;
 /// Name prefixes that say what kind of work an agent does, not which it is: a tile's letter comes
 /// after them.
@@ -1269,9 +1263,9 @@ impl Sidebar {
             let mut pill = div()
                 .flex()
                 .items_center()
-                .gap(ui.px(5.0))
+                .gap(ui.px(PILL_GAP))
                 .h(ui.px(24.0))
-                .px(ui.px(8.0))
+                .px(ui.px(PILL_X))
                 .rounded(ui.px(12.0))
                 .text_color(color)
                 .text_size(ui.px(NOTE_SIZE))
@@ -1788,13 +1782,15 @@ impl Sidebar {
                             tab.on_mouse_down(MouseButton::Right, press)
                         })
                         .children(hanging)
-                        .child(
-                            svg()
-                                .data(if index == 0 { THIS_MAC } else { OTHER_MACHINE })
-                                .text_color(if machine.shown { accent } else { dim })
-                                .w(ui.px(RAIL_MACHINE_ICON))
-                                .h(ui.px(14.0)),
-                        )
+                        .child(footer_icon::sized(
+                            if index == 0 {
+                                Icon::ThisMac
+                            } else {
+                                Icon::OtherMachine
+                            },
+                            if machine.shown { accent } else { dim },
+                            ui.scale(RAIL_MACHINE_ICON),
+                        ))
                         // Attention takes the status dot's place; the wide cells keep their counts.
                         .when(index > 0, |tab| {
                             tab.child(
@@ -2358,11 +2354,13 @@ impl Sidebar {
                     .child(workspaces_view::count_chip(&self.theme, &ui, count)),
             )
             .child(
-                svg()
-                    .data(if folded { CHEVRON_RIGHT } else { CHEVRON_DOWN })
+                div()
                     .flex_shrink_0()
-                    .size(ui.px(CHEVRON))
-                    .text_color(dimmer)
+                    .child(footer_icon::sized(
+                        if folded { Icon::Forward } else { Icon::Down },
+                        dimmer,
+                        ui.scale(CHEVRON),
+                    ))
                     .when(!folded, |arrow| {
                         arrow
                             .opacity(0.0)
@@ -3492,7 +3490,7 @@ fn quiet(
                 .child(footer_icon::icon(
                     icon,
                     fg(|t| t.agents_dim),
-                    ui.scale(18.0 / footer_icon::SIZE),
+                    ui.scale(20.5 / footer_icon::SIZE),
                 ))
         }))
         .child(
@@ -4364,13 +4362,7 @@ fn details(theme: &Theme, mono: &Font, ui: &UiFont, card: &Card, buttons: Button
                                     .text_color(text)
                                     .child(place.value),
                             )
-                            .child(
-                                svg()
-                                    .data(CHEVRON_DOWN)
-                                    .flex_shrink_0()
-                                    .size(ui.px(CHEVRON))
-                                    .text_color(dim),
-                            ),
+                            .child(footer_icon::sized(Icon::Down, dim, ui.scale(CHEVRON))),
                     )
                     .children(place.menu),
             )
@@ -5462,7 +5454,8 @@ mod tests {
     fn the_menu_opens_over_its_button_in_both_shapes() {
         let base = UiFont::default();
         // Expanded: in line with the button, whose icon's ink starts at the Activity card's outer
-        // edge (10 in), its box 7.5 into the button and the rails 1.5 of 14 into the box, the
+        // edge (10 in), its box 6.25 into the button and the rails' round ends 2.125 of 24 (3 less
+        // half the 1.75 line) into the box, the
         // button never starting left of the sidebar; collapsed: the button centred in the strip.
         let near = |(left, bottom): (Pixels, Pixels), want: (f32, f32)| {
             assert!(
@@ -5473,7 +5466,7 @@ mod tests {
         };
         near(
             menu_anchor(false, &base),
-            (10.0 - 7.5 - 1.5 * 17.0 / 14.0, 47.0),
+            (10.0 - 6.25 - 2.125 * 19.5 / 24.0, 47.0),
         );
         assert_eq!(menu_anchor(true, &base), (px(10.0), px(47.0)));
         // A larger interface size: the bigger button would start left of the sidebar, so it starts

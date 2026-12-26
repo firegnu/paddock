@@ -579,7 +579,7 @@ impl SettingsView {
             .child(div().mt(px(2.0)).child(footer_icon::icon(
                 Icon::Warning,
                 color,
-                ui.scale(12.0) / footer_icon::SIZE,
+                ui.scale(14.0) / footer_icon::SIZE,
             )))
             .child(div().flex_1().min_w(px(0.0)).child(text.into()))
             .into_any_element()
@@ -1301,7 +1301,7 @@ impl SettingsView {
             .child(footer_icon::icon(
                 Icon::Down,
                 dimmer,
-                ui.scale(10.0) / footer_icon::SIZE,
+                ui.scale(11.5) / footer_icon::SIZE,
             ));
         let chevron = if enabled {
             chevron
@@ -1375,7 +1375,7 @@ impl SettingsView {
                             footer_icon::icon(
                                 Icon::Check,
                                 self.fg(|t| t.agents_accent),
-                                ui.scale(12.0) / footer_icon::SIZE,
+                                ui.scale(14.0) / footer_icon::SIZE,
                             )
                         }))
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {

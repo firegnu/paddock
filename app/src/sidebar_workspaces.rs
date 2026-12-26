@@ -124,29 +124,10 @@ const PANEL_REST: f32 = 340.0;
 /// How long the folder a repository is in may run, beside its name when another has that name.
 const TWIN_PATH: usize = 24;
 
-/// A star, filled: a starred workspace (P5-201); and hollow, to star one.
-pub(crate) const STAR: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M8 1.5l1.9 4.1 4.5.5-3.3 3.1.9 4.4L8 11.4l-3.9 2.2.9-4.4L1.6 6.1l4.5-.5z"/></svg>"##;
-const STAR_HOLLOW: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M8 1.5l1.9 4.1 4.5.5-3.3 3.1.9 4.4L8 11.4l-3.9 2.2.9-4.4L1.6 6.1l4.5-.5z" fill="none" stroke="#000" stroke-width="1.4" stroke-linejoin="round"/></svg>"##;
-/// A magnifier: the Idle shelf's filter.
-const MAGNIFIER: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5" fill="none" stroke="#000" stroke-width="1.6"/><path d="M10.5 10.5L14 14" fill="none" stroke="#000" stroke-width="1.6" stroke-linecap="round"/></svg>"##;
-/// A cross, small: clears the filter.
-const CROSS: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><path d="M2 2l6 6M8 2L2 8" fill="none" stroke="#000" stroke-width="1.8" stroke-linecap="round"/></svg>"##;
-/// A plus, small: a new agent in a workspace, or in one of its repositories.
-const PLUS: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><path d="M5 1.5v7M1.5 5h7" fill="none" stroke="#000" stroke-width="1.6" stroke-linecap="round"/></svg>"##;
 /// A repository with no agent (P5-202): a dashed circle with a plus in it.
 const SLOT_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 22 22"><circle cx="11" cy="11" r="10" fill="none" stroke="#000" stroke-width="1.2" stroke-dasharray="2.6 2.4"/><path d="M11 7.2v7.6M7.2 11h7.6" fill="none" stroke="#000" stroke-width="1.5" stroke-linecap="round"/></svg>"##;
 /// Several (P5-202): two dashed circles, the second over the first and a plus in it.
 const SLOTS_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 34 22"><mask id="under"><rect width="34" height="22" fill="#fff"/><circle cx="23" cy="11" r="11.6" fill="#000"/></mask><circle cx="11" cy="11" r="10" fill="none" stroke="#000" stroke-width="1.5" stroke-dasharray="2.6 2.4" mask="url(#under)"/><circle cx="23" cy="11" r="10" fill="none" stroke="#000" stroke-width="1.5" stroke-dasharray="2.6 2.4"/><path d="M23 7.2v7.6M19.2 11h7.6" fill="none" stroke="#000" stroke-width="1.8" stroke-linecap="round"/></svg>"##;
-/// Down into a tray: an opened workspace with no agent put back on the Idle shelf.
-const PUT_BACK: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M8 2v7M5 6.5L8 9.5 11 6.5M2.5 10v3.5h11V10" fill="none" stroke="#000" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"##;
-/// A workspace: sheets lying on one another.
-pub(crate) const LAYERS: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M8 2L14 5 8 8 2 5ZM2 8L8 11 14 8M2 11L8 14 14 11" fill="none" stroke="#000" stroke-width="1.4" stroke-linejoin="round"/></svg>"##;
-/// A folded workspace with no agent: the sheets, the top one filled.
-const LAYERS_FILLED: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M8 2L14 5 8 8 2 5Z" stroke="#000" stroke-width="1.4" stroke-linejoin="round"/><path d="M2 8L8 11 14 8M2 11L8 14 14 11" fill="none" stroke="#000" stroke-width="1.4" stroke-linejoin="round"/></svg>"##;
-/// Into a workspace: the sheets and a plus.
-const LAYERS_PLUS: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M7.5 1.5L13.5 4.5 7.5 7.5 1.5 4.5ZM1.5 8L7.5 11M1.5 11.25L7.5 14.25M12.5 9.25v5.5M9.75 12h5.5" fill="none" stroke="#000" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>"##;
-const DOTS: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="3.5" cy="8" r="1.3"/><circle cx="8" cy="8" r="1.3"/><circle cx="12.5" cy="8" r="1.3"/></svg>"##;
-const PENCIL: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M3 13h2.5L13 5.5 10.5 3 3 10.5z" fill="none" stroke="#000" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>"##;
 
 /// What floats over the list, one at a time.
 pub(super) enum Floating {
@@ -274,15 +255,6 @@ fn input_colors(theme: &Theme) -> text_input::Colors {
         selection: hsla(theme.fg(|t| t.focus), 0.3),
         faded: theme.is_faded(),
     }
-}
-
-/// An icon drawn as a mask, `size` points square.
-fn mask(data: &'static [u8], size: Pixels, color: Hsla) -> gpui::Svg {
-    svg()
-        .data(data)
-        .flex_shrink_0()
-        .size(size)
-        .text_color(color)
 }
 
 /// What a workspace holds, faint after its name in a menu, or on its line among the idle ones.
@@ -652,21 +624,27 @@ impl Sidebar {
             .items_center()
             .gap(ui.px(5.0))
             .child(label)
-            .when(starred, |named| named.child(mask(STAR, ui.px(10.0), dim)));
+            .when(starred, |named| {
+                named.child(footer_icon::sized(
+                    Icon::Star { on: true },
+                    dim,
+                    ui.scale(11.5),
+                ))
+            });
         // Folded, its agents' cards stacked as a split tab's, with no status dot (the bar says);
-        // with none, the sheets with the top one filled. Open, its tile (P5-201).
+        // with none, the sheets. Open, its tile (P5-201).
         let mark = if !folded {
             let kind = if opened { Sign::Raised } else { Sign::Title };
             self.sign(&name, kind, &ui).into_any_element()
         } else if stack.is_empty() {
-            mask(LAYERS_FILLED, ui.px(14.0), accent).into_any_element()
+            footer_icon::icon(Icon::Layers, accent, ui.scale(1.0)).into_any_element()
         } else {
             self.stack_mark(&stack, &ui)
         };
-        let chevron = mask(
-            if folded { CHEVRON_RIGHT } else { CHEVRON_DOWN },
-            ui.px(10.0),
+        let chevron = footer_icon::sized(
+            if folded { Icon::Forward } else { Icon::Down },
             dimmer,
+            ui.scale(11.5),
         );
         let title = div()
             .id(ElementId::Name(hover.clone()))
@@ -791,7 +769,7 @@ impl Sidebar {
             .text_size(ui.px(COUNT))
             .text_color(dim)
             .on_click(lower)
-            .child(mask(PUT_BACK, ui.px(11.0), dim))
+            .child(footer_icon::sized(Icon::PutBack, dim, ui.scale(12.5)))
             .child("Put back")
     }
 
@@ -923,7 +901,7 @@ impl Sidebar {
                         .group_hover(hover, |style| style.opacity(1.0))
                 }
             })
-            .child(mask(DOTS, ui.px(14.0), text))
+            .child(footer_icon::icon(Icon::Dots, text, ui.scale(1.0)))
     }
 
     /// A hover note in the sidebar's look.
@@ -1128,14 +1106,14 @@ impl Sidebar {
             .cursor_pointer()
             .tooltip(move |_, cx| cx.new(|_| tip.clone()).into())
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.start_filter(window, cx)))
-            .child(mask(MAGNIFIER, ui.px(12.0), dim));
+            .child(footer_icon::sized(Icon::Search, dim, ui.scale(14.0)));
         // The sheets over the lines' tiles, centre on centre.
         div()
             .flex()
             .items_center()
             .gap(ui.px(8.0))
             .h(ui.px(SHELF_TITLE))
-            .pl(px(IDLE_LEFT) + ui.px((SIGN - 14.0) / 2.0))
+            .pl(px(IDLE_LEFT) + ui.px((SIGN - footer_icon::SIZE) / 2.0))
             .pr(px(3.0))
             .child(
                 div()
@@ -1147,7 +1125,7 @@ impl Sidebar {
                     .gap(ui.px(8.0))
                     .cursor_pointer()
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.fold_idle(cx)))
-                    .child(mask(LAYERS, ui.px(14.0), dimmer))
+                    .child(footer_icon::icon(Icon::Layers, dimmer, ui.scale(1.0)))
                     .child(
                         div()
                             .text_size(ui.px(NAME))
@@ -1163,10 +1141,10 @@ impl Sidebar {
                             .text_color(dimmer)
                             .child(count.to_string()),
                     )
-                    .child(mask(
-                        if folded { CHEVRON_RIGHT } else { CHEVRON_DOWN },
-                        ui.px(CHEVRON),
+                    .child(footer_icon::sized(
+                        if folded { Icon::Forward } else { Icon::Down },
                         dimmer,
+                        ui.scale(CHEVRON),
                     )),
             )
             .child(magnifier)
@@ -1264,9 +1242,17 @@ impl Sidebar {
                 .on_click(toggle)
                 .map(|star| {
                     if starred {
-                        star.child(mask(STAR, ui.px(9.0), dim))
+                        star.child(footer_icon::sized(
+                            Icon::Star { on: true },
+                            dim,
+                            ui.scale(10.0),
+                        ))
                     } else {
-                        let star = star.child(mask(STAR_HOLLOW, ui.px(10.0), dim));
+                        let star = star.child(footer_icon::sized(
+                            Icon::Star { on: false },
+                            dim,
+                            ui.scale(11.5),
+                        ));
                         if menu_open {
                             star
                         } else {
@@ -1354,7 +1340,7 @@ impl Sidebar {
                 .cursor_pointer()
                 .tooltip(move |_, cx| cx.new(|_| tip.clone()).into())
                 .on_click(new_agent)
-                .child(mask(PLUS, ui.px(10.0), accent))
+                .child(footer_icon::sized(Icon::Plus, accent, ui.scale(13.0)))
         };
         // Under the pointer, or while its menu is open, over the time's place at the right end.
         let buttons = div()
@@ -1607,7 +1593,7 @@ impl Sidebar {
             .cursor_pointer()
             .tooltip(move |_, cx| cx.new(|_| tip.clone()).into())
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.end_filter(window, cx)))
-            .child(mask(CROSS, ui.px(7.0), dim));
+            .child(footer_icon::sized(Icon::Close, dim, ui.scale(10.0)));
         let ring = BoxShadow {
             color: accent.opacity(0.10),
             offset: point(px(0.0), px(0.0)),
@@ -1649,7 +1635,7 @@ impl Sidebar {
                     this.new_agent_filtered(window, cx);
                 }
             }))
-            .child(mask(MAGNIFIER, ui.px(12.0), accent))
+            .child(footer_icon::sized(Icon::Search, accent, ui.scale(14.0)))
             .child(
                 div()
                     .flex_1()
@@ -1779,10 +1765,10 @@ impl Sidebar {
                 )
         };
         // Right after the words, as the Idle shelf's title has it (P5-202).
-        row.child(mask(
-            if open { CHEVRON_DOWN } else { CHEVRON_RIGHT },
-            ui.px(CHEVRON),
+        row.child(footer_icon::sized(
+            if open { Icon::Down } else { Icon::Forward },
             dimmer,
+            ui.scale(CHEVRON),
         ))
         .into_any_element()
     }
@@ -1838,7 +1824,7 @@ impl Sidebar {
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(ink)
                 .on_click(on_click)
-                .child(mask(PLUS, ui.px(9.0), accent))
+                .child(footer_icon::sized(Icon::Plus, accent, ui.scale(12.0)))
                 .child(label)
         };
         let (says, capsules): (&str, Vec<_>) = if repos.is_empty() {
@@ -1942,7 +1928,7 @@ impl Sidebar {
                 .child(footer_icon::icon(
                     Icon::NewAgent,
                     accent,
-                    ui.scale(12.0 / footer_icon::SIZE),
+                    ui.scale(14.0 / footer_icon::SIZE),
                 ))
                 .child("New Agent");
             return div()
@@ -2179,7 +2165,7 @@ impl Sidebar {
         trailing: impl IntoElement,
     ) -> gpui::Stateful<Div> {
         let accent = hsla(self.theme.fg(|t| t.agents_accent), 1.0);
-        let lead = mask(LAYERS, ui.px(footer_icon::SIZE), accent);
+        let lead = footer_icon::icon(Icon::Layers, accent, ui.scale(1.0));
         popover::lead_row(&self.theme, ui, id, lead, false)
             .child(
                 div()
@@ -2394,13 +2380,13 @@ impl Sidebar {
                 .justify_center()
                 .child(icon)
         };
-        let pencil = mask(PENCIL, ui.px(footer_icon::SIZE), fg(|t| t.agents_dim));
+        let pencil = footer_icon::icon(Icon::Pencil, fg(|t| t.agents_dim), ui.scale(1.0));
         // Starred or not, as the list kept has it (P5-201).
         let starred = (self.listing.panel.workspaces.get(name)).is_some_and(|w| w.starred);
-        let star_icon = mask(
-            if starred { STAR } else { STAR_HOLLOW },
-            ui.px(footer_icon::SIZE - 1.0),
+        let star_icon = footer_icon::sized(
+            Icon::Star { on: starred },
             fg(|t| t.agents_dim),
+            ui.scale(footer_icon::SIZE - 1.0),
         );
         let star = {
             let name = name.to_owned();
@@ -2573,7 +2559,11 @@ impl Sidebar {
                                 .group_hover(hover.clone(), |style| style.opacity(1.0))
                         }
                     })
-                    .child(mask(LAYERS_PLUS, ui.px(13.0), accent)),
+                    .child(footer_icon::sized(
+                        Icon::NewWorkspace,
+                        accent,
+                        ui.scale(15.0),
+                    )),
             )
             .into_any_element();
         Some((button, hung))
@@ -2917,7 +2907,7 @@ impl Sidebar {
             .child(footer_icon::icon(
                 Icon::Folder,
                 dim,
-                ui.scale(13.0 / footer_icon::SIZE),
+                ui.scale(15.0 / footer_icon::SIZE),
             ))
             .child("Choose folder…");
         let small = || {
@@ -2980,7 +2970,7 @@ impl Sidebar {
                     .flex()
                     .items_center()
                     .gap(ui.px(8.0))
-                    .child(mask(LAYERS, ui.px(15.0), accent))
+                    .child(footer_icon::sized(Icon::Layers, accent, ui.scale(17.0)))
                     .child(
                         div()
                             .min_w(px(0.0))
