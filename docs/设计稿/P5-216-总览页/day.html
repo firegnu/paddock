@@ -1,0 +1,200 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>P5-216 Overview, the day</title>
+<style>
+:root{
+  --bg:#0c1616; --faint:#1b2e2b; --line:#36524c; --text:#d6e6e1; --bright:#eef7f4; --soft:#a9beb8; --dim:#83a098; --dimmer:#668580; --accent:#7fd4bf;
+  --work:#7fa8f0; --wait:#e0bd70; --idle:#93c79a; --quiet:#e39e72; --err:#ec7f7a; --reply:#c38ae8;
+}
+*{box-sizing:border-box}
+body{margin:0;background:#050909;color:var(--text);font:13px/1.45 -apple-system,"SF Pro Text","PingFang SC",sans-serif;-webkit-font-smoothing:antialiased}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer;text-align:left}
+.mock{display:flex;gap:18px;align-items:center;justify-content:center;padding:14px;color:#8d9b98;font-size:12px}
+.seg{display:flex;background:#111a1a;border-radius:8px;padding:3px}
+.seg button{padding:5px 12px;border-radius:6px}
+.seg button[aria-pressed=true]{background:#22403a;color:#e8f3ef}
+#box{margin:0 auto 28px}
+.win{position:relative;transform-origin:0 0;border-radius:10px;overflow:hidden;outline:1px solid #233a36;display:flex;flex-direction:column;
+  background:radial-gradient(90% 60% at 78% 0%,rgba(127,212,191,.075),transparent 70%),var(--bg)}
+.lights{position:absolute;left:18px;top:17px;display:flex;gap:8px}.lights i{width:12px;height:12px;border-radius:6px;background:#2b423d}
+.back{position:absolute;right:56px;top:15px;font-size:11.5px;color:var(--dimmer)}
+.back:hover{color:var(--text)}
+.back kbd{font:inherit;padding:1px 6px;border-radius:5px;background:var(--faint);color:var(--dim);margin-right:6px}
+
+/* the sentence */
+header{padding:62px 56px 0;flex-shrink:0}
+h1{margin:0;font:560 37px/1.18 -apple-system,"SF Pro Display",sans-serif;letter-spacing:-.022em;color:var(--bright)}
+h1 em{font-style:normal}
+header p{margin:7px 0 0;font-size:14.5px;color:var(--dim)}
+
+/* those who wait */
+.asks{display:flex;gap:16px;padding:24px 40px 0;flex-shrink:0}
+.ask{flex:1;max-width:calc(50% - 8px);border-radius:16px;padding:15px 18px 16px;background:linear-gradient(100deg,rgba(224,189,112,.15),rgba(224,189,112,.05))}
+.ask small{display:flex;align-items:center;font-size:12.5px;color:var(--wait)}
+.ask small span{margin-left:auto;font-variant-numeric:tabular-nums}
+.ask p{margin:5px 0 12px;font-size:18px;line-height:1.35;color:var(--bright);letter-spacing:-.008em}
+.ask div{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.ask div>span{font-size:12.5px;padding:4px 11px;border-radius:14px;background:rgba(224,189,112,.13);color:#ecdcb4}
+code{font:12.5px "Berkeley Mono",ui-monospace,Menlo,monospace;color:#e6cf97}
+.go{margin-left:auto;font-size:12.5px;font-weight:600;color:#1c1505;background:var(--wait);border-radius:14px;padding:4px 14px}
+.ask.e{background:linear-gradient(100deg,rgba(236,127,122,.15),rgba(236,127,122,.05))}.ask.e small{color:var(--err)}.ask.e .go{background:var(--err)}.ask.e code{color:#f3b9b5}
+.asks.many{flex-direction:column;gap:0;margin:24px 40px 0;padding:7px 8px;border-radius:16px;background:linear-gradient(100deg,rgba(224,189,112,.13),rgba(224,189,112,.045))}
+.one{display:flex;align-items:center;gap:14px;height:36px;padding:0 8px 0 10px;border-radius:10px;width:100%}
+.one:hover{background:rgba(224,189,112,.09)}
+.one b{width:170px;font-weight:560;color:var(--wait);white-space:nowrap}.one.e b,.one.e i{color:var(--err)}
+.one span{color:var(--bright);font-size:14px;white-space:nowrap}
+.one i{margin-left:auto;font-style:normal;color:var(--wait);font-variant-numeric:tabular-nums}
+.one .go{margin-left:0}.one.e .go{background:var(--err)}
+
+/* the day */
+.day{position:relative;flex:1;min-height:0;margin-top:24px;overflow-y:auto;scrollbar-width:none;padding-bottom:26px;-webkit-mask:linear-gradient(#000 calc(100% - 34px),transparent)}
+.day svg{position:absolute;left:0;top:0;pointer-events:none}
+.axis text{font-size:11px;fill:var(--dimmer);font-variant-numeric:tabular-nums}
+.axis .now{fill:var(--accent);font-weight:600;font-size:12px}
+.r{position:absolute;left:40px;right:40px;padding:0 16px;border-radius:12px;cursor:pointer}
+.r:hover,.r.on{background:rgba(127,212,191,.065)}
+.r .a{display:flex;align-items:baseline;gap:11px;white-space:nowrap;overflow:hidden}
+.c .a u{text-decoration:none;color:var(--dimmer);font-size:12.5px;overflow:hidden;text-overflow:ellipsis;flex:1}
+.r .b{color:var(--dim);overflow:hidden;display:-webkit-box;-webkit-box-orient:vertical}
+.c .a b{font-size:19px;line-height:26px;font-weight:600;letter-spacing:-.012em;color:var(--bright)}
+.c .a span{font-size:14.5px;color:var(--text);flex-shrink:0}
+.c .b{font-size:13px;margin-top:2px}
+.k{padding-left:38px}
+.k .a{font-size:14px;line-height:22px}
+.k .a b{font-weight:400;color:var(--dim);font-variant-numeric:tabular-nums}
+.k .a span{color:var(--text);overflow:hidden;text-overflow:ellipsis}
+.k .a u{text-decoration:none;color:var(--dimmer);font-size:12.5px;overflow:hidden;text-overflow:ellipsis;flex:1}
+.k .b{font-size:12.5px;color:var(--dimmer)}
+.rest .a b{color:var(--soft)}.rest .a span{color:var(--soft)}
+.tight .c .a b{font-size:16px;line-height:24px}.tight .c .a span{font-size:13.5px}.tight .k .a{font-size:13.5px}
+.st{position:absolute;right:14px;width:92px;font-size:12.5px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.acts{position:absolute;display:none;gap:6px;padding-left:26px;background:linear-gradient(90deg,transparent,#122120 22px)}
+.r:hover .acts,.r.on .acts{display:flex}
+.acts button{font-size:12px;line-height:22px;padding:0 10px;border-radius:11px;background:#1d3833;color:var(--text)}
+.acts button:first-child{background:var(--accent);color:#081211;font-weight:600}
+.where{position:absolute;left:56px;font-size:12px;color:var(--dimmer)}
+.tip{position:absolute;pointer-events:none;transform:translate(-50%,-100%);font-size:12px;white-space:nowrap;background:#1a2f2b;color:var(--bright);padding:4px 10px;border-radius:9px;display:none;font-variant-numeric:tabular-nums}
+.hint{flex-shrink:0;padding:12px 56px 18px;font-size:11.5px;color:var(--dimmer);display:flex;gap:20px}
+.hint kbd{font:inherit;color:var(--dim);margin-right:6px}
+
+.beat{animation:beat 2.2s ease-in-out infinite;transform-box:fill-box;transform-origin:center}
+@keyframes beat{0%,100%{transform:scale(1);opacity:.32}50%{transform:scale(1.55);opacity:.1}}
+.glide{animation:glide 2.8s linear infinite}
+@keyframes glide{from{stroke-dashoffset:0}to{stroke-dashoffset:var(--run)}}
+@media (prefers-reduced-motion:reduce){*{animation:none!important}.glide{display:none}}
+</style>
+</head>
+<body>
+<div class="mock"><span>Window</span><div class="seg" id="siz"></div><span>Scene</span><div class="seg" id="scn"></div><span>Sample data</span></div>
+<div id="box"><main class="win" id="win"></main></div>
+<script>
+const k=(id,ti,s,t,kind,act,up)=>({id,ti,s,t,kind,act,up}), r=(n,s,t,now,sub,kids=[],done=[],kind="Claude")=>({n,s,t,now,sub,kids,done,kind});
+const S={
+ now:{repos:[
+   r("global-mesh","idle","4m","Mesh setup notes","The notes are up to date. Two machines still need the new key, and I listed the steps for each."),
+   r("paddock","idle","2m","Overview page","The new version is installed. Quit paddock, open it again and press ⌘⇧O. The parts to look at first are the size of the text and the idle blocks.",
+     [k("P5-216","Overview page","idle","5m","Claude","All six points of the rework are done and committed on the branch.",95)],[["P5-214",300,205]]),
+   r("ranch","idle","28s","Record who started an agent","R60 is deployed. New agents now say who started them; the ones already running stay blank.",[],[["R60",88,40]])],asks:[],away:[]},
+ needs:{repos:[
+   r("canter","work","37s","Review session resume","Read session.rs",[k("P2-204","Resume after server restart","work","22m","canter","Edit session.rs",64)],[["P2-203",250,150]],"canter"),
+   r("paddock","work","4m","Overview page mockups","Bash",[
+     k("P5-206","Desktop voice orb","wait","6m","Codex","Asking about several displays",130),
+     k("P5-217","Inbox shows the question","work","11m","Claude","Edit inbox.rs",52),
+     k("P5-218","Line comments in Changes","quiet","18m","omp","No output for 18m",96)],[["P5-214",330,230]]),
+   r("paddock-voice","reply","3m","Speaker extraction options","I compared two approaches and recommend the first. It needs no new model."),
+   r("ranch","wait","2m","Record who started an agent","Wants to run a command",[k("R61","started_by in ls and status","work","9m","Codex","Bash cargo test",41)],[["R59",290,215]])],
+  asks:[{w:"P5-206 in paddock",t:"6m",q:"With several displays, where should the orb sit?",o:["Display with the menu bar","Display with the pointer"]},{w:"ranch",t:"2m",q:"Wants to run a command",c:"cargo test -p corral-core --all-targets"}],
+  away:[["linux-box",[k("web","main","work","8m","pi","Bash npm test",70)]]]},
+ busy:{repos:[
+   r("cairn","idle","2h","Ledger search","Search works across every ledger. Nothing is left open."),
+   r("canter","work","37s","Review session resume","Read session.rs",[k("P2-204","Resume after server restart","work","22m","canter","Edit session.rs",64),k("P2-205","Shorter tool summaries","err","4m","pi","Model request failed",30)],[],"canter"),
+   r("paddock","work","1m","Reviewing P5-217","Bash git diff",[
+     k("P5-206","Desktop voice orb","work","41m","Codex","Edit orb/metal.rs",150),k("P5-217","Inbox shows the question","idle","1m","Claude","Done. Completion record written.",92),
+     k("P5-218","Line comments in Changes","work","7m","omp","Bash cargo clippy",58),k("P5-219","System notifications","work","2m","Claude","Read attention.rs",16)],[["P5-214",330,230]]),
+   r("ranch","idle","9m","Record who started an agent","Waiting for its agent to finish.",[k("R61","started_by in ls and status","work","9m","Codex","Bash cargo test",41)])],
+  asks:[{w:"P2-205 in canter",t:"4m",q:"Stopped with an error",c:"Model request failed",e:1}],away:[]},
+ many:{repos:[
+   r("cairn","work","2m","Retry failed summaries","Edit summarize.rs",[k("C38","Skip missing transcripts","wait","1m","Claude","Wants to run a command",24),k("C39","Ledger search","work","17m","Codex","Edit ledger.rs",75)]),
+   r("canter","work","37s","Review session resume","Read session.rs",[k("P2-204","Resume after server restart","work","22m","canter","Edit session.rs",64),k("P2-205","Shorter tool summaries","err","4m","pi","Model request failed",30),k("P2-206","Queue follow-up messages","work","13m","Codex","Bash cargo clippy",110),k("P2-207","Image input","idle","9m","Claude","Done. Waiting for review.",170)],[],"canter"),
+   r("global-mesh","idle","1h","Mesh setup notes","The notes are up to date."),
+   r("paddock","work","3m","Merging P5-217","Bash cargo test",[k("P5-206","Desktop voice orb","wait","12m","Codex","Asking about several displays",160),k("P5-218","Line comments in Changes","work","24m","omp","Edit changes.rs",96),k("P5-219","System notifications","work","8m","Claude","Read attention.rs",45),k("P5-220","Usage limits research","work","31m","pi","Read docs",31)],[["P5-214",330,230]]),
+   r("paddock-voice","reply","3m","Speaker extraction options","I compared two approaches and recommend the first.",[k("V14","Score noisy segments","work","40m","Codex","Bash cargo run",82)]),
+   r("ranch","wait","5m","Record who started an agent","Wants to run a command",[k("R61","started_by in ls and status","work","19m","Codex","Bash cargo test",50),k("R62","Accept OSC 7501","work","6m","pi","Edit pen.rs",28)],[["R59",290,215]]),
+   r("rein","idle","7m","Reminder snooze","Waiting for its agent to finish.",[k("N21","Snooze until tomorrow","work","11m","omp","Edit snooze.rs",36)])],
+  asks:[{w:"P5-206 in paddock",t:"12m",q:"With several displays, where should the orb sit?"},{w:"ranch",t:"5m",q:"Wants to run",c:"cargo test -p corral-core --all-targets"},{w:"P2-205 in canter",t:"4m",q:"Stopped with an error",c:"Model request failed",e:1},{w:"C38 in cairn",t:"1m",q:"Wants to run",c:"cargo test summarize"}],
+  away:[["linux-box",[k("web","main","work","8m","pi","Bash npm test",70),k("web","w-12","work","5m","omp","Edit cart.ts",33)]]]}
+};
+const C={work:"#7fa8f0",wait:"#e0bd70",idle:"#93c79a",quiet:"#e39e72",err:"#ec7f7a",reply:"#c38ae8"},
+ W={work:"Working",wait:"Needs you",idle:"Idle",quiet:"No output",err:"Error",reply:"New reply"},
+ PAST={work:"#41685f",wait:"#7d6d45",quiet:"#7a5a45",err:"#7d4b48"}, SPAN=360, NOW=13*60+20;
+const mins=t=>parseFloat(t)*({s:1/60,m:1,h:60,d:1440}[t.slice(-1)]), clock=m=>{const v=Math.round(NOW-m+1440)%1440;return `${Math.floor(v/60)}:${String(v%60).padStart(2,"0")}`};
+const long=t=>{const v=parseFloat(t),u={s:"second",m:"minute",h:"hour",d:"day"}[t.slice(-1)];return `${v} ${u}${v==1?"":"s"}`};
+// what an agent did before: made up here, the same each time
+function hist(name,a,lead){let h=[...name].reduce((n,c)=>Math.imul(n^c.charCodeAt(0),16777619)>>>0,2166136261);const rnd=()=>{h=Math.imul(h^h>>>15,2246822519)>>>0;return (h>>>0)/4294967296};
+  const t=mins(a.t),segs=[];let at=t;if(a.s!="idle"&&a.s!="reply")segs.push([t,0,a.s]);else at=t;
+  let busy=a.s=="idle"||a.s=="reply";const up=a.up||SPAN;
+  while(at<up){const d=busy?(lead?4+rnd()*17:14+rnd()*40):(lead?6+rnd()*34:2+rnd()*7);if(busy)segs.push([Math.min(up,at+d),at,!lead&&rnd()<.12?"wait":"work"]);at+=d;busy=!busy;}
+  return segs;}
+const words=["No one","One","Two","Three","Four","Five","Six","Seven","Eight","Nine","Ten","Eleven","Twelve"],num=n=>words[n]||String(n);
+function sentence(d){const all=[...d.repos.flatMap(x=>[{...x,l:x.n},...x.kids.map(c=>({...c,l:c.id}))]),...d.away.flatMap(a=>a[1])],n=(...s)=>all.filter(x=>s.includes(x.s)).length;
+  const w=n("wait"),e=n("err"),b=n("work","quiet"),em=(c,t)=>`<em style="color:${c}">${t}</em>`,out=[];
+  if(w+e)out.push(w?`${em(C.wait,num(w+e))} need${w+e==1?"s":""} you.`:`${em(C.err,num(e))} stopped with an error.`);
+  if(b)out.push(`${em(C.work,num(b))} ${b==1?"is":"are"} working.`);
+  const rest=all.filter(x=>x.s=="idle"||x.s=="reply").sort((a,b)=>mins(a.t)-mins(b.t));
+  const sub=w+e?`The longest has waited ${long(d.asks[0].t)}. ${num(rest.length)} ${rest.length==1?"is":"are"} idle.`:b?"No one is waiting for you.":`${num(all.length)} agents, all idle. ${rest[0].l} was the last to stop, ${long(rest[0].t)} ago.`;
+  return `<header><h1>${out.join(" ")||"All quiet."}</h1><p>${sub}</p></header>`;}
+function asks(d){if(!d.asks.length)return "";
+  if(d.asks.length>2)return `<div class="asks many">${d.asks.map(a=>`<button class="one ${a.e?"e":""}"><b>${a.w}</b><span>${a.q}</span>${a.c?`<code>${a.c}</code>`:""}<i>${a.t}</i><span class="go" style="color:#1c1505;font-size:12.5px">Open pane</span></button>`).join("")}</div>`;
+  return `<div class="asks">${d.asks.map(a=>`<section class="ask ${a.e?"e":""}"><small>${a.w}<span>${a.t}</span></small><p>${a.q}</p><div>${a.c?`<code>${a.c}</code>`:a.o.map(o=>`<span>${o}</span>`).join("")}<button class="go">Open pane</button></div></section>`).join("")}</div>`;}
+// how much room each lane takes, from roomy to tight
+const ROOM=[{c:112,cn:92,k:60,gap:22,lines:2},{c:80,cn:72,k:54,gap:18,lines:1},{c:42,cn:42,k:31,gap:13,lines:0}];
+function tall(d,m){return 44+d.repos.reduce((h,x)=>h+(x.done.length&&m.lines<2?Math.max(m.c,66):x.kids.length||x.done.length?m.c:m.cn)+x.kids.length*m.k+m.gap,0)+d.away.reduce((h,a)=>h+34+a[1].length*m.k,0);}
+function day(d,m,width,TEXT){const L=56+TEXT+30,X1=width-56-112,X=t=>X1-(X1-L)*Math.min(t,SPAN)/SPAN;let y=44,rows="",g="",defs="",id=0,lanes=[];
+  const lane=(a,name,yy,lead,from)=>{const x0=from??L,segs=hist(name,a,lead);lanes.push({y:yy,segs,up:a.up||SPAN});
+    let o=`<path d="M${x0} ${yy}H${X1}" stroke="#36524c" stroke-width="1.5"/>`;const thick=lead?7:5.5;
+    segs.forEach(([p,q,s])=>{const cur=q==0,x=Math.max(X(p),x0+thick/2),z=X(q)-(cur?0:thick/2);if(z-x<0.5&&!cur)return;
+      if(cur){const gid="g"+id++,xs=Math.min(x,X1-7);defs+=`<linearGradient id="${gid}" gradientUnits="userSpaceOnUse" x1="${xs}" x2="${X1}" y1="0" y2="0"><stop stop-color="${PAST[s]}"/><stop offset="1" stop-color="${C[s]}"/></linearGradient>`;
+        o+=`<path d="M${xs} ${yy}H${X1}" stroke="url(#${gid})" stroke-width="${thick}" stroke-linecap="round"/>`;
+        const run=X1-xs;if(s=="work"&&run>26)o+=`<path class="glide" style="--run:${-(run+16)}px" d="M${xs} ${yy}H${X1}" stroke="#dbe7ff" stroke-opacity=".6" stroke-width="2" stroke-linecap="round" stroke-dasharray="16 ${run}"/>`;}
+      else o+=`<path d="M${x} ${yy}H${Math.max(z,x+.1)}" stroke="${PAST[s]}" stroke-width="${thick}" stroke-linecap="round"/>`;});
+    const c=C[a.s],R=lead?6.5:5;
+    if(a.s=="work"||a.s=="wait"||a.s=="err")o+=`<circle ${a.s=="wait"?'class="beat"':""} cx="${X1}" cy="${yy}" r="${R*2.1}" fill="${c}" opacity=".2"/>`;
+    o+=a.s=="idle"?`<circle cx="${X1}" cy="${yy}" r="${R-1}" fill="#0c1616" stroke="${c}" stroke-width="2"/>`:`<circle cx="${X1}" cy="${yy}" r="${R}" fill="${c}"/>`;return o;};
+  const fork=(up,y0,y1)=>{const x=Math.min(X(up),X1-52);if(up>=SPAN)return [L,""];return [x+34,`<path d="M${x} ${y0}C${x+22} ${y0} ${x+8} ${y1} ${x+34} ${y1}" stroke="#4a6f67" stroke-width="1.5"/>`];};
+  const row=(cls,a,top,h,mid,a1,b1,file)=>`<div class="r ${cls} ${a.s=="idle"?"rest":""}" tabindex="-1" style="top:${top}px;height:${h}px"><div style="width:${TEXT}px;padding-top:${mid-(cls=="c"?(m.lines?13:12):11)}px"><div class="a">${a1}</div>${m.lines?`<div class="b" style="-webkit-line-clamp:${cls=="c"?m.lines:1}">${b1}</div>`:""}</div><span class="st" style="top:${mid-9}px;color:${a.s=="idle"?"#83a098":C[a.s]}">${W[a.s]} ${a.t}</span><span class="acts" style="top:${mid-11}px;right:${width-80-TEXT}px"><button>Open pane</button>${file?"<button>Task file</button>":""}</span></div>`;
+  const kid=(a,yc,name)=>{const mid=m.lines?18:m.k/2,yk=y+mid,[x,f]=yc?fork(a.up,yc,yk):[a.up<SPAN?X(a.up):L,""];g+=f+lane(a,name,yk,false,x);
+    rows+=row("k",a,y,m.k-2,mid,`<b>${a.id}</b><span>${a.ti}</span>${m.lines?"":`<u>${a.act}</u>`}`,`${a.kind} · ${a.act}`,yc);y+=m.k;};
+  d.repos.forEach(x=>{const h=x.done.length&&m.lines<2?Math.max(m.c,66):x.kids.length||x.done.length?m.c:m.cn,mid=m.lines?25:21,yc=y+mid;
+    x.done.forEach(([n,p,q])=>{const a=X(p),b=X(q),w=yc+21;g+=`<path d="M${a} ${yc}C${a+16} ${yc} ${a+6} ${w} ${a+26} ${w}H${b-26}C${b-6} ${w} ${b-16} ${yc} ${b} ${yc}" stroke="#4a6f67" stroke-width="1.5"/><path d="M${a+30} ${w}H${b-30}" stroke="${PAST.work}" stroke-width="5" stroke-linecap="round"/><text x="${(a+b)/2}" y="${w+17}" text-anchor="middle" font-size="11" fill="#668580">${n}</text>`;});
+    g+=lane(x,x.n,yc,true);
+    rows+=row("c",x,y,h-2,mid,`<b>${x.n}</b><span>${x.now}</span>${m.lines?"":`<u>${x.sub}</u>`}`,`${x.kind} · ${x.sub}`);y+=h;
+    [...x.kids].sort((a,b)=>a.up-b.up).forEach(a=>kid(a,yc,a.id));y+=m.gap;});
+  d.away.forEach(([n,list])=>{rows+=`<div class="where" style="top:${y+4}px">On ${n}</div>`;y+=30;list.forEach(a=>kid(a,0,a.id+a.ti));});
+  let ax="";for(let h=Math.ceil((NOW-SPAN)/60);h*60<NOW-14;h++){const x=X(NOW-h*60);ax+=`<path d="M${x} 26V${y}" stroke="#1b2e2b" stroke-width="1"/><text x="${x}" y="14" text-anchor="middle">${h}:00</text>`;}
+  defs+=`<linearGradient id="nl" x1="0" x2="0" y1="0" y2="1"><stop stop-color="#7fd4bf" stop-opacity=".75"/><stop offset="1" stop-color="#7fd4bf" stop-opacity=".08"/></linearGradient>`;
+  ax+=`<rect x="${X1-.5}" y="24" width="1" height="${y-24}" fill="url(#nl)"/><text class="now" x="${X1}" y="14" text-anchor="middle">${clock(0)}</text>`;
+  return {html:`${rows}<svg width="${width}" height="${y+10}" fill="none"><defs>${defs}</defs><g class="axis">${ax}</g>${g}</svg><div class="tip"></div>`,lanes,L,X1};}
+const SIZE={you:[2045,1275],small:[1440,880]};let size="you",scene="now";
+function seg(el,opts,cur,set){el.innerHTML="";opts.forEach(([v,l])=>{const b=document.createElement("button");b.textContent=l;b.setAttribute("aria-pressed",v==cur);b.onclick=()=>{set(v);draw()};el.append(b)})}
+function draw(){const d=S[scene],[w,h]=SIZE[size],fit=Math.min(1,(innerWidth-40)/w,(innerHeight-90)/h),most=Math.max(1,Math.min(1.4,w/1440,h/880));
+  // few agents: large and roomy; more of them: tighter first, then smaller; then it scrolls
+  const head=62+44+28+24+34+(d.asks.length>2?38+36*d.asks.length:d.asks.length?146:0),tries=[[most,0],[most,1],[most,2],[1+(most-1)/2,2],[1,2]];
+  const [grow,at]=tries.find(([g,i])=>head+tall(d,ROOM[i])<=h/g)||tries[tries.length-1],W0=w/grow,m=ROOM[at],p=day(d,m,W0,Math.round(W0*.34));
+  seg(document.getElementById("siz"),[["you","Yours, 2045 × 1275"],["small","1440 × 880"]],size,v=>size=v);
+  seg(document.getElementById("scn"),[["now","All quiet"],["needs","Someone is waiting"],["busy","Busy"],["many","Many agents"]],scene,v=>scene=v);
+  const win=document.getElementById("win"),box=document.getElementById("box"),z=grow*fit;
+  box.style.cssText=`width:${w*fit}px;height:${h*fit}px`;win.style.cssText=`width:${W0}px;height:${h/grow}px;transform:scale(${z})`;
+  win.innerHTML=`<div class="lights"><i></i><i></i><i></i></div><button class="back"><kbd>esc</kbd>Back to panes</button>${sentence(d)}${asks(d)}<div class="day ${m.lines?"":"tight"}">${p.html}</div><div class="hint"><span><kbd>↑ ↓</kbd>Choose</span><span><kbd>↵</kbd>Open pane</span><span><kbd>⌘↵</kbd>Task file</span></div>`;
+  const dayEl=win.querySelector(".day"),tip=win.querySelector(".tip");
+  dayEl.onmousemove=e=>{const b=dayEl.getBoundingClientRect(),x=(e.clientX-b.left)/z,y=(e.clientY-b.top)/z+dayEl.scrollTop,t=(p.X1-x)/(p.X1-p.L)*SPAN,l=p.lanes.find(l=>Math.abs(l.y-y)<13);
+    const s=l&&t>=0&&t<=Math.min(SPAN,l.up)&&l.segs.find(s=>t<=s[0]&&t>=s[1]);tip.style.display=s?"block":"none";
+    if(s){tip.textContent=`${{work:"Worked",wait:"Waited for you",quiet:"No output",err:"Error"}[s[2]]} ${clock(s[0])} to ${s[1]?clock(s[1]):"now"}`;tip.style.left=x+"px";tip.style.top=l.y-12+"px";}};
+  dayEl.onmouseleave=()=>tip.style.display="none";
+  const rs=[...win.querySelectorAll(".r")];pick=i=>{rs.forEach(r=>r.classList.remove("on"));cur=(i+rs.length)%rs.length;rs[cur].classList.add("on");rs[cur].scrollIntoView({block:"nearest"})};cur=-1;if(hover!=null)pick(+hover);}
+let pick,cur=-1;onkeydown=e=>{if(e.key=="ArrowDown"){pick(cur+1);e.preventDefault()}if(e.key=="ArrowUp"){pick(cur<0?-1:cur-1);e.preventDefault()}};
+const q=new URLSearchParams(location.search),hover=q.get("h");size=q.get("w")||size;scene=q.get("s")||scene;onresize=draw;draw();
+</script>
+</body>
+</html>
