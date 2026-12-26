@@ -268,6 +268,13 @@ pub fn fields() -> Vec<Field> {
             false,
         ),
         field(
+            "menu_bar_icon",
+            "Menu bar icon",
+            Page::General,
+            Kind::Bool,
+            false,
+        ),
+        field(
             "sidebar_opacity",
             "Sidebar opacity",
             Page::General,
@@ -327,6 +334,7 @@ fn shown(config: &Config, key: &str) -> String {
         "refresh_ms" => config.refresh_ms.to_string(),
         "mascot_enabled" => config.mascot_enabled.to_string(),
         "mascot" => config.mascot.name().into(),
+        "menu_bar_icon" => config.menu_bar_icon.to_string(),
         "ui_font" => config.ui_font.clone().unwrap_or_default(),
         "ui_font_size" => number(f64::from(config.ui_font_size)),
         "font" => config.font.clone(),
@@ -1301,6 +1309,26 @@ mod tests {
         assert!(Config::default().minimum_contrast);
     }
 
+    /// The icon in the menu bar is there unless Settings takes it away (P5-217).
+    #[test]
+    fn the_menu_bar_icon_is_on_by_default_and_can_be_turned_off_and_on() {
+        let mut draft = Draft::new(Some(FILE.into())).unwrap();
+        assert_eq!(draft.value("menu_bar_icon"), "true");
+        let field = fields()
+            .into_iter()
+            .find(|f| f.key == "menu_bar_icon")
+            .unwrap();
+        assert_eq!(field.label, "Menu bar icon");
+        assert_eq!((field.page, field.kind), (Page::General, Kind::Bool));
+        for on in [false, true] {
+            draft.set("menu_bar_icon", &on.to_string());
+            let (text, restart) = written(&draft);
+            assert!(restart.is_empty(), "{restart:?}");
+            assert_eq!(Config::parse(&text).unwrap().menu_bar_icon, on);
+            draft = Draft::new(Some(text)).unwrap();
+        }
+    }
+
     #[test]
     fn the_refresh_interval_sits_with_the_corral_command_on_agents() {
         let fields = fields();
@@ -1312,7 +1340,7 @@ mod tests {
                 .collect()
         };
         assert_eq!(on(Page::Agents), ["refresh_ms", "corral"]);
-        assert_eq!(on(Page::General).len(), 18);
+        assert_eq!(on(Page::General).len(), 19);
         assert!(!on(Page::General).contains(&"refresh_ms"));
         assert_eq!(
             Page::ALL.map(Page::label),

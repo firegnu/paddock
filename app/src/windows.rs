@@ -12,6 +12,8 @@ use gpui::{
     App, AppContext as _, Bounds, Entity, Focusable, Global, Render, TitlebarOptions, Window,
     WindowBounds, WindowHandle, WindowOptions, px, size,
 };
+use objc2::MainThreadOnly as _;
+use objc2_app_kit::NSApplication;
 
 #[derive(Default)]
 struct Windows {
@@ -33,6 +35,32 @@ pub fn set_main(handle: WindowHandle<PaddockWindow>, cx: &mut App) {
             false
         })
     });
+}
+
+/// The main window, once it is open.
+pub(crate) fn main(cx: &App) -> Option<WindowHandle<PaddockWindow>> {
+    cx.try_global::<Windows>()?.main
+}
+
+/// Brings paddock to the front with `window` first, also when paddock is hidden or the window in
+/// the Dock.
+pub(crate) fn bring_forward(window: &Window, cx: &App) {
+    let Some(native) = crate::window::native_window(window) else {
+        return;
+    };
+    // Outside GPUI's turn: AppKit calls the window back as it changes.
+    cx.spawn(async move |cx| {
+        let app = NSApplication::sharedApplication(native.mtm());
+        if app.isHidden() {
+            app.unhide(None);
+        }
+        if native.isMiniaturized() {
+            native.deminiaturize(None);
+        }
+        cx.update(|cx| cx.activate(true));
+        native.makeKeyAndOrderFront(None);
+    })
+    .detach();
 }
 
 /// Brings `handle`'s window to the front; false when it is gone.

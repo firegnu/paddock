@@ -9,6 +9,8 @@ const FULL: &str = include_str!("icon/paddock.svg");
 /// The stirrup's silhouette alone, a little heavier: the leather slot, the groove and the nails on
 /// the tread are under a pixel at this size and only smudge.
 const SIMPLE: &str = include_str!("icon/paddock-small.svg");
+/// That silhouette without the square, for the menu bar (P5-217).
+const MENU_BAR: &str = include_str!("icon/paddock-menubar.svg");
 /// At this size and below the simpler drawing is used.
 const SMALL: u32 = 32;
 
@@ -16,6 +18,11 @@ const SMALL: u32 = 32;
 /// 824/1024 of the width like Apple's app icon grid.
 pub fn icon(size: u32) -> Vec<u8> {
     render(if size <= SMALL { SIMPLE } else { FULL }, size)
+}
+
+/// The stirrup alone, `size` pixels square, black on nothing: the shape of the menu bar's icon.
+pub fn menu_bar(size: u32) -> Vec<u8> {
+    render(MENU_BAR, size)
 }
 
 fn render(svg: &str, size: u32) -> Vec<u8> {
@@ -97,6 +104,22 @@ mod tests {
         // The simpler tread has no nails: it stays solid black at 32.
         let (x, y) = at(32, 512, 724);
         assert!(is_black(pixel(&icon(32), 32, x, y)), "tread at 32");
+    }
+
+    #[test]
+    fn the_menu_bars_icon_is_the_stirrup_alone() {
+        for size in [16, 32] {
+            let rgba = menu_bar(size);
+            let alpha = |x: u32, y: u32| pixel(&rgba, size, x * size / 16, y * size / 16)[3];
+            // Nothing round it nor inside it; the tread and both arms are there.
+            for (x, y) in [(0, 0), (15, 0), (8, 7)] {
+                assert_eq!(alpha(x, y), 0, "{size}: {x},{y}");
+            }
+            for (x, y) in [(8, 14), (2, 11), (13, 11)] {
+                assert_eq!(alpha(x, y), 255, "{size}: {x},{y}");
+            }
+            assert!(rgba.chunks(4).all(|p| p[..3] == [0, 0, 0]));
+        }
     }
 
     #[test]

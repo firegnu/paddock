@@ -101,7 +101,7 @@ impl WindowSizeSave {
 }
 
 /// GPUI does not expose the native minimum size or miniaturized state.
-fn native_window(window: &Window) -> Option<Retained<NSWindow>> {
+pub(crate) fn native_window(window: &Window) -> Option<Retained<NSWindow>> {
     MainThreadMarker::new()?;
     let handle = HasWindowHandle::window_handle(window).ok()?;
     let RawWindowHandle::AppKit(appkit) = handle.as_raw() else {
@@ -1311,6 +1311,9 @@ pub struct PaddockWindow {
     /// The Overview while it is open, and the task files as last read for it (P5-216).
     overview: Option<overview_page::Open>,
     task_files: crate::overview::Files,
+    /// While the menu bar's panel is open: the tasks whose files were last asked for, and the
+    /// read (P5-217).
+    menubar_titles: Option<(crate::overview::Wanted, Task<()>)>,
     /// The Kanban tab's task dialog while it is open.
     new_task: Option<Entity<TaskDialog>>,
     /// The New Agent panel, kept with what was typed while it is closed, until it starts an agent.
@@ -1410,6 +1413,8 @@ mod ctl;
 mod inbox_panel;
 #[path = "window_join.rs"]
 mod join;
+#[path = "window_menubar.rs"]
+mod menubar_part;
 #[path = "window_motion.rs"]
 mod moving;
 #[path = "window_orbit.rs"]
@@ -1550,6 +1555,7 @@ impl PaddockWindow {
             chooser: Chooser::default(),
             send: None,
             overview: None,
+            menubar_titles: None,
             task_files: Default::default(),
             new_task: None,
             new_agent: None,
@@ -1711,6 +1717,7 @@ impl PaddockWindow {
         // bell too, drawn again only when what they say changed.
         cx.observe_in(sidebar, window, |this, _, window, cx| {
             this.sync_inbox(window, cx);
+            this.tell_menubar(cx);
             if this.popup == Some(Popup::Overview) {
                 cx.notify();
             }
@@ -3566,6 +3573,8 @@ impl PaddockWindow {
     /// (refresh interval, corral command) waits for a restart.
     pub fn apply(&mut self, config: &Config, cx: &mut Context<Self>) {
         crate::voice_ui::apply(config, cx);
+        crate::menubar_item::apply(config, cx);
+        self.tell_menubar(cx);
         self.update_menus(cx);
         let ui = UiFont::from_config(config);
         if UiFont::get(cx) != ui {
@@ -8448,6 +8457,117 @@ esac
             assert_eq!(root.popup, None);
             assert_eq!(root.workspace.active_agent(), Some("p/dev"));
         });
+    }
+
+    /// A row of the menu bar's panel opens its agent's pane, on this Mac and on another machine,
+    /// whatever popup is open; the way to the Overview opens it, and leaves it when it is open
+    /// (P5-217). Without an icon nothing is worked out. In a child process, as the test above.
+    #[gpui::test]
+    fn the_menu_bars_panel_leads_to_panes_and_to_the_overview(cx: &mut gpui::TestAppContext) {
+        const CHILD: &str = "PADDOCK_MENUBAR_TEST";
+        if std::env::var_os(CHILD).is_none() {
+            use std::os::unix::fs::PermissionsExt;
+            let dir = std::env::temp_dir().join(format!("paddock-menubar-{}", std::process::id()));
+            std::fs::create_dir(&dir).unwrap();
+            // Nothing runs here, and the other machine does not answer.
+            for (name, text) in [
+                ("corral", "#!/bin/sh\necho '{\"ok\":true,\"agents\":[]}'\n"),
+                ("ssh", "#!/bin/sh\nexit 255\n"),
+            ] {
+                let path = dir.join(name);
+                std::fs::write(&path, text).unwrap();
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            let result = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "window::tests::the_menu_bars_panel_leads_to_panes_and_to_the_overview",
+                    "--nocapture",
+                ])
+                .env(CHILD, dir.join("corral"))
+                .env("HOME", &dir)
+                .env("XDG_STATE_HOME", dir.join("state"))
+                .env("PATH", &dir)
+                .current_dir(&dir)
+                .output()
+                .unwrap();
+            std::fs::remove_dir_all(&dir).unwrap();
+            assert!(
+                result.status.success(),
+                "{}\n{}",
+                String::from_utf8_lossy(&result.stdout),
+                String::from_utf8_lossy(&result.stderr),
+            );
+            return;
+        }
+        use crate::{menubar::Go, overview::Who};
+        cx.update(|cx| cx.bind_keys(menu::bindings()));
+        let config = Config {
+            mascot_enabled: false,
+            ..Config::parse("[[machines]]\nname = \"box\"\nssh = \"box\"\n").unwrap()
+        };
+        let options = Options {
+            corral: std::env::var(CHILD).unwrap(),
+            ..crate::view::tests::shell_options()
+        };
+        let (root, cx) = cx.add_window_view(|window, cx| {
+            PaddockWindow::new(
+                &config,
+                Theme::from_config(&config).unwrap(),
+                options,
+                NewShell {
+                    program: "/bin/cat".into(),
+                    cwd: "/".into(),
+                    instance: String::new(),
+                    ctl_problem: None,
+                },
+                (Store::skip(None), None),
+                window,
+                cx,
+            )
+        });
+        let go = |go: Go, cx: &mut gpui::VisualTestContext| {
+            root.update_in(cx, |root, window, cx| {
+                root.open_from_menubar(&go, window, cx)
+            });
+            cx.run_until_parked();
+        };
+        let shown = |cx: &mut gpui::VisualTestContext| {
+            root.read_with(cx, |root, _| {
+                let agent = root.workspace.active_agent().map(str::to_owned);
+                (root.popup, root.seats.here(), agent)
+            })
+        };
+        let agent = |machine: Option<&str>, name: &str| {
+            Go::Agent(Who {
+                machine: machine.map(str::to_owned),
+                name: name.into(),
+            })
+        };
+        go(agent(None, "p/dev"), cx);
+        assert_eq!(shown(cx), (None, 0, Some("p/dev".into())));
+        go(Go::Overview, cx);
+        assert_eq!(shown(cx).0, Some(Popup::Overview));
+        for way in [Go::Overview, Go::More] {
+            go(way, cx);
+            assert_eq!(shown(cx).0, Some(Popup::Overview));
+        }
+        go(agent(Some("box"), "w/dev"), cx);
+        assert_eq!(shown(cx), (None, 1, Some("w/dev".into())));
+        // Over the Inbox, and from the other machine back to this one.
+        cx.simulate_keystrokes("cmd-shift-a");
+        assert_eq!(shown(cx).0, Some(Popup::Attention));
+        go(agent(None, "p/dev"), cx);
+        assert_eq!(shown(cx), (None, 0, Some("p/dev".into())));
+        root.update(cx, |root, cx| {
+            // Its pane was there already.
+            assert_eq!(root.workspace.agent_panes().len(), 1);
+            root.tell_menubar(cx);
+            assert!(root.menubar_titles.is_none());
+        });
+        // The machine was removed since the panel listed it.
+        go(agent(Some("gone"), "w/dev"), cx);
+        assert_eq!(shown(cx), (None, 0, Some("p/dev".into())));
     }
 
     #[test]

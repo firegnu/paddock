@@ -185,6 +185,9 @@ pub struct Machine {
 pub struct Sentence {
     pub pieces: Vec<(String, Option<State>)>,
     pub under: String,
+    /// `under` for where those waiting and how many are idle stand beside it anyway: the menu
+    /// bar's panel (P5-217). Empty when nothing is left of it.
+    pub brief: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -511,6 +514,22 @@ fn stretches(segments: &[Segment], until: f64, now: f64) -> Vec<Stretch> {
     stretches
 }
 
+/// The agents of `panel` that run, a tucked voice hub left out, and how each is doing.
+fn running(panel: &Panel, now: f64) -> impl Iterator<Item = (&Agent, State)> {
+    let agents = panel.agents.iter().filter(|a| panel.listed(a));
+    agents.filter_map(move |a| {
+        let status = panel.shown(a, now);
+        Some((a, State::of(status, panel.unread.contains(&a.name))?))
+    })
+}
+
+/// How many of `panel`'s agents wait for the user or are in error, as the page counts them.
+pub fn needs_you(panel: &Panel, now: f64) -> usize {
+    running(panel, now)
+        .filter(|(_, state)| state.tally() == Tally::NeedsYou)
+        .count()
+}
+
 /// A machine's agents as the page reads them.
 struct Source<'a> {
     machine: Option<&'a str>,
@@ -528,13 +547,8 @@ impl Source<'_> {
         }
     }
 
-    /// The agents that run, a tucked voice hub left out, and how each is doing.
     fn agents(&self) -> impl Iterator<Item = (&Agent, State)> {
-        let agents = self.panel.agents.iter().filter(|a| self.panel.listed(a));
-        agents.filter_map(|a| {
-            let status = self.panel.shown(a, self.now);
-            Some((a, State::of(status, self.panel.unread.contains(&a.name))?))
-        })
+        running(self.panel, self.now)
     }
 
     fn age(&self, agent: &Agent) -> Option<f64> {
@@ -850,32 +864,39 @@ fn sentence(all: &[Counted], unread: bool) -> Sentence {
     let last = of(Tally::Idle)
         .filter_map(|one| Some((one.age?, &one.name)))
         .min_by(|(a, _), (b, _)| a.total_cmp(b));
-    let under = if needs > 0 {
+    // What the line under it says apart from `brief`, before it.
+    let nothing = String::new;
+    let (first, brief): (String, String) = if needs > 0 {
         let ages = of(Tally::NeedsYou).filter_map(|one| one.age);
         let longest = ages.max_by(f64::total_cmp).map_or_else(String::new, |age| {
             format!("The longest has waited {}. ", long_time(age))
         });
-        format!("{longest}{} {} idle.", number(idle), be(idle))
+        let idle = format!("{longest}{} {} idle.", number(idle), be(idle));
+        (idle, nothing())
     } else if working > 0 {
-        "No one is waiting for you.".into()
+        (nothing(), "No one is waiting for you.".into())
     } else if unread {
-        "Trying again by itself.".into()
+        (nothing(), "Trying again by itself.".into())
     } else {
         match (all.len(), last) {
-            (0, _) => "No agents are running.".into(),
+            (0, _) => (nothing(), "No agents are running.".into()),
             (1, Some((age, _))) => {
-                format!("One agent, idle. It stopped {} ago.", long_time(age))
+                let stopped = format!("One agent, idle. It stopped {} ago.", long_time(age));
+                (nothing(), stopped)
             }
-            (1, None) => "One agent, idle.".into(),
-            (count, Some((age, name))) => format!(
-                "{} agents, all idle. {name} was the last to stop, {} ago.",
-                number(count),
-                long_time(age)
+            (1, None) => (nothing(), "One agent, idle.".into()),
+            (count, Some((age, name))) => (
+                format!("{} agents, all idle. ", number(count)),
+                format!("{name} was the last to stop, {} ago.", long_time(age)),
             ),
-            (count, None) => format!("{} agents, all idle.", number(count)),
+            (count, None) => (nothing(), format!("{} agents, all idle.", number(count))),
         }
     };
-    Sentence { pieces, under }
+    Sentence {
+        pieces,
+        under: format!("{first}{brief}"),
+        brief,
+    }
 }
 
 /// The Overview of this Mac (`here`, why its corral could not be read, and what its agents have

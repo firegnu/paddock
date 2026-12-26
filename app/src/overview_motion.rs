@@ -405,6 +405,7 @@ mod tests {
             sentence: Sentence {
                 pieces: pieces.collect(),
                 under: String::new(),
+                brief: String::new(),
             },
             machines: vec![Machine {
                 label: String::new(),

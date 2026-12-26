@@ -455,12 +455,15 @@ impl PaddockWindow {
         cx.notify();
     }
 
-    /// `Open pane`: the Inbox closes, the agent's machine comes on show and its pane to the
-    /// front, as a click on its card brings it.
+    /// `Open pane`: the Inbox closes and the agent's pane opens.
     fn open_inbox_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((who, _, _)) = self.inbox_agent(cx) else {
-            return;
-        };
+        if let Some((who, _, _)) = self.inbox_agent(cx) {
+            self.open_pane_of(who, window, cx);
+        }
+    }
+
+    /// `who`'s machine comes on show and its pane to the front, as a click on its card brings it.
+    pub(super) fn open_pane_of(&mut self, who: Who, window: &mut Window, cx: &mut Context<Self>) {
         let Some(seat) = self.machine_seat(who.0.as_deref()) else {
             return;
         };
