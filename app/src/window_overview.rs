@@ -10,9 +10,9 @@ use crate::{
     corral::{Client, NoHistory},
     integrations, kind_icon,
     overview::{self, Ask, Away, Done, Files, Page, Past, Row, SPAN, State, Wanted, Who},
-    overview_motion::{self, Clock, Seen, TAILS, Way},
+    overview_motion::{self, CALM, Clock, Pace, QUICK, Seen, TAILS, Way},
     reduce_motion, voice_ui,
-    voice_wave::{self, Shade, Strip, Wave},
+    voice_wave::{self, Shade, Signals, Strip, Wave},
 };
 use gpui::{
     BorderStyle, ContentMask, FontFeatures, KeyDownEvent, PaintQuad, WeakFocusHandle, fill, quad,
@@ -145,11 +145,15 @@ pub(super) struct Open {
     /// What each machine's agents have done, `None` for this Mac.
     pasts: HashMap<Option<String>, Reading>,
     /// When it was opened, the moment it is drawn at, what it showed last, and the timer that
-    /// has it drawn again.
+    /// has it drawn again: in step with the screen, about how often in a second.
     opened: Instant,
     clock: Clock,
     seen: Seen,
     beat: Option<Task<()>>,
+    pace: Pace,
+    fps: f64,
+    /// When the screen was last asked how often it refreshes in a second, and what it said.
+    screen: Option<(f64, f64)>,
     /// Whether anything but the voice moves, and the voice's wave; none without a voice.
     moves: bool,
     wave: Option<Wave>,
@@ -158,6 +162,26 @@ pub(super) struct Open {
 impl Open {
     fn lit(&self, who: &Who) -> bool {
         self.chosen.as_ref() == Some(who)
+    }
+
+    /// How long to wait before the page is asked for again, or looked at whether it is to be, with
+    /// what the `voice` does now; `None` once it is.
+    fn wait(&self, voice: Option<Signals>) -> Option<f64> {
+        let now = self.opened.elapsed().as_secs_f64();
+        let (mut fps, mut rests) = (self.fps, false);
+        if let (Some(wave), Some(voice)) = (&self.wave, voice) {
+            // Another state is to be seen as soon as if it had been quick all along.
+            if wave.turns(&voice, now) {
+                fps = QUICK;
+            }
+            // Nothing moves but a wave that would look the same: it is only watched.
+            rests = !self.moves && wave.rests(&voice, now);
+        }
+        if rests {
+            return Some(1.0 / CALM);
+        }
+        let left = self.pace.ask(fps) - now;
+        (left > 0.0).then(|| left.min(1.0 / QUICK))
     }
 
     /// How much of what `machine`'s agents did before shows: it comes in, read after the page.
@@ -750,6 +774,9 @@ impl PaddockWindow {
             clock: Clock::default(),
             seen: Seen::default(),
             beat: None,
+            pace: Pace::new(0.0),
+            fps: QUICK,
+            screen: None,
             moves: false,
             wave: None,
         });
@@ -908,7 +935,7 @@ impl PaddockWindow {
 
     /// Moves the page on to this moment, `page` what it shows, and has it drawn again soon if
     /// anything on it moves: one timer for all of it, and none once it is closed.
-    fn beat_overview(&mut self, page: &Page, cx: &mut Context<Self>) {
+    fn beat_overview(&mut self, page: &Page, window: &Window, cx: &mut Context<Self>) {
         let on_show = self.popup == Some(Popup::Overview);
         let voice = voice_ui::signals(cx);
         let Some(open) = &mut self.overview else {
@@ -922,6 +949,12 @@ impl PaddockWindow {
             .is_some_and(|past| past.came.is_some());
         open.clock.tick(now, ready, still);
         open.seen.note(page, now);
+        // Asked now and then only, for the window may go to another screen: it takes a while.
+        if open.screen.is_none_or(|(asked, _)| now - asked > 1.0) {
+            open.screen = Some((now, crate::windows::refreshes(window)));
+        }
+        let hertz = open.screen.map_or(60.0, |(_, hertz)| hertz);
+        open.pace.drawn(now, hertz);
         let lively = !page.asks.is_empty() || page.rows().next().is_some();
         open.moves = open.clock.moves(lively);
         if on_show {
@@ -930,33 +963,34 @@ impl PaddockWindow {
                 (wave, voice) => *wave = voice.map(|voice| Wave::new(&voice, now, still)),
             }
         }
+        let hurries = open.clock.hurries(page, &open.seen)
+            || open.wave.as_ref().is_some_and(Wave::hurries)
+            || open
+                .pasts
+                .values()
+                .any(|past| open.clock.late(past.came) < 1.0);
+        open.fps = if hurries { QUICK } else { CALM };
         if !on_show || !(open.moves || open.wave.is_some()) {
             open.beat = None;
         } else if open.beat.is_none() {
+            // Drawn late, it may be time already: it is asked for all the same.
+            let mut wait = open.wait(voice).unwrap_or(0.0);
             open.beat = Some(cx.spawn(async move |this, cx| {
-                let frame = Duration::from_secs_f64(1.0 / overview_motion::FPS);
                 loop {
-                    cx.background_executor().timer(frame).await;
-                    let drawn = this.update(cx, |this, cx| {
+                    let wait_for = Duration::from_secs_f64(wait);
+                    cx.background_executor().timer(wait_for).await;
+                    let next = this.update(cx, |this, cx| {
                         let voice = voice_ui::signals(cx);
-                        let Some(open) = &mut this.overview else {
-                            return true;
-                        };
-                        // Nothing moves but a wave that would look the same: it is only watched.
-                        let now = open.opened.elapsed().as_secs_f64();
-                        if !open.moves
-                            && let (Some(wave), Some(voice)) = (&open.wave, voice)
-                            && wave.rests(&voice, now)
-                        {
-                            return false;
+                        let open = this.overview.as_mut()?;
+                        let wait = open.wait(voice);
+                        if wait.is_none() {
+                            open.beat = None;
+                            cx.notify();
                         }
-                        open.beat = None;
-                        cx.notify();
-                        true
+                        wait
                     });
-                    if drawn.unwrap_or(true) {
-                        break;
-                    }
+                    let Ok(Some(next)) = next else { break };
+                    wait = next;
                 }
             }));
         }
@@ -1026,7 +1060,7 @@ impl PaddockWindow {
             self.read_pasts(cx);
         }
         let page = self.overview_page(cx);
-        self.beat_overview(&page, cx);
+        self.beat_overview(&page, window, cx);
         let window_size = window.viewport_size().map(f32::from);
         let view = (window_size.width, window_size.height);
         let base = UiFont::get(cx);

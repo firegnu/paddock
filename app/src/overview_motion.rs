@@ -1,15 +1,17 @@
 //! How the Overview moves (DESIGN §13 P5-216), by the approved mock-up's second motion
 //! (`docs/设计稿/P5-216-总览页/day.html`): what each thing shows at a moment, the way a light goes,
 //! and what has just changed. Every number is worked out from the one [`Clock`] the page is drawn
-//! by, so that it is drawn again by one timer alone; with the system's Reduce Motion on the clock
-//! stands still, and all is as it is in the end.
+//! by, so that it is drawn again by one timer alone, which [`Pace`] sets; with the system's Reduce
+//! Motion on the clock stands still, and all is as it is in the end.
 use crate::{
     motion::{Bezier, keyframes},
     overview::{Page, State, Who},
 };
 
-/// The most the page is drawn again in a second for its motion.
-pub const FPS: f64 = 30.0;
+/// How often the page is drawn in a second for its motion: while anything goes fast on it, and
+/// while all that moves is slow.
+pub const QUICK: f64 = 60.0;
+pub const CALM: f64 = 30.0;
 /// The opening waits for what the agents have done this long at the most.
 pub const HOLD: f64 = 0.25;
 
@@ -30,6 +32,8 @@ const AFTER: f64 = 0.032;
 const LAST: usize = 20;
 /// When all of the opening is done.
 const OPENED: f64 = 2.0;
+/// How long a line whose state changed stays lit: the longest a change is to be seen.
+const WASH: f64 = 1.5;
 
 /// The light's tails, one over another: how long, how much each shows, and how thick against the
 /// line it goes along.
@@ -68,6 +72,63 @@ impl Clock {
     /// Whether the page is to be drawn again, `lively` when anything on it moves for good.
     pub fn moves(&self, lively: bool) -> bool {
         self.into().is_some_and(|into| lively || into < OPENED)
+    }
+}
+
+/// Draws the page in step with the screen: at one of its refreshes in so many, always as many, for
+/// it to move evenly on any screen. In the page's seconds.
+#[derive(Debug)]
+pub struct Pace {
+    /// How long the screen shows a picture, and the refresh the page was last drawn at.
+    refresh: f64,
+    drawn: f64,
+}
+
+impl Pace {
+    pub fn new(now: f64) -> Pace {
+        Pace {
+            refresh: 1.0 / 60.0,
+            drawn: now,
+        }
+    }
+
+    /// It is drawn, at `now`, on a screen that refreshes `hertz` times a second: that was a little
+    /// after one of its refreshes.
+    pub fn drawn(&mut self, now: f64, hertz: f64) {
+        self.refresh = 1.0 / hertz;
+        let refreshes = ((now - self.drawn) / self.refresh).round();
+        let due = self.drawn + refreshes * self.refresh;
+        // Later than thought it may just have been held up; earlier, that is where it was.
+        let off = now - due;
+        self.drawn = due + if off < 0.0 { off } else { off * 0.05 };
+    }
+
+    /// How many refreshes there are to a picture for about `fps` of them in a second: rather one
+    /// fewer than too many when it lies between.
+    fn every(&self, fps: f64) -> f64 {
+        (1.0 / (fps * self.refresh) - 0.1).round().max(1.0)
+    }
+
+    /// When to ask for the next picture, for the page to be drawn about `fps` times a second: soon
+    /// after the refresh before the one it is to be drawn at, so that a timer that is late still
+    /// hits that.
+    pub fn ask(&self, fps: f64) -> f64 {
+        self.drawn + (self.every(fps) - 0.75) * self.refresh
+    }
+}
+
+impl Clock {
+    /// Whether anything on `page` goes fast: as it opens, the light to one at work, and what has
+    /// just changed. The rest only breathes, or falls slowly.
+    pub fn hurries(&self, page: &Page, seen: &Seen) -> bool {
+        let Some(into) = self.into() else {
+            return false;
+        };
+        let new = |since: &Option<f64>| self.since(*since, WASH).is_some();
+        into < OPENED
+            || page.rows().any(|row| row.state == State::Working)
+            || seen.agents.iter().any(|(.., changed)| new(changed))
+            || seen.clauses.iter().any(|(_, came)| new(came))
     }
 }
 
@@ -201,7 +262,7 @@ impl Clock {
 
     /// How lit a line whose state changed at `since` still is.
     pub fn wash(&self, since: Option<f64>) -> f32 {
-        self.since(since, 1.5).map_or(0.0, |t| 1.0 - OUT.at(t))
+        self.since(since, WASH).map_or(0.0, |t| 1.0 - OUT.at(t))
     }
 
     /// A part of the sentence that came up at `since`.
@@ -613,5 +674,94 @@ mod tests {
         let mut clock = Clock::default();
         clock.tick(0.3, false, false);
         assert_eq!(clock.began, Some(0.3));
+    }
+
+    /// The refreshes of a screen from `first` on at which the page is drawn, with a draw each
+    /// `late` seconds after its refresh, as the timer asks for them.
+    fn frames(hertz: f64, fps: f64, late: impl Fn(usize) -> f64) -> Vec<usize> {
+        let mut pace = Pace::new(0.0);
+        let mut at = 0;
+        let mut frames = vec![0];
+        for nth in 0..200 {
+            pace.drawn(at as f64 / hertz + late(nth), hertz);
+            // Asked for just before a refresh, it is drawn at that one.
+            at = (pace.ask(fps) * hertz).ceil().max(at as f64 + 1.0) as usize;
+            frames.push(at);
+        }
+        frames
+    }
+
+    #[test]
+    fn it_is_drawn_at_one_refresh_in_so_many_on_any_screen() {
+        for (hertz, fps, every) in [
+            (120.0, QUICK, 2),
+            (120.0, CALM, 4),
+            (60.0, QUICK, 1),
+            (60.0, CALM, 2),
+            (59.94, QUICK, 1),
+            (59.94, CALM, 2),
+            (75.0, QUICK, 1),
+            (75.0, CALM, 2),
+            (100.0, QUICK, 2),
+            (144.0, QUICK, 2),
+            (144.0, CALM, 5),
+        ] {
+            // A little late, and now and then nearly half a refresh.
+            let late = |nth: usize| if nth % 7 == 3 { 0.4 / hertz } else { 0.0003 };
+            let frames = frames(hertz, fps, late);
+            for two in frames.windows(2) {
+                assert_eq!(two[1] - two[0], every, "{fps} at {hertz}");
+            }
+        }
+    }
+
+    #[test]
+    fn it_keeps_step_with_a_screen_a_little_off_its_rate() {
+        // Told 120, it refreshes 119.88 times.
+        let mut pace = Pace::new(0.0);
+        let mut at = 0;
+        for _ in 0..5000 {
+            pace.drawn(f64::from(at) / 119.88 + 0.0002, 120.0);
+            let next = (pace.ask(QUICK) * 119.88).ceil() as i32;
+            assert_eq!(next - at, 2);
+            at = next;
+        }
+    }
+
+    #[test]
+    fn it_goes_over_to_quick_at_once_and_waits_from_the_last_picture() {
+        let mut pace = Pace::new(0.0);
+        pace.drawn(1.0, 120.0);
+        let after = |pace: &Pace, fps| (pace.ask(fps) - 1.0) * 120.0;
+        assert!((after(&pace, CALM) - 3.25).abs() < 0.01);
+        assert!((after(&pace, QUICK) - 1.25).abs() < 0.01);
+        // Drawn in between for something else, it waits from there.
+        pace.drawn(1.0 + 1.0 / 120.0, 120.0);
+        assert!((after(&pace, QUICK) - 2.25).abs() < 0.01);
+    }
+
+    #[test]
+    fn it_hurries_while_anything_goes_fast() {
+        use State::{Idle, Waiting, Working};
+        let a = who(None, "a");
+        let of = |state| page(&[], vec![row(a.clone(), state, "1s")]);
+        let at = |now| Clock {
+            now: Some(now),
+            began: Some(0.0),
+        };
+        let mut seen = Seen::default();
+        seen.note(&of(Idle), 0.0);
+        assert!(at(1.0).hurries(&of(Idle), &seen), "it opens");
+        assert!(!at(9.0).hurries(&of(Idle), &seen));
+        assert!(!at(9.0).hurries(&of(Waiting), &seen));
+        assert!(at(9.0).hurries(&of(Working), &seen), "its light goes");
+        seen.note(&of(Waiting), 9.0);
+        assert!(at(9.5).hurries(&of(Waiting), &seen), "it changed");
+        assert!(!at(12.0).hurries(&of(Waiting), &seen));
+        let still = Clock {
+            now: None,
+            began: Some(0.0),
+        };
+        assert!(!still.hurries(&of(Working), &seen));
     }
 }

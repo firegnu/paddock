@@ -7887,8 +7887,16 @@ impl Render for PaddockWindow {
         let drawn = self.drawn(&panes, growing.map(|(pane, _)| pane), shown);
         let agents = self.sidebar.read(cx).agents();
         let now = now();
+        // Under the Overview the title bar, the sidebar and the panes only keep their room: drawn,
+        // each thing that moves in them would have all of the window drawn again (P5-206). The
+        // right sidebar stays, some of its lists would lose their place.
+        let covered = self.covered(&panes);
         // A tab switched to fades in as it moves over from its side, its size kept (P5-154).
-        let content = self.node(&root, shown, &agents, window, cx);
+        let content = if covered {
+            div().into_any_element()
+        } else {
+            self.node(&root, shown, &agents, window, cx)
+        };
         let content = match self.tab_look() {
             (1.0, _) => content,
             (opacity, shift) => div()
@@ -8033,7 +8041,10 @@ impl Render for PaddockWindow {
             .min_h(px(0.0))
             .flex()
             .flex_row()
-            .child(self.sidebar.clone())
+            .map(|body| match covered {
+                true => body.child(div().flex_shrink_0().w(px(self.sidebar_now(&ui)))),
+                false => body.child(self.sidebar.clone()),
+            })
             .child(cards)
             .children(seams.left_grip.map(|x| self.grip(x, cx)))
             .children(seams.right_grip.map(|x| self.right_grip(x, cx)));
@@ -8048,7 +8059,13 @@ impl Render for PaddockWindow {
         // One closing fades out under the one on show (P5-148a).
         let leaving = self.leaving_layer(window.is_fullscreen(), window, cx);
         let dialog = self.popup_layer(&hidden, window, cx);
-        let (bar, look) = self.title_bar(&agents, now, window.is_fullscreen(), window, cx);
+        let (bar, look) = if covered {
+            let room = div().flex_shrink_0().h(px(height));
+            (room.into_any_element(), None)
+        } else {
+            let (bar, look) = self.title_bar(&agents, now, window.is_fullscreen(), window, cx);
+            (bar.into_any_element(), look)
+        };
         ui.apply(div())
             .relative()
             .size_full()
@@ -8457,6 +8474,109 @@ esac
             assert_eq!(root.popup, None);
             assert_eq!(root.workspace.active_agent(), Some("p/dev"));
         });
+    }
+
+    /// Under the Overview nothing is drawn once it is all there, but a pane that never was
+    /// (P5-206); closing, all is back at once. In a child process, as the test above.
+    #[gpui::test]
+    fn under_the_overview_nothing_is_drawn_once_it_is_all_there(cx: &mut gpui::TestAppContext) {
+        const CHILD: &str = "PADDOCK_COVERED_TEST";
+        if std::env::var_os(CHILD).is_none() {
+            let dir = std::env::temp_dir().join(format!("paddock-covered-{}", std::process::id()));
+            std::fs::create_dir(&dir).unwrap();
+            let result = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "window::tests::under_the_overview_nothing_is_drawn_once_it_is_all_there",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .env("HOME", &dir)
+                .env("XDG_STATE_HOME", dir.join("state"))
+                .env("PATH", "/usr/bin:/bin")
+                .current_dir(&dir)
+                .output()
+                .unwrap();
+            std::fs::remove_dir_all(&dir).unwrap();
+            assert!(
+                result.status.success(),
+                "{}\n{}",
+                String::from_utf8_lossy(&result.stdout),
+                String::from_utf8_lossy(&result.stderr),
+            );
+            return;
+        }
+        cx.update(|cx| cx.bind_keys(menu::bindings()));
+        let config = Config {
+            mascot_enabled: false,
+            ..Config::default()
+        };
+        let options = Options {
+            corral: "/usr/bin/false".into(),
+            ..crate::view::tests::shell_options()
+        };
+        let (root, cx) = cx.add_window_view(|window, cx| {
+            PaddockWindow::new(
+                &config,
+                Theme::from_config(&config).unwrap(),
+                options,
+                NewShell {
+                    program: "/bin/cat".into(),
+                    cwd: "/".into(),
+                    instance: String::new(),
+                    ctl_problem: None,
+                },
+                (Store::skip(None), None),
+                window,
+                cx,
+            )
+        });
+        let draw = |cx: &mut gpui::VisualTestContext| {
+            root.update(cx, |_, cx| cx.notify());
+            cx.run_until_parked();
+        };
+        let covered = |cx: &mut gpui::VisualTestContext| {
+            root.read_with(cx, |root, _| root.covered(&root.workspace.tab().panes()))
+        };
+        draw(cx);
+        assert!(!covered(cx));
+        cx.simulate_keystrokes("cmd-shift-o");
+        let opened = Instant::now();
+        while !covered(cx) {
+            assert!(opened.elapsed() < Duration::from_secs(20), "never covered");
+            std::thread::sleep(Duration::from_millis(20));
+            draw(cx);
+        }
+        // Where a pane is drawn is noted as it is.
+        let pane = root.update(cx, |root, _| {
+            let pane = root.workspace.tab().active;
+            root.spots
+                .borrow_mut()
+                .insert(Spot::Pane(pane), Bounds::default());
+            pane
+        });
+        let noted = |cx: &mut gpui::VisualTestContext| {
+            root.read_with(cx, |root, _| {
+                root.spots.borrow().get(&Spot::Pane(pane)).copied()
+            })
+        };
+        draw(cx);
+        assert_eq!(noted(cx), Some(Bounds::default()));
+        root.update(cx, |root, _| {
+            root.spots.borrow_mut().remove(&Spot::Pane(pane))
+        });
+        assert!(!covered(cx));
+        draw(cx);
+        let drawn = noted(cx).unwrap();
+        assert!(covered(cx) && drawn != Bounds::default());
+        root.update(cx, |root, _| {
+            root.spots
+                .borrow_mut()
+                .insert(Spot::Pane(pane), Bounds::default());
+        });
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_eq!(noted(cx), Some(drawn));
     }
 
     /// A row of the menu bar's panel opens its agent's pane, on this Mac and on another machine,

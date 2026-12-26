@@ -255,6 +255,8 @@ pub struct Wave {
     /// How much of its word shows.
     said: f32,
     phase: f32,
+    /// How loud what it follows was last, and how loud it is with that.
+    told: f32,
     level: f32,
     /// How loud it was, the latest first, and the seconds since that one.
     past: VecDeque<f32>,
@@ -298,6 +300,7 @@ impl Wave {
             rest: 0.0,
             said: 0.0,
             phase: 0.0,
+            told: 0.0,
             level: 0.0,
             past: VecDeque::from(vec![0.0; PAST]),
             since: 0.0,
@@ -331,54 +334,74 @@ impl Wave {
         let dt = gone.min(0.05);
         self.at = now;
         self.still = still;
+        // Until now it went as before.
+        let run = self.look.run;
+        self.look.toward(&self.mood.look(), dt);
+        self.ease(dt);
+        self.phase += if still {
+            0.0
+        } else {
+            dt * (run + self.look.run) / 2.0
+        };
         let mood = self.next(signals, now);
         if mood == Mood::Speaking {
             self.spoke = Some(now);
         }
-        if mood != self.mood {
+        let turned = mood != self.mood;
+        if turned {
             let loud = |mood: Mood| mood.sounds() || mood == Mood::Thinking;
             if mood == Mood::Speaking || loud(mood) && !loud(self.mood) {
                 self.woke = now;
             }
             self.mood = mood;
         }
-        let to = mood.look();
         if still {
-            self.look = to;
+            self.look = mood.look();
             self.ease(f32::INFINITY);
-        } else {
-            self.look.toward(&to, dt);
-            self.ease(dt);
-            self.phase += dt * self.look.run;
         }
-        let heard = match signals.level.filter(|_| mood.sounds()) {
-            Some(level) => level,
-            None if mood == Mood::Speaking => self.babble.at(now),
-            None => 0.0,
+        let told = match signals.level.filter(|_| mood.sounds()) {
+            _ if turned => Some(self.told),
+            None if mood == Mood::Speaking => None,
+            level => Some(level.unwrap_or(0.0)),
         };
-        let before = self.level;
-        let rate = if heard > before { 20.0 } else { 9.0 };
-        toward(&mut self.level, heard, 1.0 - (-gone * rate).exp());
-        self.keep(before, dt);
+        self.keep(told, (now, gone, dt));
     }
 
-    /// Keeps how loud it was in the last `dt` seconds, from `before` to now.
-    fn keep(&mut self, before: f32, dt: f32) {
-        let kept = self.since;
-        self.since += dt;
-        let mut nth = 1.0;
-        while self.since >= 1.0 / KEPT {
-            self.since -= 1.0 / KEPT;
-            let share = ((nth / KEPT - kept) / dt).clamp(0.0, 1.0);
-            self.past.push_front(before + (self.level - before) * share);
-            self.past.truncate(PAST);
-            nth += 1.0;
+    /// Keeps how loud it was in the last `dt` seconds before `now`, `told` or else as a voice goes:
+    /// at the same moments however often it is drawn. Without a picture for longer, `gone`, how
+    /// loud it is has gone on meanwhile, and nothing is kept of that.
+    fn keep(&mut self, told: Option<f32>, (now, gone, dt): (f64, f32, f32)) {
+        let began = now - f64::from(dt);
+        if gone > dt {
+            self.told = told.unwrap_or_else(|| self.babble.at(began));
+            self.follow(self.told, gone - dt);
         }
+        let before = self.told;
+        let mut next = 1.0 / KEPT - self.since;
+        // One due just now is not left for the next picture for a rounding.
+        while next <= dt + 1e-5 {
+            self.told = match told {
+                Some(told) => before + (told - before) * next / dt,
+                None => self.babble.at(began + f64::from(next)),
+            };
+            self.follow(self.told, 1.0 / KEPT);
+            self.past.push_front(self.level);
+            self.past.truncate(PAST);
+            next += 1.0 / KEPT;
+        }
+        self.since = dt - (next - 1.0 / KEPT);
+        self.told = told.unwrap_or(self.told);
+    }
+
+    /// `dt` seconds of `heard`: it comes up faster than it goes.
+    fn follow(&mut self, heard: f32, dt: f32) {
+        let rate = if heard > self.level { 20.0 } else { 9.0 };
+        toward(&mut self.level, heard, 1.0 - (-dt * rate).exp());
     }
 
     /// Whether it would look the same drawn again at `now`: there is no need to.
     pub fn rests(&self, signals: &Signals, now: f64) -> bool {
-        if self.next(signals, now) != self.mood {
+        if self.turns(signals, now) {
             return false;
         }
         if self.still {
@@ -388,10 +411,24 @@ impl Wave {
                 None => false,
             };
         }
-        self.mood == Mood::Muted
-            && now - self.woke > WAKE
-            && self.think < 0.01
-            && self.look.near(&self.mood.look())
+        self.mood == Mood::Muted && self.settled(now)
+    }
+
+    /// Whether it moves fast: with a voice, while it thinks or has just spoken, and on its way from
+    /// one state to another. Its quiet lines only breathe.
+    pub fn hurries(&self) -> bool {
+        let quiet = matches!(self.mood, Mood::Listening | Mood::Muted | Mood::Starting);
+        !(self.still || quiet && self.settled(self.at))
+    }
+
+    /// Whether what goes on is another state than it shows.
+    pub fn turns(&self, signals: &Signals, now: f64) -> bool {
+        self.next(signals, now) != self.mood
+    }
+
+    /// Whether it has come to look like its state, and the light that ran out of it has gone.
+    fn settled(&self, now: f64) -> bool {
+        now - self.woke > WAKE && self.think < 0.01 && self.look.near(&self.mood.look())
     }
 
     pub fn word(&self) -> &'static str {
@@ -791,6 +828,76 @@ mod tests {
         // Anything else goes on moving.
         run(&mut wave, &signals(""), now, 9.0);
         assert!(!wave.rests(&signals(""), now + 9.0));
+    }
+
+    #[test]
+    fn it_hurries_but_for_the_quiet_lines() {
+        for (on, hurries) in [
+            ("s", true),
+            ("h", true),
+            ("t", true),
+            ("m", false),
+            ("l", false),
+            ("", false),
+        ] {
+            let mut wave = Wave::new(&signals(""), 0.0, false);
+            let now = run(&mut wave, &signals(""), 0.0, 3.0);
+            assert!(!wave.hurries());
+            assert_eq!(wave.turns(&signals(on), now), !on.is_empty());
+            let now = run(&mut wave, &signals(on), now, 0.1);
+            assert_eq!(wave.hurries(), !on.is_empty(), "it goes over to {on}");
+            let now = run(&mut wave, &signals(on), now, 4.0);
+            assert_eq!(wave.hurries(), hurries, "{on}");
+            run(&mut wave, &signals(on), now, 0.1);
+        }
+        // Just after it spoke, and with reduced motion.
+        let mut wave = Wave::new(&signals("s"), 0.0, false);
+        let now = run(&mut wave, &signals("s"), 0.0, 1.0);
+        let now = run(&mut wave, &signals(""), now, 2.8);
+        assert!(wave.mood == Mood::Finished && wave.hurries());
+        wave.step(&signals("s"), now, true);
+        assert!(!wave.hurries());
+    }
+
+    /// It is the same wave however often it is drawn.
+    #[test]
+    fn its_speed_and_shape_do_not_depend_on_how_often_it_is_drawn() {
+        let drawn = |rate: u32, told: bool| {
+            let mut wave = Wave::new(&signals(""), 0.0, false);
+            for frame in 1..=rate * 3 {
+                let now = f64::from(frame) / f64::from(rate);
+                let on = match now {
+                    ..0.5 => "",
+                    ..2.4 => "s",
+                    _ => "t",
+                };
+                let level = 0.5 + 0.4 * (now * 9.0).sin() as f32;
+                let signals = Signals {
+                    level: told.then_some(level),
+                    ..signals(on)
+                };
+                wave.step(&signals, now, false);
+                if frame == rate * 2 {
+                    break;
+                }
+            }
+            (wave.past.clone(), wave.phase, wave.strips(600.0))
+        };
+        for told in [false, true] {
+            let (past, phase, strips) = drawn(120, told);
+            for rate in [30, 60] {
+                let (others, other, drawn) = drawn(rate, told);
+                for (a, b) in past.iter().zip(&others) {
+                    assert!((a - b).abs() < 0.02, "{a} {b} at {rate}, told {told}");
+                }
+                assert!((phase - other).abs() < 0.002, "{phase} {other} at {rate}");
+                for (a, b) in strips.iter().zip(&drawn) {
+                    for (a, b) in a.points.iter().zip(&b.points) {
+                        assert!((a.1 - b.1).abs() < 0.5, "{a:?} {b:?} at {rate}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]
