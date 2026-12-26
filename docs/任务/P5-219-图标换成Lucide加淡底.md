@@ -55,3 +55,34 @@
 
 ## 做完
 在本文件末尾追加「## 完成记录」（在你的分支里提交）：做了什么、验证了什么、和样稿不一样的地方、拿主意的地方、没做的事、踩过的坑，各几句话；没有就写「没有」。回复里只写这几样，加上有没有要主控决定的事。命令都在前台跑完，全部做完后，回复最后一行写 DONE。
+
+## 完成记录
+
+**做了什么**
+- 图形放在 `app/assets/icons/`（77 个 SVG，从样稿总表直接取出；声明全文在 `LICENSE-lucide`，来源和改动在 `README.md`）。`footer_icon.rs` 改成读这些 SVG 来画，没有加依赖，用的是已有的 `resvg`。
+- `footer_icon.rs` 的全部图标，看板、侧栏、workspace、delegates 里自己的 SVG，都换成新的，旧图形已删。`changes.rs`、`new_agent_view.rs`、`window.rs`、`window_inbox.rs`、`tab_stack.rs` 里另外各自画的线条图标也一并换了。
+- 当图标用的字换成图标：Changes 标签的 `±`，关闭的 `×`，勾选的 `✓`，设置里的 `−`、`+`。
+- 标准大小 14 改 16，其余按比例；悬停动效都保留。`docs/DESIGN.md` §13 加了 P5-219 一条。
+
+**验证了什么**
+- 受影响模块的现有测试（motion、right_panel、tab_stack、window、sidebar、kanban_view、changes、new_agent、settings、popover、cairn_view）共 315 条全过。跟着图形改了期望值的有两条：停止按下的圆角、左下角菜单按钮的对齐。
+- `cargo clippy --all-targets -- -D warnings`、`cargo fmt --check`、`git diff --check` 通过。全量测试没跑，留给主控。
+- 隔离测试窗口（假 corral、临时 HOME 和 `CORRAL_HOME`、`PADDOCK_NO_ACTIVATE=1`）：深色 `lagoon` 看了 Kanban，浅色 `lagoon-light` 看了 Changes。另外写过一个临时窗口，把每个图标和每个动效的一帧排在一起看，看完已删。截图没有入库。
+
+**和样稿不一样的地方**
+- 分屏动效：样稿的选择器选到了中线和右半；这里照原来的意思，两半向外分开，中线不动。
+- 小于 14 点的图标，线保持 14 点时那么粗；任务里写的是小于 12 点。按 12 点切会让 11.5 点的线比 12.5 点的还粗。
+- 沙箱的锁保留自己原来的填色，不用 17%；开着的锁不填，好区分有没有沙箱。
+
+**拿主意的地方**
+- 总表里没有、但也是旧画法的，从同一版 Lucide 里选：发送和查找上一处 `arrow-up`，查找下一处和下载完成 `arrow-down`，减 `minus`，Changes 的全部收起／展开 `fold-vertical`／`unfold-vertical`、展开中间行 `chevrons-up-down`、单栏 `square-equal`、分支 `git-branch`，开着的锁 `lock-open`，New Agent 里“开在新标签” `panel-top`、开在左边／上边用 `columns-2`／`rows-2` 换填另一半。
+- 加了星的 workspace 用实心星，没加的空心，否则分不出来。收起、没有 agent 的 workspace 原来是顶层实心的图层，现在和别处同一个 `layers`。
+- 为了宽度不变，铃铛胶囊、窄条铃铛和右侧栏标签两边的留白各减 1 点。
+
+**没做的事**
+- 保持原大小的：标签上的 `×`（仍 7.5 点宽）、看板里和圆环对齐的 Loop 图标与箭头、勾选框里的勾、等待列表的勾。
+- 选左右上下分屏的小方框（分屏面板、New Agent 的 Split）是示意图，没换；`⎇`、Slack 频道后的 `→`、`⋯` 是正文里的字，没动。
+- 悬停动效、弹出的菜单、New Agent、Settings、Inbox 没有在真实界面里看，不能用脚本模拟鼠标，要用户实际看。画图标的耗时没有量。
+
+**踩过的坑**
+- GPUI 没有导出圆头、圆角线的类型，改用 `resvg::tiny_skia` 把线变成轮廓再填充；一个图标的线并成一个形状，半透明时交叉处也不会变深。

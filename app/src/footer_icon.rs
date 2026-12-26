@@ -1,18 +1,39 @@
-//! The Agents sidebar's icons, drawn as lines rather than taken from a font, so they all
-//! share one size, one line weight and one centre whatever fonts the system has.
-use gpui::{Bounds, Hsla, IntoElement, PathBuilder, Pixels, Point, Styled, canvas, point, px};
+//! paddock's icons: Lucide's, with a faint tint in their closed parts, and two drawn in its manner
+//! (`assets/icons/`, DESIGN §13 P5-219). Each is drawn from its SVG as shapes rather than as a
+//! picture, so its parts can move (`motion.rs`) and small ones can keep their weight.
+use crate::fonts::UiFont;
+use gpui::{
+    App, Bounds, FillOptions, Hsla, IntoElement, PathBuilder, PathStyle, Pixels, Point, Styled,
+    Window, canvas, point, px,
+};
+use resvg::{
+    tiny_skia::{self, LineCap, LineJoin, PathSegment, Stroke},
+    usvg,
+};
+use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 /// The icons' square, in points, at the base interface size.
-pub const SIZE: f32 = 14.0;
-const LINE: f32 = 1.25;
-/// `Copied`'s heavier line.
-const COPIED_LINE: f32 = 1.4;
+pub const SIZE: f32 = 16.0;
+/// The grid the SVGs are drawn on, and its units in a point of `SIZE`.
+const GRID: f32 = 24.0;
+const UNIT: f32 = GRID / SIZE;
+/// An icon smaller than this, in points at the base interface size, keeps the line it has at this
+/// size, so it looks as heavy as the icons beside it.
+const FULL_WEIGHT: f32 = 14.0;
 /// Where the bell hangs from: it swings about this point.
-const BELL_PIVOT: (f32, f32) = (7.0, 1.8);
-/// Where `Actions` starts drawing, in from its square's left side: its rails' ends.
-pub const ACTIONS_LEFT: f32 = 1.5;
+const BELL_PIVOT: (f32, f32) = (12.0, 3.0);
+/// The middle of the grid, and of `Search`'s lens.
+const CENTRE: (f32, f32) = (12.0, 12.0);
+const LENS: (f32, f32) = (11.0, 11.0);
+/// The radius of `StopAgent`'s corners at rest, and how far in from the grid its sides are.
+const STOP_CORNER: f32 = 2.0;
+const STOP_INSET: f32 = 3.0;
+/// The ends of `Actions`' rails.
+const RAILS: (f32, f32) = (3.0, 21.0);
+/// Where `Actions` starts drawing, in from its square's left side: its rails' round ends.
+pub const ACTIONS_LEFT: f32 = 17.0 / 12.0;
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Icon {
     /// An up and a down arrow side by side.
     Sort,
@@ -22,12 +43,11 @@ pub enum Icon {
     NewAgent,
     /// A terminal window with a `>_` prompt.
     NewShell,
-    /// Three sheets stacked, a plus at the bottom right: New Workspace…, as the workspaces'
-    /// own `LAYERS_PLUS` (`sidebar_workspaces.rs`).
+    /// Three sheets stacked, a plus at the bottom right: New Workspace….
     NewWorkspace,
-    /// A filled square.
+    /// A rounded square: a stop that is not a card's.
     Stop,
-    /// A stroked rounded square, as heavy as `Pause` beside it: a card's Stop….
+    /// The same square: a card's Stop…, which presses in.
     StopAgent,
     /// Two rounded squares, one behind and up to the left of the other: copy.
     Copy,
@@ -35,10 +55,20 @@ pub enum Icon {
     Close,
     /// A plus: a new tab.
     Plus,
-    /// A frame cut into two equal halves, a plus in the right one: split the pane.
+    /// A frame cut into two halves by a seam that stands out of it, the right one tinted: split
+    /// the pane.
     Split,
-    /// A frame cut into two equal halves: a split tab, after its title.
+    /// A frame cut into two equal halves, the right one tinted: a split tab, after its title, and
+    /// split to the right.
     Panes,
+    /// The same cut across, the lower half tinted: split down.
+    Rows,
+    /// `Panes` with the left half tinted: split to the left.
+    LeftPane,
+    /// `Rows` with the upper half tinted: split up.
+    TopPane,
+    /// A frame with a tinted strip along its top: in a new tab.
+    TopStrip,
     /// Arrows to two corners: zoom the pane.
     Zoom,
     /// Arrows in from two corners: restore the zoomed pane.
@@ -50,24 +80,24 @@ pub enum Icon {
     },
     /// A magnifier: the title bar's Search and the command palette's field.
     Search,
-    /// Two sliders: Settings' General page, in its sidebar and the command palette.
+    /// Three sliders: Settings' General page, in its sidebar and the command palette.
     Settings,
     /// A chevron: a command in the command palette.
     Command,
     /// Three sliders: the sidebar's button for its menu of actions.
     Actions,
-    /// A wheel with spokes: Settings in that menu.
+    /// A cogwheel: Settings in that menu.
     Gear,
     /// A tick: a menu item that is on.
     Check,
-    /// A bolder tick: a card's Copy once it has copied.
+    /// The same tick: a card's Copy once it has copied, which grows in.
     Copied,
-    /// A panel with a narrow column of lines on its left: collapse the sidebar. The mirror of
+    /// A panel with a narrow tinted column on its left: collapse the sidebar. The mirror of
     /// `RightSidebar`.
     LeftSidebar,
-    /// A panel with a narrow column of lines on its right: open or close the right sidebar.
+    /// A panel with a narrow tinted column on its right: open or close the right sidebar.
     RightSidebar,
-    /// A plus over a minus: the right sidebar's Changes.
+    /// A page with a plus over a minus: the right sidebar's Changes.
     Changes,
     /// A globe: the right sidebar's Browser.
     Browser,
@@ -79,7 +109,7 @@ pub enum Icon {
     Reload,
     /// A box with an arrow out of its top right corner: open the page in the default browser.
     External,
-    /// Three rounded bars hanging from one line, of different lengths: the right sidebar's Kanban.
+    /// Three bars of different lengths hanging in a frame: the right sidebar's Kanban.
     Kanban,
     /// Three flat stones, one on another, each smaller than the one under it: the right sidebar's
     /// Cairn.
@@ -96,7 +126,7 @@ pub enum Icon {
     Pause,
     /// A triangle pointing right: resume a paused agent, or every agent.
     Resume,
-    /// A round palette with three dots of paint and a thumb hole: Settings' Appearance.
+    /// A palette with its dots of paint: Settings' Appearance.
     Palette,
     /// A robot's head, an aerial on top: Settings' Agents.
     Agent,
@@ -106,20 +136,74 @@ pub enum Icon {
     Machine,
     /// A triangle round an exclamation mark: the config file changed on disk.
     Warning,
-    /// A closed padlock: Settings' Sandbox (DESIGN §13 P5-120).
-    Lock,
-    /// Two nodes joined to a third: Settings' Dispatch (DESIGN §13 P5-161).
+    /// A padlock: Settings' Sandbox (DESIGN §13 P5-120).
+    Lock {
+        open: bool,
+    },
+    /// Two nodes joined to a third under them: Settings' Dispatch (DESIGN §13 P5-161).
     Dispatch,
     /// A speech bubble, its tail at the bottom left: Settings' Chat (DESIGN §13 P5-147).
     Chat,
     /// A sound wave: Settings' Voice (P5-205a).
     Voice,
-    /// A node over three, a line to each: the title bar's Overview (P5-216).
+    /// A tree of lines, two branches from its trunk: the title bar's Overview (P5-216).
     Overview,
+    /// Two arrows round a circle: the Kanban's Loop.
+    Loop,
+    /// A pencil: edit, rename, a draft.
+    Pencil,
+    /// Angle brackets: a worktree, a code block.
+    Brackets,
+    /// Lines, an arrow into the last: queue a draft.
+    Queue,
+    /// A page with a pencil: move a queued task back to a draft.
+    MoveToDraft,
+    /// A dustbin: delete.
+    Bin,
+    /// A struck circle: drop a task.
+    Struck,
+    /// Two links of a chain: a task waits for another.
+    Link,
+    /// A pin: a thing kept at the top.
+    Pin,
+    /// An arrow turning back: undo, bring back.
+    TurnBack,
+    /// An arrow down and into the right: under the one above.
+    Into,
+    /// A star, filled when `on`: a workspace kept at the top.
+    Star {
+        on: bool,
+    },
+    /// A box with an arrow out of its top: put an archived workspace back.
+    PutBack,
+    /// Three sheets stacked: a workspace.
+    Layers,
+    /// Three dots: more.
+    Dots,
+    /// A laptop: This Mac.
+    ThisMac,
+    /// Two units of a rack: another machine.
+    OtherMachine,
+    /// An arrow up: send, start.
+    ArrowUp,
+    /// An arrow down: a finished download.
+    ArrowDown,
+    /// A minus: a stepper's less.
+    Minus,
+    /// Arrows from above and below meeting: fold everything.
+    FoldAll,
+    /// Arrows leaving up and down: unfold everything.
+    UnfoldAll,
+    /// Chevrons up and down: show the lines between.
+    Unfold,
+    /// A square with two lines across: a diff in one column.
+    Unified,
+    /// A branch leaving its line: a git branch.
+    Branch,
 }
 
 /// How far an icon's parts are from where they rest, for its hover motion (`motion.rs`), in the
-/// icon's own points.
+/// icon's own points at `SIZE`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Pose {
     Rest,
@@ -139,15 +223,253 @@ pub enum Pose {
     Slide([f32; 3]),
     /// `Copied`: the tick scaled about the centre.
     Grow(f32),
-    /// `LeftSidebar`, `RightSidebar`: the column's edge and its lines moved right (left when
-    /// negative); `Resume`: the triangle moved right.
+    /// `LeftSidebar`, `RightSidebar`: the column's edge moved right (left when negative), its tint
+    /// stretched after it; `Resume`: the triangle moved right.
     Shift(f32),
     /// `Plus` about its centre, `Search` about the lens: turned clockwise, in degrees.
     Turn(f32),
-    /// `Split`: cut at the seam, each half moved this far out, the plus with the right one.
+    /// `Split`: each half moved this far out from the seam.
     Part(f32),
     /// `Pause`: both bars moved down by this much.
     Dip(f32),
+}
+
+impl Icon {
+    fn svg(self) -> &'static str {
+        match self {
+            Icon::Sort => {
+                include_str!("../assets/icons/arrow-up-down.svg")
+            }
+            Icon::Fold => {
+                include_str!("../assets/icons/square-minus.svg")
+            }
+            Icon::NewAgent => {
+                include_str!("../assets/icons/circle-plus.svg")
+            }
+            Icon::NewShell => {
+                include_str!("../assets/icons/square-terminal.svg")
+            }
+            Icon::NewWorkspace => {
+                include_str!("../assets/icons/layers-plus.svg")
+            }
+            Icon::Stop | Icon::StopAgent => {
+                include_str!("../assets/icons/square.svg")
+            }
+            Icon::Copy => {
+                include_str!("../assets/icons/copy.svg")
+            }
+            Icon::Close => {
+                include_str!("../assets/icons/x.svg")
+            }
+            Icon::Plus => {
+                include_str!("../assets/icons/plus.svg")
+            }
+            Icon::Split => {
+                include_str!("../assets/icons/square-split-horizontal.svg")
+            }
+            Icon::Panes => {
+                include_str!("../assets/icons/columns-2.svg")
+            }
+            Icon::Rows => {
+                include_str!("../assets/icons/rows-2.svg")
+            }
+            Icon::LeftPane => {
+                include_str!("../assets/icons/columns-2-left.svg")
+            }
+            Icon::TopPane => {
+                include_str!("../assets/icons/rows-2-top.svg")
+            }
+            Icon::TopStrip => {
+                include_str!("../assets/icons/panel-top.svg")
+            }
+            Icon::Zoom => {
+                include_str!("../assets/icons/maximize-2.svg")
+            }
+            Icon::Restore => {
+                include_str!("../assets/icons/minimize-2.svg")
+            }
+            Icon::Bell => {
+                include_str!("../assets/icons/bell.svg")
+            }
+            Icon::Ear { muted: false } => {
+                include_str!("../assets/icons/ear.svg")
+            }
+            Icon::Ear { muted: true } => {
+                include_str!("../assets/icons/ear-off.svg")
+            }
+            Icon::Search => {
+                include_str!("../assets/icons/search.svg")
+            }
+            Icon::Settings | Icon::Actions => {
+                include_str!("../assets/icons/sliders.svg")
+            }
+            Icon::Command | Icon::Forward => {
+                include_str!("../assets/icons/chevron-right.svg")
+            }
+            Icon::Gear => {
+                include_str!("../assets/icons/settings.svg")
+            }
+            Icon::Check | Icon::Copied => {
+                include_str!("../assets/icons/check.svg")
+            }
+            Icon::LeftSidebar => {
+                include_str!("../assets/icons/panel-left.svg")
+            }
+            Icon::RightSidebar => {
+                include_str!("../assets/icons/panel-right.svg")
+            }
+            Icon::Changes => {
+                include_str!("../assets/icons/file-diff.svg")
+            }
+            Icon::Browser => {
+                include_str!("../assets/icons/globe.svg")
+            }
+            Icon::Back => {
+                include_str!("../assets/icons/chevron-left.svg")
+            }
+            Icon::Reload => {
+                include_str!("../assets/icons/rotate-cw.svg")
+            }
+            Icon::External => {
+                include_str!("../assets/icons/external-link.svg")
+            }
+            Icon::Kanban => {
+                include_str!("../assets/icons/square-kanban.svg")
+            }
+            Icon::Cairn => {
+                include_str!("../assets/icons/cairn.svg")
+            }
+            Icon::Document => {
+                include_str!("../assets/icons/file-text.svg")
+            }
+            Icon::Folder => {
+                include_str!("../assets/icons/folder.svg")
+            }
+            Icon::Down => {
+                include_str!("../assets/icons/chevron-down.svg")
+            }
+            Icon::Up => {
+                include_str!("../assets/icons/chevron-up.svg")
+            }
+            Icon::Pause => {
+                include_str!("../assets/icons/pause.svg")
+            }
+            Icon::Resume => {
+                include_str!("../assets/icons/play.svg")
+            }
+            Icon::Palette => {
+                include_str!("../assets/icons/palette.svg")
+            }
+            Icon::Agent => {
+                include_str!("../assets/icons/bot.svg")
+            }
+            Icon::Pulse => {
+                include_str!("../assets/icons/activity.svg")
+            }
+            Icon::Machine => {
+                include_str!("../assets/icons/monitor.svg")
+            }
+            Icon::Warning => {
+                include_str!("../assets/icons/triangle-alert.svg")
+            }
+            Icon::Lock { open: false } => {
+                include_str!("../assets/icons/lock.svg")
+            }
+            Icon::Lock { open: true } => {
+                include_str!("../assets/icons/lock-open.svg")
+            }
+            Icon::Dispatch => {
+                include_str!("../assets/icons/git-fork.svg")
+            }
+            Icon::Chat => {
+                include_str!("../assets/icons/message-circle.svg")
+            }
+            Icon::Voice => {
+                include_str!("../assets/icons/audio-lines.svg")
+            }
+            Icon::Overview => {
+                include_str!("../assets/icons/list-tree.svg")
+            }
+            Icon::Loop => {
+                include_str!("../assets/icons/refresh-cw.svg")
+            }
+            Icon::Pencil => {
+                include_str!("../assets/icons/pencil.svg")
+            }
+            Icon::Brackets => {
+                include_str!("../assets/icons/code.svg")
+            }
+            Icon::Queue => {
+                include_str!("../assets/icons/list-end.svg")
+            }
+            Icon::MoveToDraft => {
+                include_str!("../assets/icons/file-pen.svg")
+            }
+            Icon::Bin => {
+                include_str!("../assets/icons/trash-2.svg")
+            }
+            Icon::Struck => {
+                include_str!("../assets/icons/ban.svg")
+            }
+            Icon::Link => {
+                include_str!("../assets/icons/link.svg")
+            }
+            Icon::Pin => {
+                include_str!("../assets/icons/pin.svg")
+            }
+            Icon::TurnBack => {
+                include_str!("../assets/icons/undo-2.svg")
+            }
+            Icon::Into => {
+                include_str!("../assets/icons/corner-down-right.svg")
+            }
+            Icon::Star { on: false } => {
+                include_str!("../assets/icons/star.svg")
+            }
+            Icon::Star { on: true } => {
+                include_str!("../assets/icons/star-on.svg")
+            }
+            Icon::PutBack => {
+                include_str!("../assets/icons/archive-restore.svg")
+            }
+            Icon::Layers => {
+                include_str!("../assets/icons/layers.svg")
+            }
+            Icon::Dots => {
+                include_str!("../assets/icons/ellipsis.svg")
+            }
+            Icon::ThisMac => {
+                include_str!("../assets/icons/laptop.svg")
+            }
+            Icon::OtherMachine => {
+                include_str!("../assets/icons/server.svg")
+            }
+            Icon::ArrowUp => {
+                include_str!("../assets/icons/arrow-up.svg")
+            }
+            Icon::ArrowDown => {
+                include_str!("../assets/icons/arrow-down.svg")
+            }
+            Icon::Minus => {
+                include_str!("../assets/icons/minus.svg")
+            }
+            Icon::FoldAll => {
+                include_str!("../assets/icons/fold-vertical.svg")
+            }
+            Icon::UnfoldAll => {
+                include_str!("../assets/icons/unfold-vertical.svg")
+            }
+            Icon::Unfold => {
+                include_str!("../assets/icons/chevrons-up-down.svg")
+            }
+            Icon::Unified => {
+                include_str!("../assets/icons/square-equal.svg")
+            }
+            Icon::Branch => {
+                include_str!("../assets/icons/git-branch.svg")
+            }
+        }
+    }
 }
 
 /// `icon` in `color`, `SIZE` points square times `scale` (the interface size over the base).
@@ -157,784 +479,295 @@ pub fn icon(icon: Icon, color: Hsla, scale: f32) -> impl IntoElement {
 
 /// `icon` as [`icon`] draws it, its parts moved as `pose` says.
 pub fn posed(icon: Icon, pose: Pose, color: Hsla, scale: f32) -> impl IntoElement {
+    let size = px(SIZE * scale);
     canvas(
         |_, _, _| {},
-        move |bounds, _, window, _| {
-            for path in shapes(icon, pose, bounds, scale) {
-                if let Ok(path) = path.build() {
-                    window.paint_path(path, color);
-                }
-            }
-        },
+        move |bounds, _, window, cx| paint(icon, pose, 0.0, color, None, bounds, window, cx),
     )
     .flex_shrink_0()
-    .size(px(SIZE * scale))
+    .size(size)
 }
 
-/// The paths for `icon` in `pose`, laid out in `bounds`; coordinates are drawn for `SIZE` and
-/// multiplied by `scale`.
-fn shapes(icon: Icon, pose: Pose, bounds: Bounds<Pixels>, scale: f32) -> Vec<PathBuilder> {
-    let at =
-        |x: f32, y: f32| -> Point<Pixels> { bounds.origin + point(px(x * scale), px(y * scale)) };
-    let stroke = || PathBuilder::stroke(px(LINE * scale));
-    match icon {
-        Icon::Sort => {
-            let mut up = stroke();
-            up.move_to(at(4.5, 12.0));
-            up.line_to(at(4.5, 2.5));
-            up.move_to(at(2.0, 5.0));
-            up.line_to(at(4.5, 2.5));
-            up.line_to(at(7.0, 5.0));
-            let mut down = stroke();
-            down.move_to(at(9.5, 2.0));
-            down.line_to(at(9.5, 11.5));
-            down.move_to(at(7.0, 9.0));
-            down.line_to(at(9.5, 11.5));
-            down.line_to(at(12.0, 9.0));
-            vec![up, down]
-        }
-        Icon::Fold => {
-            let mut frame = stroke();
-            rounded_rect(&mut frame, at(1.5, 1.5), at(12.5, 12.5), 2.5 * scale);
-            let mut bar = stroke();
-            bar.move_to(at(4.5, 7.0));
-            bar.line_to(at(9.5, 7.0));
-            vec![frame, bar]
-        }
-        Icon::NewAgent => {
-            let mut ring = stroke();
-            let r = px(5.75 * scale);
-            ring.move_to(at(12.75, 7.0));
-            ring.arc_to(point(r, r), px(0.0), false, true, at(1.25, 7.0));
-            ring.arc_to(point(r, r), px(0.0), false, true, at(12.75, 7.0));
-            ring.close();
-            let mut plus = stroke();
-            plus.move_to(at(4.25, 7.0));
-            plus.line_to(at(9.75, 7.0));
-            plus.move_to(at(7.0, 4.25));
-            plus.line_to(at(7.0, 9.75));
-            vec![ring, plus]
-        }
-        Icon::NewShell => {
-            let mut frame = stroke();
-            rounded_rect(&mut frame, at(1.0, 2.0), at(13.0, 12.0), 2.0 * scale);
-            let mut prompt = stroke();
-            prompt.move_to(at(3.75, 5.0));
-            prompt.line_to(at(6.0, 7.0));
-            prompt.line_to(at(3.75, 9.0));
-            prompt.move_to(at(7.25, 9.25));
-            prompt.line_to(at(10.5, 9.25));
-            vec![frame, prompt]
-        }
-        Icon::NewWorkspace => {
-            // Three sheets, the lower two only on their left, where the plus leaves room.
-            let mut sheets = stroke();
-            sheets.move_to(at(6.5, 1.0));
-            sheets.line_to(at(12.0, 3.75));
-            sheets.line_to(at(6.5, 6.5));
-            sheets.line_to(at(1.0, 3.75));
-            sheets.close();
-            sheets.move_to(at(1.0, 6.75));
-            sheets.line_to(at(6.5, 9.5));
-            sheets.move_to(at(1.0, 9.75));
-            sheets.line_to(at(6.5, 12.5));
-            let mut plus = stroke();
-            plus.move_to(at(11.0, 8.25));
-            plus.line_to(at(11.0, 12.75));
-            plus.move_to(at(8.75, 10.5));
-            plus.line_to(at(13.25, 10.5));
-            vec![sheets, plus]
-        }
-        Icon::Stop => {
-            let mut square = PathBuilder::fill();
-            rounded_rect(&mut square, at(3.0, 3.0), at(11.0, 11.0), 1.5 * scale);
-            vec![square]
-        }
-        Icon::StopAgent => {
-            let (size, radius) = match pose {
-                Pose::Press { scale, radius } => (scale, radius),
-                _ => (1.0, 2.5),
-            };
-            let (min, max) = (7.0 - 4.25 * size, 7.0 + 4.25 * size);
-            let mut square = stroke();
-            rounded_rect(
-                &mut square,
-                at(min, min),
-                at(max, max),
-                radius * size * scale,
-            );
-            vec![square]
-        }
-        Icon::Copy => {
-            let nudge = match pose {
-                Pose::Nudge(by) => by,
-                _ => 0.0,
-            };
-            let (min, max) = (4.75 - nudge, 12.5 - nudge);
-            let mut front = stroke();
-            rounded_rect(&mut front, at(min, min), at(max, max), 1.75 * scale);
-            // Only the back one's top and left show, round its corner.
-            let mut back = stroke();
-            let r = px(1.75 * scale);
-            let radii = point(r, r);
-            back.move_to(at(3.25, 9.25));
-            back.arc_to(radii, px(0.0), false, true, at(1.5, 7.5));
-            back.line_to(at(1.5, 3.25));
-            back.arc_to(radii, px(0.0), false, true, at(3.25, 1.5));
-            back.line_to(at(7.5, 1.5));
-            back.arc_to(radii, px(0.0), false, true, at(9.25, 3.25));
-            vec![front, back]
-        }
-        Icon::Close => {
-            let mut cross = stroke();
-            cross.move_to(at(3.5, 3.5));
-            cross.line_to(at(10.5, 10.5));
-            cross.move_to(at(10.5, 3.5));
-            cross.line_to(at(3.5, 10.5));
-            vec![cross]
-        }
-        Icon::Plus => {
-            let turn = match pose {
-                Pose::Turn(degrees) => degrees,
-                _ => 0.0,
-            };
-            let at = |x, y| {
-                let (x, y) = turned(turn, (7.0, 7.0), x, y);
-                at(x, y)
-            };
-            let mut plus = stroke();
-            plus.move_to(at(7.0, 2.5));
-            plus.line_to(at(7.0, 11.5));
-            plus.move_to(at(2.5, 7.0));
-            plus.line_to(at(11.5, 7.0));
-            vec![plus]
-        }
-        Icon::Overview => {
-            let mut lines = stroke();
-            lines.move_to(at(7.0, 4.75));
-            lines.line_to(at(7.0, 9.25));
-            lines.move_to(at(2.75, 9.25));
-            lines.line_to(at(2.75, 7.0));
-            lines.line_to(at(11.25, 7.0));
-            lines.line_to(at(11.25, 9.25));
-            let mut nodes = stroke();
-            rounded_rect(&mut nodes, at(5.25, 1.5), at(8.75, 4.75), scale);
-            for x in [2.75, 7.0, 11.25] {
-                rounded_rect(
-                    &mut nodes,
-                    at(x - 1.4, 9.25),
-                    at(x + 1.4, 12.25),
-                    0.9 * scale,
-                );
-            }
-            vec![lines, nodes]
-        }
-        Icon::Split => {
-            let by = match pose {
-                Pose::Part(by) => by,
-                _ => 0.0,
-            };
-            let mut plus = stroke();
-            plus.move_to(at(10.0 + by, 5.5));
-            plus.line_to(at(10.0 + by, 8.5));
-            plus.move_to(at(8.5 + by, 7.0));
-            plus.line_to(at(11.5 + by, 7.0));
-            if by == 0.0 {
-                let mut frame = stroke();
-                rounded_rect(&mut frame, at(1.0, 2.0), at(13.0, 12.0), 2.0 * scale);
-                let mut seam = stroke();
-                seam.move_to(at(7.0, 2.0));
-                seam.line_to(at(7.0, 12.0));
-                return vec![frame, seam, plus];
-            }
-            // Parted, each half of the frame is closed along its own side of the seam.
-            let r = px(2.0 * scale);
-            let radii = point(r, r);
-            let mut left = stroke();
-            left.move_to(at(7.0 - by, 2.0));
-            left.line_to(at(3.0 - by, 2.0));
-            left.arc_to(radii, px(0.0), false, false, at(1.0 - by, 4.0));
-            left.line_to(at(1.0 - by, 10.0));
-            left.arc_to(radii, px(0.0), false, false, at(3.0 - by, 12.0));
-            left.line_to(at(7.0 - by, 12.0));
-            left.close();
-            let mut right = stroke();
-            right.move_to(at(7.0 + by, 2.0));
-            right.line_to(at(11.0 + by, 2.0));
-            right.arc_to(radii, px(0.0), false, true, at(13.0 + by, 4.0));
-            right.line_to(at(13.0 + by, 10.0));
-            right.arc_to(radii, px(0.0), false, true, at(11.0 + by, 12.0));
-            right.line_to(at(7.0 + by, 12.0));
-            right.close();
-            vec![left, right, plus]
-        }
-        Icon::Panes => {
-            let mut frame = stroke();
-            rounded_rect(&mut frame, at(1.0, 2.0), at(13.0, 12.0), 2.0 * scale);
-            let mut seam = stroke();
-            seam.move_to(at(7.0, 2.0));
-            seam.line_to(at(7.0, 12.0));
-            vec![frame, seam]
-        }
-        Icon::Zoom => {
-            let mut arrows = stroke();
-            arrows.move_to(at(8.5, 2.5));
-            arrows.line_to(at(11.5, 2.5));
-            arrows.line_to(at(11.5, 5.5));
-            arrows.move_to(at(11.5, 2.5));
-            arrows.line_to(at(8.0, 6.0));
-            arrows.move_to(at(5.5, 11.5));
-            arrows.line_to(at(2.5, 11.5));
-            arrows.line_to(at(2.5, 8.5));
-            arrows.move_to(at(2.5, 11.5));
-            arrows.line_to(at(6.0, 8.0));
-            vec![arrows]
-        }
-        Icon::Restore => {
-            let mut arrows = stroke();
-            arrows.move_to(at(8.0, 3.0));
-            arrows.line_to(at(8.0, 6.0));
-            arrows.line_to(at(11.0, 6.0));
-            arrows.move_to(at(8.0, 6.0));
-            arrows.line_to(at(11.5, 2.5));
-            arrows.move_to(at(6.0, 11.0));
-            arrows.line_to(at(6.0, 8.0));
-            arrows.line_to(at(3.0, 8.0));
-            arrows.move_to(at(6.0, 8.0));
-            arrows.line_to(at(2.5, 11.5));
-            vec![arrows]
-        }
-        Icon::Bell => {
-            let (body, clapper_turn) = match pose {
-                Pose::Swing { body, clapper } => (body, clapper),
-                _ => (0.0, 0.0),
-            };
-            // A point turned clockwise by `degrees` about the top, where the bell hangs.
-            let turned = |degrees: f32, x: f32, y: f32| {
-                let (sin, cos) = degrees.to_radians().sin_cos();
-                let (dx, dy) = (x - BELL_PIVOT.0, y - BELL_PIVOT.1);
-                at(
-                    BELL_PIVOT.0 + dx * cos - dy * sin,
-                    BELL_PIVOT.1 + dx * sin + dy * cos,
-                )
-            };
-            let at = |x, y| turned(body, x, y);
-            let mut bell = stroke();
-            let r = px(3.5 * scale);
-            bell.move_to(at(3.5, 9.0));
-            bell.line_to(at(3.5, 6.0));
-            bell.arc_to(point(r, r), px(0.0), false, true, at(10.5, 6.0));
-            bell.line_to(at(10.5, 9.0));
-            bell.line_to(at(11.75, 10.25));
-            bell.line_to(at(2.25, 10.25));
-            bell.close();
-            let mut clapper = stroke();
-            clapper.move_to(turned(clapper_turn, 5.75, 12.0));
-            clapper.line_to(turned(clapper_turn, 8.25, 12.0));
-            vec![bell, clapper]
-        }
-        Icon::Ear { muted } => {
-            let mut ear = stroke();
-            let radius = |r| point(px(r * scale), px(r * scale));
-            ear.move_to(at(3.5, 5.0));
-            ear.arc_to(radius(3.75), px(0.0), false, true, at(11.0, 5.0));
-            ear.cubic_bezier_to(at(7.5, 10.75), at(11.0, 8.5), at(7.5, 8.5));
-            ear.arc_to(radius(2.0), px(0.0), false, true, at(3.5, 10.75));
-            ear.move_to(at(8.75, 5.0));
-            ear.arc_to(radius(1.5), px(0.0), false, false, at(5.75, 5.0));
-            ear.line_to(at(5.75, 5.5));
-            ear.arc_to(radius(1.25), px(0.0), false, true, at(5.75, 8.0));
-            if muted {
-                ear.move_to(at(1.75, 1.75));
-                ear.line_to(at(12.25, 12.25));
-            }
-            vec![ear]
-        }
-        Icon::Search => {
-            let tilt = match pose {
-                Pose::Turn(degrees) => degrees,
-                _ => 0.0,
-            };
-            // Turned about the lens's centre, which leaves the lens where it is.
-            let handle_at = |x, y| {
-                let (x, y) = turned(tilt, (6.0, 6.0), x, y);
-                at(x, y)
-            };
-            let mut lens = stroke();
-            circle(&mut lens, at(6.0, 6.0), 4.25 * scale);
-            let mut handle = stroke();
-            handle.move_to(handle_at(9.25, 9.25));
-            handle.line_to(handle_at(12.5, 12.5));
-            vec![lens, handle]
-        }
-        Icon::Settings => {
-            let mut rails = stroke();
-            rails.move_to(at(1.5, 4.5));
-            rails.line_to(at(7.25, 4.5));
-            rails.move_to(at(10.75, 4.5));
-            rails.line_to(at(12.5, 4.5));
-            rails.move_to(at(1.5, 9.5));
-            rails.line_to(at(3.25, 9.5));
-            rails.move_to(at(6.75, 9.5));
-            rails.line_to(at(12.5, 9.5));
-            let mut upper = stroke();
-            circle(&mut upper, at(9.0, 4.5), 1.75 * scale);
-            let mut lower = stroke();
-            circle(&mut lower, at(5.0, 9.5), 1.75 * scale);
-            vec![rails, upper, lower]
-        }
-        Icon::Command => {
-            let mut chevron = stroke();
-            chevron.move_to(at(5.5, 3.5));
-            chevron.line_to(at(9.0, 7.0));
-            chevron.line_to(at(5.5, 10.5));
-            vec![chevron]
-        }
-        Icon::Actions => {
-            let slide = match pose {
-                Pose::Slide(by) => by,
-                _ => [0.0; 3],
-            };
-            let mut paths = Vec::new();
-            // The rail breaks wherever its knob is, so the knob always covers it.
-            for ((y, knob), by) in [(3.5, 4.5), (7.0, 9.5), (10.5, 6.0)].into_iter().zip(slide) {
-                let knob = knob + by;
-                let mut rail = stroke();
-                rail.move_to(at(ACTIONS_LEFT, y));
-                rail.line_to(at(knob - 1.5, y));
-                rail.move_to(at(knob + 1.5, y));
-                rail.line_to(at(12.5, y));
-                let mut ring = stroke();
-                circle(&mut ring, at(knob, y), 1.5 * scale);
-                paths.extend([rail, ring]);
-            }
-            paths
-        }
-        Icon::Gear => {
-            let mut hub = stroke();
-            circle(&mut hub, at(7.0, 7.0), 2.0 * scale);
-            let mut spokes = stroke();
-            for ((x0, y0), (x1, y1)) in [
-                ((7.0, 1.2), (7.0, 2.8)),
-                ((7.0, 11.2), (7.0, 12.8)),
-                ((1.2, 7.0), (2.8, 7.0)),
-                ((11.2, 7.0), (12.8, 7.0)),
-                ((2.9, 2.9), (4.0, 4.0)),
-                ((10.0, 10.0), (11.1, 11.1)),
-                ((2.9, 11.1), (4.0, 10.0)),
-                ((10.0, 4.0), (11.1, 2.9)),
-            ] {
-                spokes.move_to(at(x0, y0));
-                spokes.line_to(at(x1, y1));
-            }
-            vec![hub, spokes]
-        }
-        Icon::Check => {
-            let mut tick = stroke();
-            tick.move_to(at(3.0, 7.5));
-            tick.line_to(at(5.75, 10.25));
-            tick.line_to(at(11.0, 4.0));
-            vec![tick]
-        }
-        Icon::Copied => {
-            let grow = match pose {
-                Pose::Grow(by) => by,
-                _ => 1.0,
-            };
-            let at = |x: f32, y: f32| at(7.0 + (x - 7.0) * grow, 7.0 + (y - 7.0) * grow);
-            let mut tick = PathBuilder::stroke(px(COPIED_LINE * grow * scale));
-            tick.move_to(at(3.0, 7.4));
-            tick.line_to(at(5.6, 10.0));
-            tick.line_to(at(11.0, 4.4));
-            vec![tick]
-        }
-        Icon::LeftSidebar | Icon::RightSidebar => {
-            // The column's edge, and its lines across the middle of it.
-            let (edge, from, to) = match icon {
-                Icon::LeftSidebar => (5.0, 2.0, 4.0),
-                _ => (9.0, 10.0, 12.0),
-            };
-            // Moved toward the frame, the lines go no further than they rest next to it (2, or 12
-            // on the right) and shorten instead, so they stay inside it.
-            let (edge, from, to) = match pose {
-                Pose::Shift(by) => (edge + by, (from + by).max(2.0), (to + by).min(12.0)),
-                _ => (edge, from, to),
-            };
-            let mut frame = stroke();
-            rounded_rect(&mut frame, at(1.0, 2.0), at(13.0, 12.0), 2.0 * scale);
-            let mut side = stroke();
-            side.move_to(at(edge, 2.0));
-            side.line_to(at(edge, 12.0));
-            let mut lines = stroke();
-            for y in [5.0, 7.0, 9.0] {
-                lines.move_to(at(from, y));
-                lines.line_to(at(to, y));
-            }
-            vec![frame, side, lines]
-        }
-        Icon::Changes => {
-            let mut plus = stroke();
-            plus.move_to(at(7.0, 1.75));
-            plus.line_to(at(7.0, 7.25));
-            plus.move_to(at(4.25, 4.5));
-            plus.line_to(at(9.75, 4.5));
-            let mut minus = stroke();
-            minus.move_to(at(4.25, 10.75));
-            minus.line_to(at(9.75, 10.75));
-            vec![plus, minus]
-        }
-        Icon::Browser => {
-            let mut ring = stroke();
-            circle(&mut ring, at(7.0, 7.0), 5.5 * scale);
-            let mut meridian = stroke();
-            let radii = point(px(2.5 * scale), px(5.5 * scale));
-            meridian.move_to(at(7.0, 1.5));
-            meridian.arc_to(radii, px(0.0), false, true, at(7.0, 12.5));
-            meridian.arc_to(radii, px(0.0), false, true, at(7.0, 1.5));
-            meridian.close();
-            let mut equator = stroke();
-            equator.move_to(at(1.5, 7.0));
-            equator.line_to(at(12.5, 7.0));
-            vec![ring, meridian, equator]
-        }
-        Icon::Back | Icon::Forward => {
-            let (tip, end) = match icon {
-                Icon::Back => (4.25, 8.75),
-                _ => (9.75, 5.25),
-            };
-            let mut chevron = stroke();
-            chevron.move_to(at(end, 2.5));
-            chevron.line_to(at(tip, 7.0));
-            chevron.line_to(at(end, 11.5));
-            vec![chevron]
-        }
-        Icon::Reload => {
-            // Round from the right, clockwise, almost all the way.
-            let mut arc = stroke();
-            let r = px(4.67 * scale);
-            arc.move_to(at(11.67, 7.0));
-            arc.arc_to(point(r, r), px(0.0), true, true, at(10.27, 3.68));
-            let mut head = stroke();
-            head.move_to(at(11.67, 2.1));
-            head.line_to(at(11.67, 4.9));
-            head.line_to(at(8.87, 4.9));
-            vec![arc, head]
-        }
-        Icon::External => {
-            let mut arrow = stroke();
-            arrow.move_to(at(8.15, 1.75));
-            arrow.line_to(at(12.25, 1.75));
-            arrow.line_to(at(12.25, 5.85));
-            arrow.move_to(at(12.25, 1.75));
-            arrow.line_to(at(7.0, 7.0));
-            // The box, open where the arrow leaves it.
-            let mut open = stroke();
-            let r = px(1.15 * scale);
-            let radii = point(r, r);
-            open.move_to(at(10.5, 8.75));
-            open.line_to(at(10.5, 11.1));
-            open.arc_to(radii, px(0.0), false, true, at(9.35, 12.25));
-            open.line_to(at(2.9, 12.25));
-            open.arc_to(radii, px(0.0), false, true, at(1.75, 11.1));
-            open.line_to(at(1.75, 4.65));
-            open.arc_to(radii, px(0.0), false, true, at(2.9, 3.5));
-            open.line_to(at(5.25, 3.5));
-            vec![arrow, open]
-        }
-        Icon::Kanban => [12.25, 8.75, 10.5]
-            .into_iter()
-            .enumerate()
-            .map(|(i, bottom)| {
-                let left = 1.4 + i as f32 * 4.08;
-                let mut bar = stroke();
-                rounded_rect(
-                    &mut bar,
-                    at(left, 1.75),
-                    at(left + 3.03, bottom),
-                    0.93 * scale,
-                );
-                bar
-            })
-            .collect(),
-        Icon::Cairn => [(10.85, 5.37, 1.87), (6.65, 3.73, 1.75), (2.8, 2.22, 1.52)]
-            .into_iter()
-            .map(|(y, rx, ry)| {
-                let mut stone = stroke();
-                ellipse(&mut stone, at(7.0, y), rx * scale, ry * scale);
-                stone
-            })
-            .collect(),
-        Icon::Document => {
-            let mut page = stroke();
-            page.move_to(at(3.25, 1.6));
-            page.line_to(at(8.1, 1.6));
-            page.line_to(at(10.75, 4.3));
-            page.line_to(at(10.75, 12.4));
-            page.line_to(at(3.25, 12.4));
-            page.close();
-            let mut fold = stroke();
-            fold.move_to(at(8.1, 1.6));
-            fold.line_to(at(8.1, 4.3));
-            fold.line_to(at(10.75, 4.3));
-            let mut lines = stroke();
-            for y in [7.55, 9.7] {
-                lines.move_to(at(5.15, y));
-                lines.line_to(at(8.85, y));
-            }
-            vec![page, fold, lines]
-        }
-        Icon::Folder => {
-            let mut folder = stroke();
-            let r = px(1.08 * scale);
-            let radii = point(r, r);
-            folder.move_to(at(1.6, 3.75));
-            folder.arc_to(radii, px(0.0), false, true, at(2.7, 2.7));
-            folder.line_to(at(5.9, 2.7));
-            folder.line_to(at(7.2, 4.2));
-            folder.line_to(at(11.85, 4.2));
-            folder.arc_to(radii, px(0.0), false, true, at(12.9, 5.3));
-            folder.line_to(at(12.9, 11.3));
-            folder.arc_to(radii, px(0.0), false, true, at(11.85, 12.4));
-            folder.line_to(at(2.7, 12.4));
-            folder.arc_to(radii, px(0.0), false, true, at(1.6, 11.3));
-            folder.close();
-            vec![folder]
-        }
-        Icon::Down => {
-            let mut chevron = stroke();
-            chevron.move_to(at(3.0, 5.0));
-            chevron.line_to(at(7.0, 9.0));
-            chevron.line_to(at(11.0, 5.0));
-            vec![chevron]
-        }
-        Icon::Up => {
-            let mut chevron = stroke();
-            chevron.move_to(at(3.0, 9.0));
-            chevron.line_to(at(7.0, 5.0));
-            chevron.line_to(at(11.0, 9.0));
-            vec![chevron]
-        }
-        Icon::Pause => {
-            let by = match pose {
-                Pose::Dip(by) => by,
-                _ => 0.0,
-            };
-            [3.75, 8.25]
-                .into_iter()
-                .map(|left| {
-                    let mut bar = PathBuilder::fill();
-                    rounded_rect(
-                        &mut bar,
-                        at(left, 2.5 + by),
-                        at(left + 2.0, 11.5 + by),
-                        scale,
-                    );
-                    bar
-                })
-                .collect()
-        }
-        Icon::Resume => {
-            let by = match pose {
-                Pose::Shift(by) => by,
-                _ => 0.0,
-            };
-            // Its middle a little right of the box's, so it looks centred.
-            let mut triangle = PathBuilder::fill();
-            triangle.move_to(at(4.25 + by, 2.5));
-            triangle.line_to(at(11.75 + by, 7.0));
-            triangle.line_to(at(4.25 + by, 11.5));
-            triangle.close();
-            vec![triangle]
-        }
-        Icon::Palette => {
-            let mut ring = stroke();
-            circle(&mut ring, at(7.0, 7.0), 5.75 * scale);
-            let mut hole = stroke();
-            circle(&mut hole, at(9.0, 9.25), 1.25 * scale);
-            let mut paint = vec![ring, hole];
-            for (x, y) in [(4.25, 7.25), (5.5, 4.5), (8.5, 4.25)] {
-                let mut dot = PathBuilder::fill();
-                circle(&mut dot, at(x, y), 0.9 * scale);
-                paint.push(dot);
-            }
-            paint
-        }
-        Icon::Agent => {
-            let mut head = stroke();
-            rounded_rect(&mut head, at(1.75, 4.25), at(12.25, 12.0), 2.5 * scale);
-            let mut parts = stroke();
-            parts.move_to(at(7.0, 1.5));
-            parts.line_to(at(7.0, 4.25));
-            parts.move_to(at(5.0, 7.25));
-            parts.line_to(at(5.0, 9.0));
-            parts.move_to(at(9.0, 7.25));
-            parts.line_to(at(9.0, 9.0));
-            vec![head, parts]
-        }
-        Icon::Pulse => {
-            let mut line = stroke();
-            line.move_to(at(1.0, 7.0));
-            line.line_to(at(3.75, 7.0));
-            line.line_to(at(5.5, 2.5));
-            line.line_to(at(8.5, 11.5));
-            line.line_to(at(10.25, 7.0));
-            line.line_to(at(13.0, 7.0));
-            vec![line]
-        }
-        Icon::Machine => {
-            let mut screen = stroke();
-            rounded_rect(&mut screen, at(1.0, 2.0), at(13.0, 10.0), 1.5 * scale);
-            let mut stand = stroke();
-            stand.move_to(at(7.0, 10.0));
-            stand.line_to(at(7.0, 12.5));
-            stand.move_to(at(4.5, 12.5));
-            stand.line_to(at(9.5, 12.5));
-            vec![screen, stand]
-        }
-        Icon::Warning => {
-            let mut edge = stroke();
-            edge.move_to(at(7.0, 1.5));
-            edge.line_to(at(12.75, 12.0));
-            edge.line_to(at(1.25, 12.0));
-            edge.close();
-            let mut mark = stroke();
-            mark.move_to(at(7.0, 5.25));
-            mark.line_to(at(7.0, 8.25));
-            let mut dot = PathBuilder::fill();
-            circle(&mut dot, at(7.0, 10.1), 0.75 * scale);
-            vec![edge, mark, dot]
-        }
-        Icon::Lock => {
-            let (body, shackle) = lock_paths(false, &at, scale, stroke);
-            vec![body, shackle]
-        }
-        Icon::Dispatch => {
-            let mut nodes = stroke();
-            circle(&mut nodes, at(3.0, 3.25), 1.75 * scale);
-            circle(&mut nodes, at(3.0, 10.75), 1.75 * scale);
-            circle(&mut nodes, at(11.0, 7.0), 1.75 * scale);
-            let mut links = stroke();
-            links.move_to(at(4.75, 3.25));
-            links.cubic_bezier_to(at(9.25, 7.0), at(7.0, 3.25), at(7.0, 7.0));
-            links.move_to(at(4.75, 10.75));
-            links.cubic_bezier_to(at(9.25, 7.0), at(7.0, 10.75), at(7.0, 7.0));
-            vec![nodes, links]
-        }
-        Icon::Chat => {
-            let mut bubble = stroke();
-            rounded_rect(&mut bubble, at(1.5, 2.0), at(12.5, 9.75), 2.75 * scale);
-            let mut tail = stroke();
-            tail.move_to(at(4.25, 9.75));
-            tail.line_to(at(3.5, 12.5));
-            tail.line_to(at(7.25, 9.75));
-            vec![bubble, tail]
-        }
-        Icon::Voice => {
-            let mut wave = stroke();
-            for (x, height) in [
-                (1.5, 1.5),
-                (4.25, 4.0),
-                (7.0, 5.5),
-                (9.75, 3.0),
-                (12.5, 1.5),
-            ] {
-                wave.move_to(at(x, 7.0 - height));
-                wave.line_to(at(x, 7.0 + height));
-            }
-            vec![wave]
-        }
-    }
+/// `icon` in `color`, `size` points square.
+pub fn sized(icon: Icon, color: Hsla, size: f32) -> impl IntoElement {
+    leaning(icon, 0.0, color, size)
 }
 
-/// A padlock's body and shackle, drawn for `SIZE` through `at`; `open`, the shackle lifts off on
-/// its right. `stroke` makes each line; the body is closed, so it can be filled too.
-fn lock_paths(
-    open: bool,
-    at: &dyn Fn(f32, f32) -> Point<Pixels>,
-    scale: f32,
-    stroke: impl Fn() -> PathBuilder,
-) -> (PathBuilder, PathBuilder) {
-    let mut body = stroke();
-    rounded_rect(&mut body, at(2.75, 6.25), at(11.25, 12.5), 1.5 * scale);
-    let mut shackle = stroke();
-    let r = px(2.4 * scale);
-    shackle.move_to(at(4.6, 6.25));
-    shackle.line_to(at(4.6, 4.25));
-    if open {
-        // About a quarter turn short of the right leg.
-        shackle.arc_to(point(r, r), px(0.0), false, true, at(9.2, 3.25));
-    } else {
-        shackle.arc_to(point(r, r), px(0.0), false, true, at(9.4, 4.25));
-        shackle.line_to(at(9.4, 6.25));
-    }
-    (body, shackle)
-}
-
-/// A padlock `size` points square in `color`, closed or `open`, its body filled with `fill`
-/// when there is one: the sandbox's mark (DESIGN §13 P5-120).
-pub fn lock(open: bool, color: Hsla, fill: Option<Hsla>, size: f32) -> impl IntoElement {
+/// `icon` `size` points square in the colour of the text around it, which its button may change
+/// under the pointer.
+pub fn as_text(icon: Icon, size: f32) -> impl IntoElement {
     canvas(
         |_, _, _| {},
-        move |bounds, _, window, _| {
-            let scale = size / SIZE;
-            let at = |x: f32, y: f32| bounds.origin + point(px(x * scale), px(y * scale));
-            // A little heavier than the toolbar's lines: it is drawn small.
-            let weight = px(LINE * 1.25 * scale);
-            if let Some(fill) = fill {
-                let (body, _) = lock_paths(open, &at, scale, PathBuilder::fill);
-                if let Ok(body) = body.build() {
-                    window.paint_path(body, fill);
-                }
-            }
-            let (body, shackle) = lock_paths(open, &at, scale, || PathBuilder::stroke(weight));
-            for path in [body, shackle] {
-                if let Ok(path) = path.build() {
-                    window.paint_path(path, color);
-                }
-            }
+        move |bounds, _, window, cx| {
+            let color = window.text_style().color;
+            paint(icon, Pose::Rest, 0.0, color, None, bounds, window, cx)
         },
     )
     .flex_shrink_0()
     .size(px(size))
 }
 
-/// The point `(x, y)` turned clockwise by `degrees` about `pivot`.
-fn turned(degrees: f32, pivot: (f32, f32), x: f32, y: f32) -> (f32, f32) {
+/// `icon` `size` points square, turned clockwise about its middle by `degrees`.
+pub fn leaning(icon: Icon, degrees: f32, color: Hsla, size: f32) -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, cx| {
+            paint(icon, Pose::Rest, degrees, color, None, bounds, window, cx)
+        },
+    )
+    .flex_shrink_0()
+    .size(px(size))
+}
+
+/// A padlock `size` points square in `color`, closed or `open`, its body filled with `fill`
+/// instead of the tint when there is one: the sandbox's mark (DESIGN §13 P5-120).
+pub fn lock(open: bool, color: Hsla, fill: Option<Hsla>, size: f32) -> impl IntoElement {
+    let icon = Icon::Lock { open };
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, cx| paint(icon, Pose::Rest, 0.0, color, fill, bounds, window, cx),
+    )
+    .flex_shrink_0()
+    .size(px(size))
+}
+
+/// Paints `icon` over `bounds`, a square: `fill`, or `color` as faint as the SVG says, in its
+/// closed parts, and its lines over that in `color`.
+#[allow(clippy::too_many_arguments)]
+fn paint(
+    icon: Icon,
+    pose: Pose,
+    degrees: f32,
+    color: Hsla,
+    fill: Option<Hsla>,
+    bounds: Bounds<Pixels>,
+    window: &mut Window,
+    cx: &App,
+) {
+    let size = f32::from(bounds.size.width);
+    let thicker = (UiFont::get(cx).scale(FULL_WEIGHT) / size).max(1.0);
+    let unit = size / GRID;
+    let at = |p: tiny_skia::Point| -> Point<Pixels> {
+        let (x, y) = turned(degrees, CENTRE, (p.x, p.y));
+        bounds.origin + point(px(x * unit), px(y * unit))
+    };
+    for (outline, opacity) in drawing(icon, pose, thicker).iter() {
+        let mut path = PathBuilder::default().with_style(PathStyle::Fill(
+            FillOptions::non_zero().with_tolerance(0.05),
+        ));
+        for segment in outline.segments() {
+            match segment {
+                PathSegment::MoveTo(to) => path.move_to(at(to)),
+                PathSegment::LineTo(to) => path.line_to(at(to)),
+                PathSegment::QuadTo(ctrl, to) => path.curve_to(at(to), at(ctrl)),
+                PathSegment::CubicTo(a, b, to) => path.cubic_bezier_to(at(to), at(a), at(b)),
+                PathSegment::Close => path.close(),
+            }
+        }
+        if let Ok(path) = path.build() {
+            let ink = match opacity {
+                Some(opacity) => fill.unwrap_or(color.opacity(*opacity)),
+                None => color,
+            };
+            window.paint_path(path, ink);
+        }
+    }
+}
+
+/// One element of an icon's SVG, in the order they stand there.
+struct Part {
+    path: tiny_skia::Path,
+    /// How strongly its inside is filled, when it is.
+    fill: Option<f32>,
+    /// Its line's width, when it has one.
+    line: Option<f32>,
+}
+
+/// What to fill to draw an icon, on the grid: its closed parts, each with how strongly, then all
+/// its lines as one shape, so where two cross a faint colour is not laid twice.
+type Drawing = Rc<Vec<(tiny_skia::Path, Option<f32>)>>;
+
+/// `icon` in `pose`, its lines `thicker` times the SVG's; kept once made when it is at rest.
+fn drawing(icon: Icon, pose: Pose, thicker: f32) -> Drawing {
+    thread_local! {
+        static PARTS: RefCell<HashMap<Icon, Rc<Vec<Part>>>> = RefCell::default();
+        static RESTING: RefCell<HashMap<(Icon, u32), Drawing>> = RefCell::default();
+    }
+    let parts = || {
+        PARTS.with_borrow_mut(|kept| {
+            kept.entry(icon)
+                .or_insert_with(|| Rc::new(parts(icon)))
+                .clone()
+        })
+    };
+    if pose != Pose::Rest {
+        return Rc::new(outlines(icon, pose, thicker, &parts()));
+    }
+    RESTING.with_borrow_mut(|kept| {
+        kept.entry((icon, thicker.to_bits()))
+            .or_insert_with(|| Rc::new(outlines(icon, pose, thicker, &parts())))
+            .clone()
+    })
+}
+
+fn outlines(
+    icon: Icon,
+    pose: Pose,
+    thicker: f32,
+    parts: &[Part],
+) -> Vec<(tiny_skia::Path, Option<f32>)> {
+    // The tick's line grows with it; Stop's keeps its weight as it presses in.
+    let thicker = match pose {
+        Pose::Grow(by) => thicker * by,
+        _ => thicker,
+    };
+    let mut drawing = Vec::new();
+    let mut lines = tiny_skia::PathBuilder::new();
+    for (index, part) in parts.iter().enumerate() {
+        let Some(path) = moved(&part.path, |at| shifted(icon, pose, index, at)) else {
+            continue;
+        };
+        if let Some(width) = part.line {
+            let stroke = Stroke {
+                width: width * thicker,
+                line_cap: LineCap::Round,
+                line_join: LineJoin::Round,
+                ..Stroke::default()
+            };
+            // Fine enough for the largest icons on a Retina screen.
+            if let Some(line) = path.stroke(&stroke, 4.0) {
+                lines.push_path(&line);
+            }
+        }
+        if let Some(opacity) = part.fill {
+            drawing.push((path, Some(opacity)));
+        }
+    }
+    drawing.extend(lines.finish().map(|lines| (lines, None)));
+    drawing
+}
+
+/// The parts of `icon`'s SVG.
+fn parts(icon: Icon) -> Vec<Part> {
+    fn collect(group: &usvg::Group, parts: &mut Vec<Part>) {
+        for node in group.children() {
+            match node {
+                usvg::Node::Group(group) => collect(group, parts),
+                usvg::Node::Path(path) => parts.push(Part {
+                    path: path.data().clone(),
+                    fill: path.fill().map(|fill| fill.opacity().get()),
+                    line: path.stroke().map(|stroke| stroke.width().get()),
+                }),
+                _ => {}
+            }
+        }
+    }
+    let tree = usvg::Tree::from_str(icon.svg(), &usvg::Options::default())
+        .expect("the icons' SVGs are part of the source");
+    let mut parts = Vec::new();
+    collect(tree.root(), &mut parts);
+    parts
+}
+
+/// `path` with every point, its curves' too, moved by `to`.
+fn moved(path: &tiny_skia::Path, to: impl Fn((f32, f32)) -> (f32, f32)) -> Option<tiny_skia::Path> {
+    let to = |p: tiny_skia::Point| to((p.x, p.y));
+    let mut moved = tiny_skia::PathBuilder::new();
+    for segment in path.segments() {
+        match segment {
+            PathSegment::MoveTo(p) => {
+                let (x, y) = to(p);
+                moved.move_to(x, y);
+            }
+            PathSegment::LineTo(p) => {
+                let (x, y) = to(p);
+                moved.line_to(x, y);
+            }
+            PathSegment::QuadTo(a, p) => {
+                let ((ax, ay), (x, y)) = (to(a), to(p));
+                moved.quad_to(ax, ay, x, y);
+            }
+            PathSegment::CubicTo(a, b, p) => {
+                let ((ax, ay), (bx, by), (x, y)) = (to(a), to(b), to(p));
+                moved.cubic_to(ax, ay, bx, by, x, y);
+            }
+            PathSegment::Close => moved.close(),
+        }
+    }
+    moved.finish()
+}
+
+/// Where `pose` puts a point of the part `index` of `icon`, by the SVG's order; on the grid.
+fn shifted(icon: Icon, pose: Pose, index: usize, (x, y): (f32, f32)) -> (f32, f32) {
+    match (icon, pose) {
+        // The clapper, then the body.
+        (Icon::Bell, Pose::Swing { body, clapper }) => {
+            turned(if index == 0 { clapper } else { body }, BELL_PIVOT, (x, y))
+        }
+        // The front square, then the back one.
+        (Icon::Copy, Pose::Nudge(by)) if index == 0 => (x - by * UNIT, y - by * UNIT),
+        (Icon::StopAgent, Pose::Press { scale, radius }) => {
+            // Rounder corners: what lies within a corner of a side goes further in along it.
+            let rounder = radius * UNIT / STOP_CORNER;
+            let round = |v: f32| {
+                let (near, far) = (v - STOP_INSET, GRID - STOP_INSET - v);
+                if near <= STOP_CORNER {
+                    STOP_INSET + near * rounder
+                } else if far <= STOP_CORNER {
+                    GRID - STOP_INSET - far * rounder
+                } else {
+                    v
+                }
+            };
+            scaled(scale, (round(x), round(y)))
+        }
+        // Each rail, then its knob; the rail's ends beside the knob go with it.
+        (Icon::Actions, Pose::Slide(by)) => {
+            let by = by[index / 2] * UNIT;
+            if index % 2 == 1 || (RAILS.0 < x && x < RAILS.1) {
+                (x + by, y)
+            } else {
+                (x, y)
+            }
+        }
+        (Icon::Copied, Pose::Grow(by)) => scaled(by, (x, y)),
+        // The column's tint, the frame, then the column's edge.
+        (Icon::LeftSidebar, Pose::Shift(by)) => match index {
+            0 => (3.0 + (x - 3.0) * (6.0 + by * UNIT) / 6.0, y),
+            2 => (x + by * UNIT, y),
+            _ => (x, y),
+        },
+        (Icon::RightSidebar, Pose::Shift(by)) => match index {
+            0 => (21.0 - (21.0 - x) * (6.0 - by * UNIT) / 6.0, y),
+            2 => (x + by * UNIT, y),
+            _ => (x, y),
+        },
+        (Icon::Resume, Pose::Shift(by)) => (x + by * UNIT, y),
+        (Icon::Plus, Pose::Turn(degrees)) => turned(degrees, CENTRE, (x, y)),
+        // The handle, then the lens, which turning about its centre leaves where it is.
+        (Icon::Search, Pose::Turn(degrees)) if index == 0 => turned(degrees, LENS, (x, y)),
+        // The seam, then the right half and the left one.
+        (Icon::Split, Pose::Part(by)) => match index {
+            1 => (x + by * UNIT, y),
+            2 => (x - by * UNIT, y),
+            _ => (x, y),
+        },
+        (Icon::Pause, Pose::Dip(by)) => (x, y + by * UNIT),
+        _ => (x, y),
+    }
+}
+
+/// The point turned clockwise by `degrees` about `pivot`.
+fn turned(degrees: f32, pivot: (f32, f32), (x, y): (f32, f32)) -> (f32, f32) {
     let (sin, cos) = degrees.to_radians().sin_cos();
     let (dx, dy) = (x - pivot.0, y - pivot.1);
     (pivot.0 + dx * cos - dy * sin, pivot.1 + dx * sin + dy * cos)
 }
 
-/// A closed circle round `centre` of radius `r`.
-fn circle(path: &mut PathBuilder, centre: Point<Pixels>, r: f32) {
-    let (r, radii) = (px(r), point(px(r), px(r)));
-    path.move_to(point(centre.x + r, centre.y));
-    path.arc_to(radii, px(0.0), false, true, point(centre.x - r, centre.y));
-    path.arc_to(radii, px(0.0), false, true, point(centre.x + r, centre.y));
-    path.close();
-}
-
-/// A closed ellipse round `centre`, `rx` wide and `ry` high from it.
-fn ellipse(path: &mut PathBuilder, centre: Point<Pixels>, rx: f32, ry: f32) {
-    let (rx, radii) = (px(rx), point(px(rx), px(ry)));
-    path.move_to(point(centre.x + rx, centre.y));
-    path.arc_to(radii, px(0.0), false, true, point(centre.x - rx, centre.y));
-    path.arc_to(radii, px(0.0), false, true, point(centre.x + rx, centre.y));
-    path.close();
-}
-
-/// A closed rectangle from `min` to `max` with corners of radius `r`.
-fn rounded_rect(path: &mut PathBuilder, min: Point<Pixels>, max: Point<Pixels>, r: f32) {
-    let r = px(r);
-    let radii = point(r, r);
-    path.move_to(point(min.x + r, min.y));
-    path.line_to(point(max.x - r, min.y));
-    path.arc_to(radii, px(0.0), false, true, point(max.x, min.y + r));
-    path.line_to(point(max.x, max.y - r));
-    path.arc_to(radii, px(0.0), false, true, point(max.x - r, max.y));
-    path.line_to(point(min.x + r, max.y));
-    path.arc_to(radii, px(0.0), false, true, point(min.x, max.y - r));
-    path.line_to(point(min.x, min.y + r));
-    path.arc_to(radii, px(0.0), false, true, point(min.x + r, min.y));
-    path.close();
+/// The point as far from the middle as `by` times now.
+fn scaled(by: f32, (x, y): (f32, f32)) -> (f32, f32) {
+    (
+        CENTRE.0 + (x - CENTRE.0) * by,
+        CENTRE.1 + (y - CENTRE.1) * by,
+    )
 }

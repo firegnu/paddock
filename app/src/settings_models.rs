@@ -208,7 +208,7 @@ impl SettingsView {
             .child(footer_icon::icon(
                 Icon::Reload,
                 color,
-                ui.scale(12.0) / footer_icon::SIZE,
+                ui.scale(14.0) / footer_icon::SIZE,
             ))
             .child("Refresh");
         if asking {

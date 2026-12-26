@@ -17,13 +17,10 @@ type OnPress = Box<dyn Fn(&MouseDownEvent, &mut Window, &mut App)>;
 /// The menu's width, at the base interface size.
 const MENU: f32 = 360.0;
 /// The collapsed card's mark: the arrow, the gap after it and the lock.
-const ARROW: f32 = 11.0;
+const ARROW: f32 = 12.5;
 const ARROW_GAP: f32 = 1.0;
 /// The room the menu leaves above and below it in the window.
 const MARGIN: f32 = 8.0;
-
-/// Into the lock: down, then right.
-const INTO: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M5 4v7a4 4 0 0 0 4 4h9M14 11l4 4-4 4" fill="none" stroke="#000" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>"##;
 
 /// How wide the collapsed card's mark is, for the room the name keeps.
 pub(super) fn mark_width(ui: &UiFont) -> f32 {
@@ -41,13 +38,7 @@ pub(super) fn mark(theme: &Theme, ui: &UiFont, tip: Tip) -> impl IntoElement {
         .items_center()
         .gap(ui.px(ARROW_GAP))
         .tooltip(move |_, cx| cx.new(|_| tip.clone()).into())
-        .child(
-            svg()
-                .data(INTO)
-                .flex_shrink_0()
-                .size(ui.px(ARROW))
-                .text_color(accent),
-        )
+        .child(footer_icon::sized(Icon::Into, accent, ui.scale(ARROW)))
         .child(footer_icon::lock(
             false,
             accent,
@@ -120,13 +111,7 @@ pub(super) fn cell(theme: &Theme, ui: &UiFont, cell: DelegatesCell) -> Div {
         )
         .children(rest.map(|rest| div().text_color(dim).child(rest)))
         .when(!saving, |button| {
-            button.child(
-                svg()
-                    .data(CHEVRON_DOWN)
-                    .flex_shrink_0()
-                    .size(ui.px(CHEVRON))
-                    .text_color(dim),
-            )
+            button.child(footer_icon::sized(Icon::Down, dim, ui.scale(CHEVRON)))
         })
         .map(|button| match on_press {
             Some(on_press) => button
@@ -342,7 +327,7 @@ impl Sidebar {
         let mut menu = menu.child(
             row(
                 "delegates-none".into(),
-                footer_icon::lock(true, dimmer, None, ui.scale(16.0)).into_any_element(),
+                footer_icon::lock(true, dimmer, None, ui.scale(18.0)).into_any_element(),
                 div()
                     .text_size(ui.px(13.0))
                     .text_color(text)
@@ -397,7 +382,7 @@ impl Sidebar {
                     menu = menu.child(
                         row(
                             ElementId::NamedInteger("delegates-profile".into(), index as u64),
-                            footer_icon::lock(false, stroke, fill, ui.scale(16.0))
+                            footer_icon::lock(false, stroke, fill, ui.scale(18.0))
                                 .into_any_element(),
                             title,
                             notes,

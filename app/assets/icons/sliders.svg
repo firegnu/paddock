@@ -1,0 +1,9 @@
+<!-- Drawn for paddock in the manner of Lucide -->
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+  <path d="M3 6H5.6M10.4 6H21" />
+  <circle fill="currentColor" fill-opacity=".17" cx="8" cy="6" r="2.4" />
+  <path d="M3 12H13.6M18.4 12H21" />
+  <circle fill="currentColor" fill-opacity=".17" cx="16" cy="12" r="2.4" />
+  <path d="M3 18H7.6M12.4 18H21" />
+  <circle fill="currentColor" fill-opacity=".17" cx="10" cy="18" r="2.4" />
+</svg>

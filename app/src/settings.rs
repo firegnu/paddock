@@ -77,7 +77,7 @@ impl Page {
             Page::Agents => Icon::Agent,
             Page::Machines => Icon::Machine,
             Page::Instructions => Icon::Document,
-            Page::Sandbox => Icon::Lock,
+            Page::Sandbox => Icon::Lock { open: false },
             Page::Dispatch => Icon::Dispatch,
             Page::Chat => Icon::Chat,
             Page::Voice => Icon::Voice,

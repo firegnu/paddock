@@ -10,6 +10,7 @@
 use crate::{
     card,
     fonts::UiFont,
+    footer_icon::{self, Icon},
     kind_icon, menu,
     new_agent::{Place, Started, Tool},
     new_agent_view::hold_main_window,
@@ -781,10 +782,7 @@ impl RemoteAgentView {
                     .items_center()
                     .justify_center()
                     .rounded(ui.px(4.0))
-                    .text_size(ui.px(11.0))
-                    .line_height(ui.px(REMOVE))
-                    .font_weight(FontWeight::NORMAL)
-                    .child("×");
+                    .child(footer_icon::as_text(Icon::Close, ui.scale(12.5)));
                 let remove = if self.starting {
                     remove.invisible()
                 } else {

@@ -114,7 +114,7 @@ pub(super) fn runs(agents: &[Agent]) -> Vec<(String, String)> {
 /// corners, at the base interface size.
 const PILL_LEFT: f32 = 5.0;
 const PILL_RIGHT: f32 = 6.0;
-const PILL_LOCK: f32 = 11.0;
+const PILL_LOCK: f32 = 12.5;
 const PILL_GAP: f32 = 4.0;
 const PILL_HEIGHT: f32 = 18.0;
 const PILL_RADIUS: f32 = 5.0;
@@ -310,7 +310,7 @@ impl Sidebar {
             .child(footer_icon::icon(
                 Icon::Close,
                 dim,
-                ui.scale(12.0) / footer_icon::SIZE,
+                ui.scale(14.0) / footer_icon::SIZE,
             ))
             .on_click(
                 cx.listener(|this, _: &ClickEvent, window, cx| this.close_floating(window, cx)),
@@ -328,7 +328,7 @@ impl Sidebar {
                 false,
                 sandbox,
                 Some(sandbox.opacity(0.2)),
-                ui.scale(15.0),
+                ui.scale(17.0),
             ))
             .child(
                 div()

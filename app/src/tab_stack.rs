@@ -3,7 +3,8 @@
 //! each a step to the right of the one before. A folded workspace's title in the sidebar stacks
 //! its agents' cards the same way (P5-91).
 use crate::{
-    card, footer_icon,
+    card,
+    footer_icon::{self, Icon},
     kind_icon::{self, KindIcon},
     layout::PaneId,
     theme::Theme,
@@ -18,7 +19,7 @@ pub const MOST: usize = 3;
 /// A card: its side, its corners and the dark edge round it; how far each card behind the front
 /// one stands to the right of the one before it; how far the front one leans, clockwise in
 /// degrees; how much darker the last of three is; and how big what a card shows on its ground is
-/// (a silhouette, an original that is not a tile, the terminal). In points.
+/// (a silhouette, an original that is not a tile). In points.
 pub const CARD: f32 = 18.0;
 const RADIUS: f32 = 5.0;
 const EDGE: f32 = 1.5;
@@ -31,9 +32,8 @@ const HEIGHT: f32 = 20.0;
 /// A shell's card, in front and behind: how far its ground is from the edge's colour towards the
 /// light one.
 const SHELL: [f32; 2] = [0.28, 0.35];
-/// The terminal on a shell's card, drawn as `footer_icon`'s `NewShell` is: its line's width, in
-/// that icon's points.
-const TERMINAL_LINE: f32 = 1.25;
+/// The terminal on a shell's card, in points.
+const TERMINAL: f32 = 14.0;
 
 /// The panes whose cards a tab holding `panes` (as they lie, left to right and top to bottom)
 /// stacks, the front one first: the `active` pane's, then the others' as they lie, [`MOST`] in
@@ -121,8 +121,8 @@ impl Face {
         }
     }
 
-    /// What the front card shows of an agent's kind, leaning as the card does: a tile whole, a
-    /// silhouette in the light colour, another original in its own.
+    /// What the front card shows, leaning as the card does: of an agent's kind, a tile whole, a
+    /// silhouette in the light colour, another original in its own; for a shell, a terminal.
     fn shown(self, inks: Inks, scale: f32) -> Option<AnyElement> {
         match self {
             Face::Kind(icon, _) if icon.tile() => {
@@ -132,7 +132,11 @@ impl Face {
                 let height = px(GLYPH * scale / icon.width.max(1.0));
                 Some(icon.render_turned(height, inks.light, LEAN))
             }
-            Face::Shell | Face::Blank(_) => None,
+            Face::Shell => Some(
+                footer_icon::leaning(Icon::NewShell, LEAN, inks.light, TERMINAL * scale)
+                    .into_any_element(),
+            ),
+            Face::Blank(_) => None,
         }
     }
 }
@@ -174,11 +178,6 @@ pub fn stack(faces: &[Face], inks: Inks, scale: f32) -> Div {
                     let side = side * scale;
                     rounded(&mut shape, centre(card), (side, side), radius * scale, lean);
                     paint(shape, color);
-                }
-            }
-            if matches!(front, Face::Shell) {
-                for line in terminal(centre(0), GLYPH / footer_icon::SIZE * scale) {
-                    paint(line, inks.light);
                 }
             }
         },
@@ -235,28 +234,6 @@ fn rounded(
         path.arc_to(radii, px(0.0), false, true, at(corner));
     }
     path.close();
-}
-
-/// The terminal a shell's card shows, about `centre` and leaning as the front card does: its
-/// frame, and its prompt and line; `unit` is one of the icon's points.
-fn terminal(centre: Point<Pixels>, unit: f32) -> [PathBuilder; 2] {
-    let stroke = || PathBuilder::stroke(px(TERMINAL_LINE * unit));
-    let at = |x: f32, y: f32| turned(centre, LEAN, x * unit, y * unit);
-    let mut frame = stroke();
-    rounded(
-        &mut frame,
-        centre,
-        (12.0 * unit, 10.0 * unit),
-        2.0 * unit,
-        LEAN,
-    );
-    let mut prompt = stroke();
-    prompt.move_to(at(-3.25, -2.0));
-    prompt.line_to(at(-1.0, 0.0));
-    prompt.line_to(at(-3.25, 2.0));
-    prompt.move_to(at(0.25, 2.25));
-    prompt.line_to(at(3.5, 2.25));
-    [frame, prompt]
 }
 
 #[cfg(test)]

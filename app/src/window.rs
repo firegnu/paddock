@@ -574,7 +574,6 @@ const TAB_GAP: f32 = 6.0;
 const ACTIVE_TAB_END: f32 = 4.0;
 const TAB_CLOSE: f32 = 16.0;
 const TAB_CROSS: f32 = 7.5;
-const TAB_CROSS_LINE: f32 = 1.0;
 /// The room a tab keeps either side of what it holds (P5-167): the ×'s box and a little clear
 /// after it, so the icon, title and marks centre in the tab's whole width and never reach it.
 const TAB_SIDE: f32 = ACTIVE_TAB_END + TAB_CLOSE + 6.0;
@@ -675,63 +674,6 @@ fn tab_chrome(panes: usize, empty: bool, paused: bool, s: f32) -> f32 {
         0.0
     };
     (2.0 * TAB_SIDE + badge + TAB_GAP + dot + pause) * s + 2.0 * TAB_RING
-}
-
-/// A tab's ×: a cross `TAB_CROSS` points across, its arms `TAB_CROSS_LINE` thick, times `scale`
-/// (P5-165 rework 2).
-fn tab_cross(color: Hsla, scale: f32) -> impl IntoElement {
-    let size = TAB_CROSS * scale;
-    canvas(
-        |_, _, _| {},
-        move |bounds, _, window, _| {
-            let at = |x: f32, y: f32| bounds.origin + point(px(x * size), px(y * size));
-            let mut cross = gpui::PathBuilder::stroke(px(TAB_CROSS_LINE * scale));
-            cross.move_to(at(0.0, 0.0));
-            cross.line_to(at(1.0, 1.0));
-            cross.move_to(at(1.0, 0.0));
-            cross.line_to(at(0.0, 1.0));
-            if let Ok(cross) = cross.build() {
-                window.paint_path(cross, color);
-            }
-        },
-    )
-    .size(px(size))
-}
-
-/// A pane header's split buttons' mark, `footer_icon::SIZE` points square times `scale`: a frame
-/// cut in two along `axis` (side by side, or one above the other), drawn as `Icon::Panes` is.
-fn split_glyph(axis: Axis, color: Hsla, scale: f32) -> Div {
-    let line = 1.25 * scale;
-    let (width, height) = (12.0 * scale, 10.0 * scale);
-    let seam = div().absolute().bg(color);
-    let seam = match axis {
-        Axis::Row => seam
-            .top_0()
-            .bottom_0()
-            .left(px((width - 3.0 * line) / 2.0))
-            .w(px(line)),
-        Axis::Column => seam
-            .left_0()
-            .right_0()
-            .top(px((height - 3.0 * line) / 2.0))
-            .h(px(line)),
-    };
-    div()
-        .flex_shrink_0()
-        .flex()
-        .items_center()
-        .justify_center()
-        .size(px(footer_icon::SIZE * scale))
-        .child(
-            div()
-                .relative()
-                .w(px(width))
-                .h(px(height))
-                .border(px(line))
-                .border_color(color)
-                .rounded(px(2.0 * scale))
-                .child(seam),
-        )
 }
 
 fn title_bar_height(ui: &UiFont, pet: bool) -> f32 {
@@ -4373,7 +4315,7 @@ impl PaddockWindow {
                             .child(footer_icon::icon(
                                 icon,
                                 ink,
-                                ui.scale(18.0 / footer_icon::SIZE),
+                                ui.scale(20.5 / footer_icon::SIZE),
                             )),
                     )
                     .child(
@@ -5079,7 +5021,12 @@ impl PaddockWindow {
                     self.close_shown(index, shown_at)
                 })
                 .hover(move |style| style.bg(pressed))
-                .child(tab_cross(self.fg(|t| t.muted), scale))
+                // The cross is half as wide as its icon.
+                .child(footer_icon::sized(
+                    Icon::Close,
+                    self.fg(|t| t.muted),
+                    2.0 * TAB_CROSS * scale,
+                ))
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                     cx.stop_propagation();
                     this.close_tab(index, window, cx);
@@ -5746,7 +5693,7 @@ impl PaddockWindow {
                     Icon::Search,
                     motion::tilt(hover.play),
                     dim,
-                    ui.scale(13.0 / footer_icon::SIZE),
+                    ui.scale(15.0 / footer_icon::SIZE),
                 ))
                 .child(div().flex_1().child("Search"))
                 .child(
@@ -6198,7 +6145,15 @@ impl PaddockWindow {
             let lit = splitting && side_by_side == Some(axis == Axis::Row);
             button(
                 id,
-                split_glyph(axis, tint(lit), scale).into_any_element(),
+                footer_icon::icon(
+                    match axis {
+                        Axis::Row => Icon::Panes,
+                        Axis::Column => Icon::Rows,
+                    },
+                    tint(lit),
+                    scale,
+                )
+                .into_any_element(),
                 lit,
             )
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
@@ -7079,7 +7034,7 @@ impl PaddockWindow {
             .child(footer_icon::icon(
                 Icon::Search,
                 self.fg(|t| t.agents_dim),
-                ui.scale(15.0 / footer_icon::SIZE),
+                ui.scale(17.0 / footer_icon::SIZE),
             ))
             .children(mode.chip().map(|chip| {
                 div()
@@ -7211,10 +7166,7 @@ impl PaddockWindow {
         let starred = matches!(row.lead, Lead::Workspace { starred: true });
         let lead = match row.lead {
             Lead::Workspace { .. } => Some(
-                gpui::svg()
-                    .data(crate::sidebar::LAYERS)
-                    .size(ui.px(14.0))
-                    .text_color(self.fg(|t| t.agents_accent))
+                footer_icon::icon(Icon::Layers, self.fg(|t| t.agents_accent), scale)
                     .into_any_element(),
             ),
             Lead::Dot {
@@ -7277,13 +7229,11 @@ impl PaddockWindow {
                         .child(row.title),
                 )
                 .when(starred, |body| {
-                    body.child(
-                        gpui::svg()
-                            .data(crate::sidebar::STAR)
-                            .flex_shrink_0()
-                            .size(ui.px(10.0))
-                            .text_color(self.fg(|t| t.agents_dim)),
-                    )
+                    body.child(footer_icon::sized(
+                        Icon::Star { on: true },
+                        self.fg(|t| t.agents_dim),
+                        ui.scale(11.5),
+                    ))
                 })
                 .child(
                     div()
@@ -7608,7 +7558,7 @@ impl PaddockWindow {
                     .child(footer_icon::icon(
                         Icon::Search,
                         dimmer,
-                        ui.scale(13.0 / footer_icon::SIZE),
+                        ui.scale(15.0 / footer_icon::SIZE),
                     ))
                     .child(div().flex_1().min_w(px(0.0)).child(input.clone())),
             );

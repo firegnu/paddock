@@ -716,7 +716,7 @@ impl SettingsView {
                     footer_icon::icon(
                         Icon::Check,
                         self.fg(|t| t.agents_green),
-                        ui.scale(13.0) / footer_icon::SIZE,
+                        ui.scale(15.0) / footer_icon::SIZE,
                     )
                     .into_any_element(),
                 ),

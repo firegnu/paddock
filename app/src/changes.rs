@@ -5,6 +5,7 @@
 use crate::{
     diff::{self, File, Kind, Line, Note, Read, Scope, Status},
     fonts::UiFont,
+    footer_icon::{self, Icon},
     highlight::{self, Span, Stream, Token},
     history,
     theme::Theme,
@@ -13,8 +14,8 @@ use crate::{
 use gpui::{
     AnyElement, ClickEvent, ClipboardItem, Context, Div, DragMoveEvent, EventEmitter, Font,
     FontStyle, FontWeight, HighlightStyle, Hsla, IntoElement, ListAlignment, ListOffset, ListState,
-    PathBuilder, Pixels, Point, Render, ScrollWheelEvent, Stateful, StyledText, Window, canvas,
-    div, list, point, prelude::*, px, relative,
+    PathBuilder, Pixels, Render, ScrollWheelEvent, Stateful, StyledText, Window, canvas, div, list,
+    point, prelude::*, px, relative,
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -1647,7 +1648,7 @@ impl ChangesView {
                             .w(px(gutter))
                             .flex()
                             .justify_center()
-                            .child(glyph(Glyph::Unfold, c.dim, ui.scale(10.0))),
+                            .child(footer_icon::sized(Icon::Unfold, c.dim, ui.scale(11.5))),
                     )
                     .child(label)
                     .on_click(
@@ -1946,10 +1947,10 @@ impl ChangesView {
             .when(open || pinned, |d| d.border_b_1().border_color(c.rule))
             .cursor_pointer()
             .text_size(ui.px(12.5))
-            .child(glyph(
-                if open { Glyph::Open } else { Glyph::Closed },
+            .child(footer_icon::sized(
+                if open { Icon::Down } else { Icon::Forward },
                 c.dim,
-                ui.scale(9.0),
+                ui.scale(11.5),
             ))
             .child(letter(file.status, &c, ui))
             .child(
@@ -2033,7 +2034,7 @@ impl Render for ChangesView {
             .text_size(ui.px(13.0));
         let Some(follow) = self.follow.clone() else {
             return root.child(empty(
-                Glyph::Pane,
+                Icon::NewShell,
                 "No pane in focus",
                 "Changes follow the focused pane",
                 None,
@@ -2196,14 +2197,14 @@ impl Render for ChangesView {
             .rounded(px(6.0))
             .cursor_pointer()
             .hover(move |s| s.bg(c.selected))
-            .child(glyph(
+            .child(footer_icon::sized(
                 if any_open {
-                    Glyph::FoldAll
+                    Icon::FoldAll
                 } else {
-                    Glyph::UnfoldAll
+                    Icon::UnfoldAll
                 },
                 c.muted,
-                ui.scale(12.0),
+                ui.scale(14.0),
             ))
             .tooltip(tip(
                 if any_open {
@@ -2231,20 +2232,20 @@ impl Render for ChangesView {
             let layouts = segment(
                 vec![
                     (
-                        glyph(
-                            Glyph::Unified,
+                        footer_icon::sized(
+                            Icon::Unified,
                             if split { c.muted } else { c.text },
-                            ui.scale(12.0),
+                            ui.scale(14.0),
                         )
                         .into_any_element(),
                         !split,
                         Box::new(|this, cx| this.set_split(false, cx)),
                     ),
                     (
-                        glyph(
-                            Glyph::Split,
+                        footer_icon::sized(
+                            Icon::Panes,
                             if split { c.text } else { c.muted },
-                            ui.scale(12.0),
+                            ui.scale(14.0),
                         )
                         .into_any_element(),
                         split,
@@ -2309,7 +2310,7 @@ impl Render for ChangesView {
         } else {
             match (follow.cwd.as_ref(), read.as_deref()) {
                 (None, _) => empty(
-                    Glyph::Folder,
+                    Icon::Folder,
                     "No directory to read",
                     "This pane has no working directory",
                     None,
@@ -2319,7 +2320,7 @@ impl Render for ChangesView {
                 .into_any_element(),
                 (Some(_), None) => div().flex_1().into_any_element(),
                 (Some(_), Some(Read::NotRepository)) => empty(
-                    Glyph::Folder,
+                    Icon::Folder,
                     "Not a git repository",
                     "Changes show for panes inside a repository",
                     None,
@@ -2328,7 +2329,7 @@ impl Render for ChangesView {
                 )
                 .into_any_element(),
                 (Some(_), Some(Read::NoBase { head })) => empty(
-                    Glyph::Branch,
+                    Icon::Branch,
                     "No base branch",
                     if head == "main" {
                         "main has no upstream to compare with"
@@ -2356,7 +2357,7 @@ impl Render for ChangesView {
                         .child("Retry")
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.retry(cx)));
                     empty(
-                        Glyph::Warning,
+                        Icon::Warning,
                         "Couldn’t read changes",
                         reason,
                         Some(retry.into_any_element()),
@@ -2380,7 +2381,7 @@ impl Render for ChangesView {
                         ),
                         Scope::History => unreachable!("History is drawn by history_body"),
                     };
-                    empty(Glyph::Check, title, &sub, None, &c, &ui).into_any_element()
+                    empty(Icon::Check, title, &sub, None, &c, &ui).into_any_element()
                 }
                 (Some(_), Some(Read::Changes(changes))) => {
                     let diffs = self.diff_list(changes, &ui, cx);
@@ -2452,7 +2453,7 @@ impl ChangesView {
         let c = self.colors;
         if cwd.is_none() {
             return empty(
-                Glyph::Folder,
+                Icon::Folder,
                 "No directory to read",
                 "This pane has no working directory",
                 None,
@@ -2466,7 +2467,7 @@ impl ChangesView {
         };
         match read {
             history::Read::NotRepository => empty(
-                Glyph::Folder,
+                Icon::Folder,
                 "Not a git repository",
                 "Changes show for panes inside a repository",
                 None,
@@ -2475,7 +2476,7 @@ impl ChangesView {
             )
             .into_any_element(),
             history::Read::NoCommits { .. } => empty(
-                Glyph::Branch,
+                Icon::Branch,
                 "No commits yet",
                 "History starts with the first commit",
                 None,
@@ -2499,7 +2500,7 @@ impl ChangesView {
                     .child("Retry")
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.retry(cx)));
                 empty(
-                    Glyph::Warning,
+                    Icon::Warning,
                     "Couldn’t read history",
                     reason,
                     Some(retry.into_any_element()),
@@ -2509,7 +2510,7 @@ impl ChangesView {
                 .into_any_element()
             }
             history::Read::Commits(history) if history.commits.is_empty() => empty(
-                Glyph::Branch,
+                Icon::Branch,
                 "No commits yet",
                 "History starts with the first commit",
                 None,
@@ -2903,7 +2904,7 @@ impl ChangesView {
         let c = self.colors;
         let Some(hash) = self.history_selected.clone() else {
             return empty(
-                Glyph::Branch,
+                Icon::Branch,
                 "Select a commit",
                 "Its changes appear here",
                 None,
@@ -2914,7 +2915,7 @@ impl ChangesView {
         };
         let Some(commit) = self.commit_at(&hash) else {
             return empty(
-                Glyph::Branch,
+                Icon::Branch,
                 "Select a commit",
                 "Its changes appear here",
                 None,
@@ -2942,7 +2943,7 @@ impl ChangesView {
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.retry_commit(cx)));
             return pane
                 .child(empty(
-                    Glyph::Warning,
+                    Icon::Warning,
                     "Couldn’t read this commit",
                     reason,
                     Some(retry.into_any_element()),
@@ -2974,7 +2975,7 @@ impl ChangesView {
                 .into_any_element(),
             Some(Read::Failed(reason)) => pane
                 .child(empty(
-                    Glyph::Warning,
+                    Icon::Warning,
                     "Couldn’t read this commit",
                     reason,
                     None,
@@ -3177,7 +3178,7 @@ impl ChangesView {
                         .pr(ui.px(8.0))
                         .text_color(c.muted)
                         .whitespace_nowrap()
-                        .child(glyph(Glyph::Open, c.dim, ui.scale(9.0)))
+                        .child(footer_icon::sized(Icon::Down, c.dim, ui.scale(11.5)))
                         .child(
                             div()
                                 .min_w(px(0.0))
@@ -3229,7 +3230,7 @@ fn reading(ui: &UiFont, c: &Colors) -> Div {
 
 /// A quiet state in the middle: a faint icon, a line, a fainter line, and maybe a button.
 fn empty(
-    glyph_kind: Glyph,
+    icon: Icon,
     title: &str,
     sub: &str,
     action: Option<AnyElement>,
@@ -3246,10 +3247,10 @@ fn empty(
         .gap(ui.px(10.0))
         .px(ui.px(40.0))
         .pb(ui.px(40.0))
-        .child(glyph(
-            glyph_kind,
+        .child(footer_icon::sized(
+            icon,
             c.faint.blend(c.dim.opacity(0.5)),
-            ui.scale(28.0),
+            ui.scale(32.0),
         ))
         .child(
             div()
@@ -3307,156 +3308,6 @@ impl Render for Tip {
             .text_color(self.color)
             .child(self.text)
     }
-}
-
-/// The tab's own small drawings, as lines like the sidebar's icons.
-#[derive(Clone, Copy)]
-enum Glyph {
-    /// A chevron down: a file shown.
-    Open,
-    /// A chevron right: a file folded.
-    Closed,
-    /// Arrows from above and below meeting at a bar: fold everything.
-    FoldAll,
-    /// Arrows leaving a bar up and down: unfold everything.
-    UnfoldAll,
-    /// Arrows up and down: show the lines between.
-    Unfold,
-    /// A frame with lines across: one column.
-    Unified,
-    /// A frame cut down the middle: side by side.
-    Split,
-    Check,
-    Folder,
-    Warning,
-    /// A branch leaving its line.
-    Branch,
-    /// A pane's frame.
-    Pane,
-}
-
-/// `kind` in `color`, `size` points square.
-fn glyph(kind: Glyph, color: Hsla, size: f32) -> impl IntoElement {
-    canvas(
-        |_, _, _| {},
-        move |bounds, _, window, _| {
-            for path in glyph_paths(kind, bounds.origin, size) {
-                if let Ok(path) = path.build() {
-                    window.paint_path(path, color);
-                }
-            }
-        },
-    )
-    .flex_shrink_0()
-    .size(px(size))
-}
-
-fn glyph_paths(kind: Glyph, origin: Point<Pixels>, size: f32) -> Vec<PathBuilder> {
-    // Small ones are drawn on a 12-unit square, the large states' on a 28-unit one.
-    let units = match kind {
-        Glyph::Check | Glyph::Folder | Glyph::Warning | Glyph::Branch | Glyph::Pane => 28.0,
-        _ => 12.0,
-    };
-    let k = size / units;
-    let at = |x: f32, y: f32| origin + point(px(x * k), px(y * k));
-    let stroke = || PathBuilder::stroke(px(if units > 12.0 { 1.5 * k } else { 1.3 * k }));
-    let line = |points: &[(f32, f32)]| {
-        let mut path = stroke();
-        path.move_to(at(points[0].0, points[0].1));
-        for &(x, y) in &points[1..] {
-            path.line_to(at(x, y));
-        }
-        path
-    };
-    match kind {
-        Glyph::Open => vec![line(&[(2.5, 4.25), (6.0, 7.75), (9.5, 4.25)])],
-        Glyph::Closed => vec![line(&[(4.25, 2.5), (7.75, 6.0), (4.25, 9.5)])],
-        Glyph::FoldAll => vec![
-            line(&[(1.5, 6.0), (10.5, 6.0)]),
-            line(&[(6.0, 0.5), (6.0, 4.0)]),
-            line(&[(4.0, 2.25), (6.0, 4.25), (8.0, 2.25)]),
-            line(&[(6.0, 11.5), (6.0, 8.0)]),
-            line(&[(4.0, 9.75), (6.0, 7.75), (8.0, 9.75)]),
-        ],
-        Glyph::UnfoldAll => vec![
-            line(&[(1.5, 6.0), (10.5, 6.0)]),
-            line(&[(6.0, 4.0), (6.0, 0.75)]),
-            line(&[(4.0, 2.75), (6.0, 0.75), (8.0, 2.75)]),
-            line(&[(6.0, 8.0), (6.0, 11.25)]),
-            line(&[(4.0, 9.25), (6.0, 11.25), (8.0, 9.25)]),
-        ],
-        Glyph::Unfold => vec![
-            line(&[(3.6, 4.2), (6.0, 1.8), (8.4, 4.2)]),
-            line(&[(3.6, 7.8), (6.0, 10.2), (8.4, 7.8)]),
-        ],
-        Glyph::Unified => vec![
-            frame(at, stroke(), (1.5, 1.5), (10.5, 10.5), 1.5 * k),
-            line(&[(4.0, 4.5), (8.0, 4.5)]),
-            line(&[(4.0, 7.5), (8.0, 7.5)]),
-        ],
-        Glyph::Split => vec![
-            frame(at, stroke(), (1.5, 1.5), (10.5, 10.5), 1.5 * k),
-            line(&[(6.0, 1.5), (6.0, 10.5)]),
-        ],
-        Glyph::Check => vec![line(&[(6.0, 14.5), (11.0, 19.5), (22.0, 8.5)])],
-        Glyph::Folder => {
-            let mut outline = line(&[
-                (5.5, 6.5),
-                (10.5, 6.5),
-                (13.0, 9.0),
-                (22.5, 9.0),
-                (24.5, 11.0),
-                (24.5, 20.5),
-                (22.5, 22.5),
-                (5.5, 22.5),
-                (3.5, 20.5),
-                (3.5, 8.5),
-            ]);
-            outline.close();
-            vec![outline, line(&[(10.0, 15.5), (18.0, 15.5)])]
-        }
-        Glyph::Warning => {
-            let mut outline = line(&[(14.0, 4.5), (24.5, 23.0), (3.5, 23.0)]);
-            outline.close();
-            vec![
-                outline,
-                line(&[(14.0, 11.5), (14.0, 16.5)]),
-                line(&[(14.0, 19.5), (14.0, 20.0)]),
-            ]
-        }
-        Glyph::Branch => vec![
-            line(&[(9.0, 4.5), (9.0, 23.5)]),
-            line(&[(19.0, 4.5), (19.0, 10.5), (9.0, 18.0)]),
-        ],
-        Glyph::Pane => vec![
-            frame(at, stroke(), (3.5, 5.5), (24.5, 22.5), 2.5 * k),
-            line(&[(8.0, 11.0), (11.0, 14.0), (8.0, 17.0)]),
-            line(&[(13.5, 17.0), (19.0, 17.0)]),
-        ],
-    }
-}
-
-fn frame(
-    at: impl Fn(f32, f32) -> Point<Pixels>,
-    mut path: PathBuilder,
-    min: (f32, f32),
-    max: (f32, f32),
-    r: f32,
-) -> PathBuilder {
-    let (min, max) = (at(min.0, min.1), at(max.0, max.1));
-    let r = px(r);
-    let radii = point(r, r);
-    path.move_to(point(min.x + r, min.y));
-    path.line_to(point(max.x - r, min.y));
-    path.arc_to(radii, px(0.0), false, true, point(max.x, min.y + r));
-    path.line_to(point(max.x, max.y - r));
-    path.arc_to(radii, px(0.0), false, true, point(max.x - r, max.y));
-    path.line_to(point(min.x + r, max.y));
-    path.arc_to(radii, px(0.0), false, true, point(min.x, max.y - r));
-    path.line_to(point(min.x, min.y + r));
-    path.arc_to(radii, px(0.0), false, true, point(min.x + r, min.y));
-    path.close();
-    path
 }
 
 #[cfg(test)]

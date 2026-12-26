@@ -70,7 +70,7 @@ const INDENT: f32 = 18.0;
 const NO: f32 = 28.0;
 const ENTRY_INDENT: f32 = INDENT + NO + 8.0;
 /// The arrows that fold a note and the exact text.
-const ARROW: f32 = 10.0;
+const ARROW: f32 = 11.5;
 /// The filter's edge while nothing is typed and the ground of its clear button, in the text
 /// colour; the ground of the words it finds in a title, in the yellow.
 const FILTER_EDGE: f32 = 0.12;
@@ -632,7 +632,7 @@ impl CairnView {
             .child(footer_icon::icon(
                 Icon::Folder,
                 c.muted,
-                ui.scale(15.0 / footer_icon::SIZE),
+                ui.scale(17.0 / footer_icon::SIZE),
             ))
             .child(
                 div()
@@ -694,7 +694,7 @@ impl CairnView {
                     .child("never")
                     .into_any_element()
             } else if installed {
-                footer_icon::icon(Icon::Check, c.green, ui.scale(11.0 / footer_icon::SIZE))
+                footer_icon::icon(Icon::Check, c.green, ui.scale(12.5 / footer_icon::SIZE))
                     .into_any_element()
             } else {
                 div()
@@ -1578,7 +1578,7 @@ impl CairnView {
             .child(footer_icon::icon(
                 Icon::Search,
                 if typed { c.muted } else { c.dim },
-                ui.scale(12.0 / footer_icon::SIZE),
+                ui.scale(14.0 / footer_icon::SIZE),
             ))
             .child(div().flex_1().min_w(px(0.0)).child(input.clone()))
             .map(|row| {
@@ -1935,7 +1935,7 @@ impl CairnView {
             .child(footer_icon::icon(
                 Icon::Cairn,
                 c.dim,
-                ui.scale(34.0 / footer_icon::SIZE),
+                ui.scale(39.0 / footer_icon::SIZE),
             ))
             .child(self.title("This repository has not adopted cairn", ui))
             .child(self.sub(

@@ -527,7 +527,7 @@ impl BrowserView {
                 .child(footer_icon::icon(
                     icon,
                     color,
-                    ui.scale(12.0 / footer_icon::SIZE),
+                    ui.scale(14.0 / footer_icon::SIZE),
                 ))
         };
         let state = &self.state;
@@ -613,12 +613,11 @@ impl BrowserView {
             .text_size(ui.px(12.0))
             .cursor_pointer()
             .hover(move |style| style.bg(highlight))
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .text_color(hsla(theme.fg(|t| t.agents_accent), 1.0))
-                    .child("↓"),
-            )
+            .child(footer_icon::sized(
+                Icon::ArrowDown,
+                hsla(theme.fg(|t| t.agents_accent), 1.0),
+                ui.scale(14.0),
+            ))
             .child(
                 div()
                     .min_w(px(0.0))
@@ -720,15 +719,19 @@ impl BrowserView {
         let theme = &*self.theme;
         let fg = |pick: Pick| hsla(theme.fg(pick), 1.0);
         let highlight = hsla(theme.bg(|t| t.agent_selected), 1.0);
-        let button = |id: &'static str, label: &'static str| {
+        let button = |id: &'static str, icon: Icon| {
             div()
                 .id(id)
-                .px(ui.px(5.0))
+                .flex_shrink_0()
+                .w(ui.px(18.0))
+                .h(ui.px(19.5))
+                .flex()
+                .items_center()
+                .justify_center()
                 .rounded(px(4.0))
-                .text_color(fg(|t| t.muted))
                 .cursor_pointer()
                 .hover(move |style| style.bg(highlight))
-                .child(label)
+                .child(footer_icon::sized(icon, fg(|t| t.muted), ui.scale(14.0)))
         };
         div()
             .id("browser-find-bar")
@@ -756,13 +759,15 @@ impl BrowserView {
                         .child("No match"),
                 )
             })
-            .child(button("browser-find-previous", "↑").on_click(cx.listener(
-                |this, _, window, cx| this.find_previous(&menu::FindPrevious, window, cx),
-            )))
-            .child(button("browser-find-next", "↓").on_click(
+            .child(
+                button("browser-find-previous", Icon::ArrowUp).on_click(cx.listener(
+                    |this, _, window, cx| this.find_previous(&menu::FindPrevious, window, cx),
+                )),
+            )
+            .child(button("browser-find-next", Icon::ArrowDown).on_click(
                 cx.listener(|this, _, window, cx| this.find_next(&menu::FindNext, window, cx)),
             ))
-            .child(button("browser-find-close", "×").on_click(
+            .child(button("browser-find-close", Icon::Close).on_click(
                 cx.listener(|this, _, window, cx| this.close_find(&menu::CloseFind, window, cx)),
             ))
     }
