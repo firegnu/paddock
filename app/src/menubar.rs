@@ -4,7 +4,10 @@
 //! of the agents comes from `overview.rs`, so it never disagrees with the Overview. The icon is
 //! `menubar_item.rs`'s, the drawing `menubar_view.rs`'s.
 use crate::overview::{self, Page, State, Who};
-use std::time::{Duration, Instant};
+use std::{
+    path::PathBuf,
+    time::{Duration, Instant},
+};
 
 /// How the icon stands in the menu bar.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -39,6 +42,8 @@ pub fn wanted(on: bool, test_run: bool) -> bool {
 pub enum Go {
     /// The agent's pane.
     Agent(Who),
+    /// The pictures to look at in this folder (P5-221).
+    Look(PathBuf),
     /// The Overview, from the line for those working that are not listed.
     More,
     /// The Overview, from the foot.
@@ -48,18 +53,28 @@ pub enum Go {
 /// Someone waiting.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Asking {
-    /// `None` when it is corral that cannot be read: there is no pane to go to.
+    /// `None` when it is corral that cannot be read: there is no pane to go to; and for pictures.
     pub who: Option<Who>,
+    /// The folder of the pictures to look at (P5-221).
+    pub look: Option<PathBuf>,
     pub label: String,
     pub error: bool,
     pub time: String,
     pub question: String,
-    /// `+2 more` when it asks more than that.
+    /// `+2 more` when it asks more than that, or how many pictures there are.
     pub more: String,
     /// The command to approve, or what went wrong, in one line.
     pub code: Option<String>,
     /// corral cut what it asks short.
     pub cut: bool,
+}
+
+impl Asking {
+    /// Where it leads, if anywhere.
+    pub fn go(&self) -> Option<Go> {
+        let agent = self.who.clone().map(Go::Agent);
+        agent.or_else(|| self.look.clone().map(Go::Look))
+    }
 }
 
 /// An agent with a new reply, or at work.
@@ -141,10 +156,9 @@ impl Panel {
 
     /// Everywhere the panel leads, from the top down.
     pub fn ways(&self) -> Vec<Go> {
-        let asks = self.asks.iter().filter_map(|ask| ask.who.clone());
+        let asks = self.asks.iter().filter_map(Asking::go);
         let lines = self.replies.iter().chain(&self.working);
-        asks.chain(lines.map(|line| line.who.clone()))
-            .map(Go::Agent)
+        asks.chain(lines.map(|line| Go::Agent(line.who.clone())))
             .chain((self.more > 0).then_some(Go::More))
             .chain([Go::Overview])
             .collect()
@@ -172,8 +186,11 @@ fn asking(ask: &overview::Ask) -> Asking {
         Some(((text, _), rest)) => (text.clone(), format!("+{} more", rest.len())),
         None => Default::default(),
     };
+    let look = ask.look.as_ref();
+    let more = look.map_or(more, |(_, small)| small.clone());
     Asking {
         who: ask.who.clone(),
+        look: look.map(|(folder, _)| folder.clone()),
         label: ask.label.clone(),
         error: ask.error,
         time: ask.time.clone(),

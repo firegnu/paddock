@@ -142,6 +142,9 @@ const MENU_WIDTH: f32 = 276.0;
 /// after paddock opens the first is, so that nothing is handed over before the agents are read.
 const LOOP_EVERY: Duration = Duration::from_secs(5);
 
+/// How wide a card's Look button is.
+const LOOK: f32 = 44.0;
+
 /// What the window tells the tab every time it draws.
 pub struct Frame {
     /// The focused pane's directory: `None` with no pane in focus, `Some(None)` for a pane with
@@ -159,6 +162,8 @@ pub struct Frame {
     pub agents: Vec<Seen>,
     /// The `corral` command, which the Loop hands tasks over with.
     pub corral: String,
+    /// The tasks with pictures to look at: their repository, id and folder (P5-221).
+    pub looks: Vec<(PathBuf, String, PathBuf)>,
 }
 
 /// What the tab asks of the window.
@@ -178,6 +183,8 @@ pub enum KanbanEvent {
         file: String,
         draft: bool,
     },
+    /// Look at the pictures in this folder (P5-221).
+    Look(PathBuf),
     /// What the Loop tells the Inbox changed ([`KanbanView::loop_notices`]).
     Loop,
 }
@@ -317,6 +324,8 @@ pub struct KanbanView {
     reason: Option<Reason>,
     /// The `corral` command, as the window gives it.
     corral: String,
+    /// The tasks with pictures to look at, as the window gives them.
+    looks: Vec<(PathBuf, String, PathBuf)>,
     /// Every repository's Loop, as kept.
     loops: Loops,
     /// When the tab was made: no loop is read for before [`LOOP_EVERY`] after.
@@ -423,6 +432,7 @@ impl KanbanView {
             moves: HashMap::new(),
             reason: None,
             corral: "corral".into(),
+            looks: Vec::new(),
             loops: Loops::load(kanban_loop::kept_path()),
             began: Instant::now(),
             loop_reads: HashMap::new(),
@@ -473,8 +483,9 @@ impl KanbanView {
             changed = true;
         }
         self.corral = frame.corral;
-        if frame.agents != self.agents {
+        if frame.agents != self.agents || frame.looks != self.looks {
             self.agents = frame.agents;
+            self.looks = frame.looks;
             // The open menu lists their repositories.
             changed |= self.rebuild() || self.menu.is_some();
         }
@@ -730,12 +741,25 @@ impl KanbanView {
         true
     }
 
+    /// Where the pictures of the task `id` of `repo` to look at are (P5-221).
+    fn pictures(&self, repo: &Path, id: &str) -> Option<&PathBuf> {
+        let mut looks = self.looks.iter();
+        looks
+            .find(|(its, task, _)| its == repo && task == id)
+            .map(|(_, _, folder)| folder)
+    }
+
     /// The board again from the latest read and agents: whether it changed.
     fn rebuild(&mut self) -> bool {
-        let board = match &self.read {
+        let mut board = match &self.read {
             Some(Read::Board(facts)) => Some(kanban::board(facts, &self.agents, now())),
             _ => None,
         };
+        if let Some(board) = &mut board {
+            for card in board.columns.iter_mut().flatten() {
+                card.needs_you |= self.pictures(&board.repo, &card.id).is_some();
+            }
+        }
         // Its loop as Git now has it, whether on or not.
         if let Some(board) = &board {
             self.settle_loop(board);
@@ -3189,7 +3213,7 @@ impl KanbanView {
                 self.waits(card, under, fit, ui)
                     .filter(|_| !compact)
                     .map(IntoElement::into_any_element),
-                self.asks(card, under, fit, ui)
+                self.asks(card, under, fit, ui, cx)
                     .filter(|_| !compact)
                     .map(IntoElement::into_any_element),
                 self.footer(card, place, hovered, under, ring, fit, ui, cx)
@@ -3607,7 +3631,14 @@ impl KanbanView {
     /// task file says they are waited on for, cut here with `…` to `room` (GPUI's own cut left
     /// the text running out of its block, P5-113), the whole of it shown when the mouse is on the
     /// line. Only Needs you when just its agent waits.
-    fn asks(&self, card: &Card, room: f32, fit: &Fit, ui: &UiFont) -> Option<Stateful<Div>> {
+    fn asks(
+        &self,
+        card: &Card,
+        room: f32,
+        fit: &Fit,
+        ui: &UiFont,
+        cx: &mut Context<Self>,
+    ) -> Option<Stateful<Div>> {
         if !card.needs_you {
             return None;
         }
@@ -3619,7 +3650,17 @@ impl KanbanView {
             .as_deref()
             .map(str::trim)
             .filter(|a| !a.is_empty());
-        let left = room - fit.bold(lead, UNDER_SIZE) - gap - SPARE;
+        let look = self
+            .board
+            .as_ref()
+            .and_then(|board| self.pictures(&board.repo, &card.id))
+            .cloned();
+        let button = if look.is_some() {
+            ui.scale(LOOK) + gap
+        } else {
+            0.0
+        };
+        let left = room - fit.bold(lead, UNDER_SIZE) - gap - button - SPARE;
         let words = asks.map(|asks| asks_words(asks, left, &|cut| fit.normal(cut, UNDER_SIZE)));
         let mut line = div()
             .id(SharedString::from(format!("kanban-asks-{}", card.file)))
@@ -3636,7 +3677,27 @@ impl KanbanView {
                     .text_color(c.yellow)
                     .child(lead),
             )
-            .children(words.map(|words| div().text_color(c.text).child(words)));
+            .children(words.map(|words| div().text_color(c.text).child(words)))
+            .children(look.map(|folder| {
+                div()
+                    .id("kanban-look")
+                    .flex_shrink_0()
+                    .w(ui.px(LOOK))
+                    .flex()
+                    .justify_center()
+                    .rounded(ui.px(8.0))
+                    .bg(c.yellow.opacity(0.16))
+                    .text_size(ui.px(11.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(c.yellow)
+                    .cursor_pointer()
+                    .hover(move |style| style.bg(c.yellow.opacity(0.28)))
+                    .child("Look")
+                    .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                        cx.stop_propagation();
+                        cx.emit(KanbanEvent::Look(folder.clone()));
+                    }))
+            }));
         if let Some(asks) = asks {
             let note = Note::new(format!("{lead}: {asks}").into(), &self.theme, ui);
             line = line.tooltip(move |_, cx| cx.new(|_| note.clone()).into());

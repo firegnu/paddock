@@ -38,8 +38,9 @@ cursor-icon = { version = "1.2", default-features = false }
 # Display widths for the Agents panel's monospace lines (already in the lock through GPUI).
 unicode-width = "0.2"
 toml = "1"
-# The About window's app icon handed to GPUI as pixels (already in the lock through GPUI).
-image = { version = "0.25", default-features = false }
+# The About window's app icon handed to GPUI as pixels, and the pictures to look at read and written
+# (`look.rs`, P5-221; already in the lock through GPUI).
+image = { version = "0.25", default-features = false, features = ["png"] }
 # The app icon, kept as SVG and rendered to pixels (already in the lock through GPUI).
 resvg = { version = "0.46", default-features = false }
 # The Changes tab: syntax colours for the diffs (pure-Rust regex engine, the bundled grammars
@@ -174,5 +175,7 @@ objc2-web-kit = { version = "=0.3.2", default-features = false, features = [
 [dev-dependencies]
 # Exercise application globals and background tasks without opening native windows.
 gpui = { package = "gpui-pre", version = "=0.3.8", features = ["test-support"] }
+# Drawing a window into a picture without showing it (`examples/shot.rs`, P5-221).
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.8", features = ["font-kit", "runtime_shaders", "test-support"] }
 # Only for `examples/bundle.rs`, writing the app icon (already in the lock through GPUI).
 png = "0.18"

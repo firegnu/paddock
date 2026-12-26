@@ -30,7 +30,12 @@ fn same_popup(a: Popup, b: Popup) -> bool {
 fn dims(popup: Popup) -> bool {
     matches!(
         popup,
-        Popup::Palette | Popup::NewTask | Popup::NewAgent | Popup::RemoteAgent | Popup::Overview
+        Popup::Palette
+            | Popup::NewTask
+            | Popup::NewAgent
+            | Popup::RemoteAgent
+            | Popup::Overview
+            | Popup::Look
     )
 }
 
@@ -71,6 +76,7 @@ pub(super) struct Leaving {
     remote_agent: Option<Entity<RemoteAgentView>>,
     send: Option<send_panel::SendPanel>,
     overview: Option<overview_page::Open>,
+    look: Option<Entity<LookView>>,
 }
 
 /// The tab on show, as far as a pane growing or the rim sliding goes: its machine, where it is
@@ -436,6 +442,7 @@ impl PaddockWindow {
             remote_agent: self.remote_agent.clone(),
             send: self.send.take(),
             overview: self.overview.take(),
+            look: self.look.clone(),
         };
         self.motion.leave(kept, Instant::now());
     }
@@ -733,6 +740,7 @@ impl PaddockWindow {
         std::mem::swap(&mut self.remote_agent, &mut kept.remote_agent);
         std::mem::swap(&mut self.send, &mut kept.send);
         std::mem::swap(&mut self.overview, &mut kept.overview);
+        std::mem::swap(&mut self.look, &mut kept.look);
     }
 }
 
@@ -757,6 +765,7 @@ mod tests {
             remote_agent: None,
             send: None,
             overview: None,
+            look: None,
         }
     }
 
