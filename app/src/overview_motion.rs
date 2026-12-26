@@ -242,6 +242,24 @@ impl Way {
             None => points.push((left.max(now - RUN).min(now - LEAST), y)),
         }
         points.push((now, y));
+        Way::through(points)
+    }
+
+    /// From a controller's picture down to an agent's: from `from` straight down, round a corner
+    /// `bend` large, and across to `to`.
+    pub fn down(from: (f32, f32), to: (f32, f32), bend: f32) -> Way {
+        const STEPS: usize = 6;
+        let mut points = vec![from];
+        for step in 0..=STEPS {
+            let t = step as f32 / STEPS as f32;
+            let u = 1.0 - t;
+            points.push((from.0 + bend * t * t, to.1 - bend * u * u));
+        }
+        points.push(to);
+        Way::through(points)
+    }
+
+    fn through(points: Vec<(f32, f32)>) -> Way {
         let mut along = 0.0;
         let mut last = points[0];
         let points = points.into_iter().map(|point| {
@@ -419,6 +437,15 @@ mod tests {
         // A controller that began later has no line before that.
         let way = Way::new(Some(BEND), 780.0, (834.0, 1200.0, 160.0));
         assert_eq!(way.piece(0.0, 1.0).unwrap()[0], (780.0, 100.0));
+    }
+
+    #[test]
+    fn a_light_goes_from_the_controllers_picture_to_the_agents() {
+        let way = Way::down((71.0, 100.0), (95.0, 180.0), 11.0);
+        let all = way.piece(0.0, way.length()).unwrap();
+        assert_eq!((all[0], all[1]), ((71.0, 100.0), (71.0, 169.0)));
+        assert!(all.contains(&(82.0, 180.0)));
+        assert_eq!(*all.last().unwrap(), (95.0, 180.0));
     }
 
     #[test]

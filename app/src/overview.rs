@@ -19,6 +19,8 @@ use std::{
 
 /// How far back the timeline goes, in seconds.
 pub const SPAN: f64 = 6.0 * 3600.0;
+/// How long an agent stops at the least for a gap in its line, in seconds.
+const PAUSE: f64 = 5.0 * 60.0;
 
 /// How an agent is doing, the most urgent first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -128,7 +130,7 @@ pub struct Row {
     pub words: &'static str,
     /// For how long; empty when corral does not say.
     pub time: String,
-    /// The program it is, as people call it.
+    /// The program it is, by corral's name for it.
     pub kind: Option<String>,
     /// Its `task` label.
     pub id: Option<String>,
@@ -484,7 +486,7 @@ fn past_state(segment: &Segment) -> Option<State> {
 }
 
 /// When a run worked or waited, as far as `until`, where one still going on is taken to end;
-/// `now` the time there.
+/// `now` the time there. A pause shorter than [`PAUSE`] does not break what goes on.
 fn stretches(segments: &[Segment], until: f64, now: f64) -> Vec<Stretch> {
     let mut stretches: Vec<Stretch> = Vec::new();
     let mut last_end = f64::NEG_INFINITY;
@@ -495,8 +497,7 @@ fn stretches(segments: &[Segment], until: f64, now: f64) -> Vec<Stretch> {
         };
         let to = (now - end).max(0.0);
         match stretches.last_mut() {
-            // Starting and then working is one stretch of work.
-            Some(last) if last.state == state && last_end == segment.start => last.to = to,
+            Some(last) if last.state == state && segment.start - last_end < PAUSE => last.to = to,
             _ => stretches.push(Stretch {
                 from: now - segment.start,
                 to,
@@ -671,10 +672,7 @@ impl Source<'_> {
             state,
             words,
             time,
-            kind: agent.kind.as_deref().map(|kind| match kind {
-                "claude" => "Claude".into(),
-                kind => integrations::name(kind),
-            }),
+            kind: agent.kind.clone(),
             id: id.map(str::to_owned),
             title: match file {
                 Some(file) => file.title.clone(),

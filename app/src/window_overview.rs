@@ -6,7 +6,9 @@
 use super::*;
 use crate::{
     activity::local_offset,
+    card,
     corral::{Client, NoHistory},
+    integrations, kind_icon,
     overview::{self, Ask, Away, Done, Files, Page, Past, Row, SPAN, State, Wanted, Who},
     overview_motion::{self, Clock, Seen, TAILS, Way},
     reduce_motion,
@@ -30,10 +32,25 @@ const SENTENCE: f32 = 72.0;
 const OVER_ASKS: f32 = 24.0;
 const OVER_DAY: f32 = 24.0;
 const FOOT: f32 = 47.0;
-/// The page's sides, a line's inside them, and an agent's further in than its controller's.
+/// The page's sides, and a line's inside them.
 const SIDE: f32 = 40.0;
 const PAD: f32 = 16.0;
-const INDENT: f32 = 22.0;
+/// The avatars, a controller's and an agent's: how large, and where across the page.
+const LEAD_FACE: (f32, f32) = (30.0, SIDE + PAD);
+const AGENT_FACE: (f32, f32) = (22.0, SIDE + PAD + 42.0);
+/// Where a controller's words begin, and an agent's.
+const LEAD_WORDS: f32 = SIDE + PAD + 42.0;
+const AGENT_WORDS: f32 = SIDE + PAD + 74.0;
+/// The line from a controller's avatar to those of its agents: where it goes down, how large its
+/// corners are, and where it ends.
+const SENT: f32 = SIDE + PAD + 15.0;
+const SENT_BEND: f32 = 11.0;
+const SENT_END: f32 = SIDE + PAD + 39.0;
+/// The light's tails on it: how long, how much each shows, and how thick.
+const SENT_TAILS: [(f32, f32, f32); 2] = [(30.0, 0.35, 2.0), (10.0, 1.0, 1.8)];
+/// The ground of a group reaches this far above its first line and below its last.
+const BAND_OVER: f32 = 7.0;
+const BAND_UNDER: f32 = 5.0;
 /// How much of the page the words of a line take, the room between them and the timeline, and
 /// the timeline's right end from the page's.
 const WORDS: f32 = 0.34;
@@ -70,12 +87,12 @@ const FADE: f32 = 34.0;
 const CARDS: usize = 2;
 const ASKS_MOST: f32 = 0.42;
 
-/// How much room the lines take: a controller's with something under it and by itself, an
-/// agent's, the room between repositories, and how many lines of its reply a controller has.
+/// How much room the lines take: a controller's, and with one line of words under its name; an
+/// agent's; the room between groups; and how many lines of its reply a controller has at most.
 #[derive(Debug, PartialEq)]
 struct Room {
     lead: f32,
-    lone: f32,
+    short: f32,
     row: f32,
     gap: f32,
     lines: usize,
@@ -84,24 +101,24 @@ struct Room {
 /// From roomy to tight.
 const ROOMS: [Room; 3] = [
     Room {
-        lead: 112.0,
-        lone: 92.0,
-        row: 60.0,
-        gap: 22.0,
+        lead: 86.0,
+        short: 68.0,
+        row: 47.0,
+        gap: 30.0,
         lines: 2,
     },
     Room {
-        lead: 80.0,
-        lone: 72.0,
-        row: 54.0,
-        gap: 18.0,
+        lead: 68.0,
+        short: 68.0,
+        row: 45.0,
+        gap: 26.0,
         lines: 1,
     },
     Room {
-        lead: 42.0,
-        lone: 42.0,
+        lead: 40.0,
+        short: 40.0,
         row: 31.0,
-        gap: 13.0,
+        gap: 21.0,
         lines: 0,
     },
 ];
@@ -230,6 +247,41 @@ fn levels(done: &[Done], track: Track) -> Vec<usize> {
     done.iter().map(level).collect()
 }
 
+/// What is said under an agent's name: what it does or said last, after its kind if there is no
+/// icon to tell it by.
+fn said(row: &Row) -> String {
+    let kind = row.kind.as_deref();
+    match kind.filter(|kind| kind_icon::of(kind).is_none()) {
+        Some(kind) => format!("{} · {}", integrations::name(kind), row.now),
+        None => row.now.clone(),
+    }
+}
+
+/// How many lines a controller's words under its name take in `room`, on a page `width` wide. A
+/// tool, a question or an error is cut to one; a reply takes two unless it is sure to fit in one.
+fn said_lines(row: &Row, room: &Room, width: f32) -> usize {
+    // At the size they are, wider than most letters are, and than any sign of Chinese.
+    let wide = |c: char| if c.is_ascii() { 8.0 } else { 13.0 };
+    let reply = matches!(row.state, State::Reply | State::Idle);
+    let long = || said(row).chars().map(wide).sum::<f32>() > words_end(width) - LEAD_WORDS;
+    match room.lines {
+        2 if !(reply && long()) => 1,
+        lines => lines,
+    }
+}
+
+/// The line from a controller's avatar to that of an agent it sent.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Sent {
+    /// Where the controller's line in the timeline lies.
+    line: f32,
+    /// From the foot of its avatar, from where the line to the agent above turned off, and to
+    /// the middle of the agent's avatar.
+    foot: f32,
+    from: f32,
+    to: f32,
+}
+
 /// What a line of the page is.
 enum What<'a> {
     /// A controller, named by its repository, with the tasks ended under it and how far down
@@ -238,8 +290,8 @@ enum What<'a> {
     /// A repository without a controller.
     Repository(&'a str),
     Machine(&'a str),
-    /// An agent, and where its controller's line is.
-    Agent(&'a Row, Option<f32>),
+    /// An agent, and how it hangs from its controller.
+    Agent(&'a Row, Option<Sent>),
 }
 
 struct Line<'a> {
@@ -267,6 +319,8 @@ struct Plan<'a> {
     width: f32,
     track: Track,
     lines: Vec<Line<'a>>,
+    /// The groups, a controller with those it sent, a repository or a machine: from and to.
+    bands: Vec<(f32, f32)>,
     height: f32,
 }
 
@@ -278,40 +332,67 @@ impl<'a> Plan<'a> {
             width,
             track: Track::new(width),
             lines: Vec::new(),
+            bands: Vec::new(),
             height: HOURS,
         };
         let roomy = room.lines > 0;
         let agent = if roomy { 18.0 } else { room.row / 2.0 };
         for block in &page.blocks {
-            let from = match &block.lead {
+            let top = plan.height;
+            let mut sent = match &block.lead {
                 None => {
                     plan.put(REPOSITORY, 0.0, What::Repository(&block.name));
                     None
                 }
                 Some(lead) => {
                     let levels = levels(&block.done, plan.track);
-                    let height = match levels.iter().max() {
-                        Some(&deepest) => room.lead.max(LOOP_ROOM + LOOP_EVERY * deepest as f32),
-                        None if block.rows.is_empty() => room.lone,
-                        None => room.lead,
+                    let words = match said_lines(lead, room, width) {
+                        2 => room.lead,
+                        _ => room.short,
                     };
+                    let deepest = levels.iter().max();
+                    let height = deepest.map_or(words, |&deepest| {
+                        words.max(LOOP_ROOM + LOOP_EVERY * deepest as f32)
+                    });
                     let done = levels.into_iter().zip(&block.done).collect();
                     let what = What::Lead(&block.name, lead, done);
-                    Some(plan.put(height, if roomy { 25.0 } else { 21.0 }, what))
+                    let line = plan.put(height, if roomy { 25.0 } else { 21.0 }, what);
+                    let foot = line + if roomy { 20.0 } else { 16.0 };
+                    Some(Sent {
+                        line,
+                        foot,
+                        from: foot,
+                        to: foot,
+                    })
                 }
             };
             for row in &block.rows {
-                plan.put(room.row, agent, What::Agent(row, from));
+                let to = plan.height + agent + if roomy { 1.0 } else { 0.0 };
+                if let Some(sent) = &mut sent {
+                    sent.to = to;
+                }
+                plan.put(room.row, agent, What::Agent(row, sent));
+                if let Some(sent) = &mut sent {
+                    sent.from = to - SENT_BEND;
+                }
             }
-            plan.height += room.gap;
+            plan.end_group(top);
         }
         for machine in &page.machines {
+            let top = plan.height;
             plan.put(MACHINE, 0.0, What::Machine(&machine.label));
             for row in &machine.rows {
                 plan.put(room.row, agent, What::Agent(row, None));
             }
+            plan.end_group(top);
         }
         plan
+    }
+
+    /// The lines from `top` on are a group, and the next begins after a gap.
+    fn end_group(&mut self, top: f32) {
+        self.bands.push((top - BAND_OVER, self.height + BAND_UNDER));
+        self.height += self.room.gap;
     }
 
     /// Adds a line at the foot; where its line in the timeline lies.
@@ -434,6 +515,9 @@ struct Ink {
     halos: Vec<(f32, f32, f32, Hsla)>,
     /// A state now: where, how large, its colour, and how much of it shows if it is hollow.
     dots: Vec<(f32, f32, f32, Hsla, Option<f32>)>,
+    /// From the controllers' avatars to their agents', and the lights on the way.
+    sent: Vec<(Sent, Hsla)>,
+    sent_lights: Vec<Tail>,
     /// How far across what goes on is drawn as the page opens; all of it with none.
     edge: Option<f32>,
     /// What to say under the mouse: from, to and how far down.
@@ -472,12 +556,52 @@ fn round(origin: Point<Pixels>, (x, y, radius): (f32, f32, f32), color: Hsla, s:
     fill(bounds, color).corner_radii(px(radius * s))
 }
 
+fn paint_light(
+    (points, thick, shown): &Tail,
+    color: Hsla,
+    origin: Point<Pixels>,
+    s: f32,
+    window: &mut Window,
+) {
+    let color = color.opacity(*shown);
+    let (from, to) = (points[0], points[points.len() - 1]);
+    // Level: a box does. Else it goes round a bend.
+    if from.1 == to.1 {
+        let bounds = (from.0, from.1 - thick / 2.0, to.0 - from.0, *thick);
+        let tail = fill(boxed(origin, bounds, s), color);
+        window.paint_quad(tail.corner_radii(px(thick.min(to.0 - from.0) / 2.0 * s)));
+        return;
+    }
+    let mut path = gpui::PathBuilder::stroke(px(thick * s));
+    path.move_to(place(origin, from.0, from.1, s));
+    for (x, y) in &points[1..] {
+        path.line_to(place(origin, *x, *y, s));
+    }
+    if let Ok(path) = path.build() {
+        window.paint_path(path, color);
+    }
+}
+
 impl Ink {
     fn paint(&self, shades: Shades, bounds: Bounds<Pixels>, s: f32, window: &mut Window) {
         let origin = bounds.origin;
         for &(x, down) in &self.hours {
             let hour = boxed(origin, (x - 0.5, 26.0, 1.0, down - 26.0), s);
             window.paint_quad(fill(hour, shades.hour));
+        }
+        for (sent, color) in &self.sent {
+            let at = |x: f32, y: f32| place(origin, x, y, s);
+            let mut path = gpui::PathBuilder::stroke(px(THIN * s));
+            path.move_to(at(SENT, sent.from));
+            path.line_to(at(SENT, sent.to - SENT_BEND));
+            path.curve_to(at(SENT + SENT_BEND, sent.to), at(SENT, sent.to));
+            path.line_to(at(SENT_END, sent.to));
+            if let Ok(path) = path.build() {
+                window.paint_path(path, *color);
+            }
+        }
+        for light in &self.sent_lights {
+            paint_light(light, shades.light, origin, s, window);
         }
         let mask = self.edge.map(|edge| ContentMask {
             bounds: Bounds::new(origin, size(px(edge * s), bounds.size.height)),
@@ -522,24 +646,8 @@ impl Ink {
             };
             window.paint_quad(painted.corner_radii(radius));
         }
-        for (points, thick, shown) in &self.lights {
-            let color = shades.light.opacity(*shown);
-            let (from, to) = (points[0], points[points.len() - 1]);
-            // Level: a box does. Else it goes round a bend.
-            if from.1 == to.1 {
-                let bounds = (from.0, from.1 - thick / 2.0, to.0 - from.0, *thick);
-                let tail = fill(boxed(origin, bounds, s), color);
-                window.paint_quad(tail.corner_radii(px(thick.min(to.0 - from.0) / 2.0 * s)));
-                continue;
-            }
-            let mut path = gpui::PathBuilder::stroke(px(thick * s));
-            path.move_to(place(origin, from.0, from.1, s));
-            for (x, y) in &points[1..] {
-                path.line_to(place(origin, *x, *y, s));
-            }
-            if let Ok(path) = path.build() {
-                window.paint_path(path, color);
-            }
+        for light in &self.lights {
+            paint_light(light, shades.light, origin, s, window);
         }
         let ringed = |(x, y, radius): (f32, f32, f32), ground, thick: f32, color| {
             let bounds = (x - radius, y - radius, 2.0 * radius, 2.0 * radius);
@@ -1411,6 +1519,15 @@ impl PaddockWindow {
         }
     }
 
+    /// The ground of a group, over the page's: a little lighter than it.
+    fn band(&self) -> Hsla {
+        if self.theme.is_light() {
+            gpui::white().opacity(0.4)
+        } else {
+            self.fg(|t| t.agents_accent).opacity(0.055)
+        }
+    }
+
     /// The light on something of `color`: nearly white, or on a light ground nearly as dark as
     /// the text.
     fn light(&self, color: Hsla) -> Hsla {
@@ -1590,11 +1707,27 @@ impl PaddockWindow {
                     let lane = (*row, line.nth, true);
                     self.overview_lane(&mut ink, lane, (left, y), way, open, drawn);
                 }
-                What::Agent(row, from) => {
+                What::Agent(row, sent) => {
+                    if let Some(sent) = sent {
+                        // It comes with the words beside it.
+                        let (up, _) = clock.words(line.nth);
+                        ink.sent.push((*sent, shades.fork.opacity(up)));
+                        let light = clock.light(open.seen.of(&row.who).0);
+                        if let Some((share, shown)) = light.filter(|_| row.state == State::Working)
+                        {
+                            let to = (SENT_END, sent.to);
+                            let way = Way::down((SENT, sent.foot), to, SENT_BEND);
+                            for (long, strength, thick) in SENT_TAILS {
+                                let tail = way.tail(share, long);
+                                ink.sent_lights
+                                    .extend(tail.map(|tail| (tail, thick, strength * shown * up)));
+                            }
+                        }
+                    }
                     let began = row.lane.began();
                     let mut left = began.map_or(track.now, |ago| track.at(ago));
                     let mut bend = None;
-                    if let Some(from) = from
+                    if let Some(Sent { line: from, .. }) = sent
                         && began.is_some_and(|ago| ago < SPAN)
                     {
                         let x = left.min(track.now - FORK_LAST);
@@ -1628,7 +1761,21 @@ impl PaddockWindow {
         }
         let s = ui.scale(1.0);
         let time = now();
-        let shades = self.shades(ground);
+        let band = self.band();
+        let bands = plan.bands.iter().map(|&(top, end)| {
+            div()
+                .absolute()
+                .left(ui.px(SIDE))
+                .right(ui.px(SIDE))
+                .top(ui.px(top))
+                .h(ui.px(end - top))
+                .rounded(ui.px(16.0))
+                .bg(band)
+        });
+        let bands: Vec<_> = bands.collect();
+        // What the lines stand on.
+        let within = ground.blend(band);
+        let shades = self.shades(within);
         let ink = Rc::new(self.overview_ink(plan, open, shades, time));
         let painted = ink.clone();
         let drawn = canvas(
@@ -1688,7 +1835,7 @@ impl PaddockWindow {
         let words: Vec<AnyElement> = plan
             .lines
             .iter()
-            .map(|line| self.overview_words(line, plan, open, ground, ui, cx))
+            .map(|line| self.overview_words(line, plan, open, within, ui, cx))
             .collect();
         let tip = open.tip.as_ref().map(|tip| {
             div()
@@ -1748,6 +1895,7 @@ impl PaddockWindow {
                         .relative()
                         .w_full()
                         .h(ui.px(plan.height))
+                        .children(bands)
                         .children(words)
                         // Now: from its clock down behind every line, and the light on it.
                         .child(
@@ -1852,7 +2000,11 @@ impl PaddockWindow {
         let resting = if lit { 0.065 } else { 0.0 };
         let changed = clock.wash(open.seen.of(&row.who).1);
         let lit_ground = accent.opacity(resting + (0.17 - resting) * changed);
-        let start = SIDE + PAD + if name.is_some() { 0.0 } else { INDENT };
+        let start = if name.is_some() {
+            LEAD_WORDS
+        } else {
+            AGENT_WORDS
+        };
         let width = words_end(plan.width) - start;
         let text = if idle {
             self.soft()
@@ -1898,27 +2050,26 @@ impl PaddockWindow {
                     .truncate()
                     .text_size(ui.px(12.5))
                     .text_color(dimmer)
-                    .child(row.now.clone()),
+                    .child(said(row)),
             )
         });
         let second = (plan.room.lines > 0).then(|| {
-            let words = match &row.kind {
-                Some(kind) => format!("{kind} · {}", row.now),
-                None => row.now.clone(),
-            };
-            let second = div().overflow_hidden().text_ellipsis();
+            let second = div()
+                .overflow_hidden()
+                .text_ellipsis()
+                .text_size(ui.px(12.5));
             match name {
                 Some(_) => second
-                    .mt(ui.px(2.0))
-                    .text_size(ui.px(13.0))
+                    .mt(ui.px(1.0))
+                    .line_height(ui.px(18.0))
                     .text_color(self.fg(|t| t.agents_dim))
-                    .line_clamp(plan.room.lines),
+                    .line_clamp(said_lines(row, plan.room, plan.width)),
                 None => second
-                    .text_size(ui.px(12.5))
+                    .line_height(ui.px(17.0))
                     .text_color(dimmer)
                     .line_clamp(1),
             }
-            .child(words)
+            .child(said(row))
         });
         let half = match (name, plan.room.lines) {
             (None, _) => 11.0,
@@ -1942,6 +2093,23 @@ impl PaddockWindow {
                 .child(words)
         };
         let lit_solid = ground.blend(lit_ground);
+        let ((side, left), above) = match (name, plan.room.lines) {
+            (Some(_), 0) => (LEAD_FACE, 15.0),
+            (Some(_), _) => (LEAD_FACE, 11.0),
+            (None, 0) => (AGENT_FACE, 11.0),
+            (None, _) => (AGENT_FACE, 10.0),
+        };
+        let brand = row.kind.as_deref().map(card::brand);
+        let face = (brand.as_ref(), row.who.name.as_str());
+        let face = crate::sidebar::face(&self.theme, ui, face, side);
+        let crown = name.map(|_| {
+            crate::sidebar::crown_disc(&self.theme, ui, lit_solid)
+                .left(ui.px(-7.0))
+                .top(ui.px(-8.0))
+        });
+        let avatar = words_at(left - SIDE, line.middle - above)
+            .child(face.when(idle, |face| face.opacity(0.8)))
+            .children(crown);
         // Over the end of the words, which fade under them.
         let ways = lit.then(|| {
             div()
@@ -2002,6 +2170,7 @@ impl PaddockWindow {
             .when(lit || changed > 0.0, |line| line.bg(lit_ground))
             .on_hover(self.overview_hover(row.who.clone(), cx))
             .on_click(self.overview_go(row.who.clone(), cx))
+            .child(avatar)
             .child(
                 words_at(start - SIDE, line.middle - half)
                     .w(ui.px(width))
@@ -2146,9 +2315,9 @@ mod tests {
         let large = (2045.0, 1275.0);
         let fits = |count, agents, window| fit(&page(count, agents), window, 1.0);
         assert_eq!(fits(3, 0, large), (1.4, 0));
-        assert_eq!(fits(4, 1, large), (1.4, 1));
+        assert_eq!(fits(7, 0, large), (1.4, 1));
         assert_eq!(fits(7, 1, large), (1.4, 2));
-        let (grown, room) = fits(9, 1, large);
+        let (grown, room) = fits(8, 1, large);
         assert!((grown - 1.2).abs() < 1e-3 && room == 2, "{grown} {room}");
         assert_eq!(fits(11, 1, large), (1.0, 2));
         assert_eq!(fits(60, 1, large), (1.0, 2));
@@ -2157,7 +2326,7 @@ mod tests {
         assert_eq!(fits(5, 1, DRAWN), (1.0, 2));
         assert_eq!(fit(&page(4, 0), DRAWN, 1.5), (1.0, 2));
         // What waits takes room too.
-        let mut waits = page(3, 1);
+        let mut waits = page(5, 0);
         assert_eq!(fit(&waits, DRAWN, 1.0), (1.0, 0));
         waits.asks = vec![Ask {
             who: None,
@@ -2169,6 +2338,97 @@ mod tests {
             cut: false,
         }];
         assert_eq!(fit(&waits, DRAWN, 1.0), (1.0, 1));
+    }
+
+    #[test]
+    fn a_controllers_line_is_as_tall_as_its_words_and_groups_stand_apart() {
+        let long = "The new version is installed. Quit paddock, open it again and press the keys.";
+        let heights = |state: State, now: &str| {
+            let mut page = page(2, 2);
+            let lead = page.blocks[0].lead.as_mut().unwrap();
+            (lead.state, lead.now) = (state, now.into());
+            ROOMS.each_ref().map(|room| {
+                let plan = Plan::new(&page, room, 1440.0);
+                let tops = plan.lines.iter().map(|line| line.top);
+                let tops: Vec<f32> = tops.collect();
+                (tops[1] - tops[0], tops[2] - tops[1], tops[3] - tops[2])
+            })
+        };
+        let rest = [(47.0, 77.0), (45.0, 71.0), (31.0, 52.0)];
+        let with = |leads: [f32; 3]| {
+            let all = leads.iter().zip(rest);
+            let all: Vec<_> = all.map(|(lead, (row, last))| (*lead, row, last)).collect();
+            [all[0], all[1], all[2]]
+        };
+        for state in [State::Idle, State::Reply] {
+            assert_eq!(heights(state, long), with([86.0, 68.0, 40.0]));
+            assert_eq!(heights(state, "Done."), with([68.0, 68.0, 40.0]));
+        }
+        // A tool, a question, an error: one line, however long.
+        for state in [State::Working, State::Waiting, State::Error, State::Quiet] {
+            for now in ["Bash", long] {
+                assert_eq!(heights(state, now), with([68.0, 68.0, 40.0]));
+            }
+        }
+    }
+
+    #[test]
+    fn a_controller_is_linked_to_those_it_sent_and_nobody_else_is() {
+        let mut page = page(2, 2);
+        page.blocks[1].lead = None;
+        page.machines.push(overview::Machine {
+            label: "m".into(),
+            rows: vec![row("a")],
+        });
+        for (room, foot, off) in [(0, 20.0, 1.0), (1, 20.0, 1.0), (2, 16.0, 0.0)] {
+            let plan = Plan::new(&page, &ROOMS[room], 1440.0);
+            let middle = |at: usize| plan.lines[at].top + plan.lines[at].middle;
+            let sent = plan.lines.iter().map(|line| match line.what {
+                What::Agent(_, sent) => sent,
+                _ => None,
+            });
+            let foot = middle(0) + foot;
+            let to = |at: usize, from: f32| {
+                Some(Sent {
+                    line: middle(0),
+                    foot,
+                    from,
+                    to: middle(at) + off,
+                })
+            };
+            // Each goes on from where the one above turned off.
+            let second = to(2, middle(1) + off - SENT_BEND);
+            let links = [None, to(1, foot), second, None, None, None, None, None];
+            assert_eq!(sent.collect::<Vec<_>>(), links);
+            // A ground for each group, clear of the next.
+            let (first, last) = (
+                |at: usize| plan.lines[at].top - BAND_OVER,
+                |at: usize| plan.lines[at].top + plan.lines[at].height + BAND_UNDER,
+            );
+            assert_eq!(
+                plan.bands,
+                [
+                    (first(0), last(2)),
+                    (first(3), last(5)),
+                    (first(6), last(7))
+                ]
+            );
+            assert!(plan.bands.windows(2).all(|two| two[0].1 < two[1].0));
+        }
+    }
+
+    /// The kind stands before the words only for one without an icon.
+    #[test]
+    fn a_kind_is_written_out_only_when_no_icon_tells_it() {
+        let said = |kind: Option<&str>| {
+            let mut row = row("a");
+            row.kind = kind.map(str::to_owned);
+            said(&row)
+        };
+        for kind in [None, Some("claude"), Some("codex"), Some("pi")] {
+            assert_eq!(said(kind), "Done.");
+        }
+        assert_eq!(said(Some("newcomer")), "newcomer · Done.");
     }
 
     #[test]
@@ -2193,8 +2453,8 @@ mod tests {
             page.blocks[0].done = done;
             Plan::new(&page, &ROOMS[room], 1440.0).lines[0].height
         };
-        assert_eq!(height(vec![], 2), 42.0);
-        assert_eq!(height(apart.to_vec(), 0), 112.0);
+        assert_eq!(height(vec![], 2), 40.0);
+        assert_eq!(height(apart.to_vec(), 0), 68.0);
         assert_eq!(height(apart.to_vec(), 2), 66.0);
         assert_eq!(height(overlapping.to_vec(), 0), 126.0);
     }

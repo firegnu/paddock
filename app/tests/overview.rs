@@ -586,8 +586,8 @@ fn a_line_has_what_the_agent_did_before_and_what_it_does_now() {
     // it, and what ended before them is left out.
     let list = [
         ("starting", 30_000.0, 29_999.0),
-        ("working", 29_999.0, SPAN + 5.0),
-        ("idle", SPAN + 5.0, SPAN + 4.0),
+        ("working", 29_999.0, SPAN + 400.0),
+        ("idle", SPAN + 400.0, SPAN + 4.0),
         ("working", SPAN + 4.0, 9000.0),
         ("unknown", 9000.0, 8000.0),
         ("starting", 8000.0, 7000.0),
@@ -634,6 +634,68 @@ fn a_line_has_what_the_agent_did_before_and_what_it_does_now() {
     paused["paused"] = json!(true);
     paused["paused_at"] = json!(NOW - 100.0);
     assert_eq!(worked(&lane(paused, &list)), and(&[after]));
+}
+
+#[test]
+fn a_short_pause_does_not_break_what_goes_on() {
+    use State::{Waiting, Working};
+    let now = json!({"state": "working", "started": NOW - 9000.0, "state_started": NOW - 100.0});
+    let panel = panel(vec![
+        controller("p/main", "p", "idle"),
+        agent("p/a", "p", "working", now),
+    ]);
+    let list = [
+        ("working", 9000.0, 8000.0),
+        ("idle", 8000.0, 7701.0),
+        ("starting", 7701.0, 7600.0),
+        ("working", 7600.0, 7000.0),
+        // Just as long as a gap is.
+        ("idle", 7000.0, 6700.0),
+        ("working", 6700.0, 6000.0),
+        // Another state in between, and next to a pause.
+        ("blocked", 6000.0, 5900.0),
+        ("working", 5900.0, 5000.0),
+        ("idle", 5000.0, 4900.0),
+        ("blocked", 4900.0, 4800.0),
+        ("idle", 4800.0, 4700.0),
+        ("blocked", 4700.0, 4600.0),
+        // What goes on now stands by itself.
+        ("idle", 4600.0, 1000.0),
+        ("working", 1000.0, 200.0),
+        ("idle", 200.0, 100.0),
+        ("working", 100.0, -1.0),
+    ];
+    let before = [("working", 9400.0, 9100.0)];
+    let task = [
+        ("working", 900.0, 800.0),
+        ("idle", 800.0, 700.0),
+        ("working", 700.0, 400.0),
+    ];
+    let by = json!({"labels": {"task": "P5-1"}, "started_by": {"name": "p/main"}});
+    let past = past(json!([
+        // Another run, which ended only just before.
+        run("p/a", (9400.0, 9100.0), &before, json!({"instance": "i0"})),
+        run("p/a", (9000.0, -1.0), &list, json!({})),
+        run("p/old", (900.0, 400.0), &task, by),
+    ]));
+    let page = with_past(&panel, &past);
+    let lane = &page.rows().find(|row| row.who.name == "p/a").unwrap().lane;
+    assert_eq!(
+        worked(lane),
+        [
+            (Working, 9400.0, 9100.0, false),
+            (Working, 9000.0, 7000.0, false),
+            (Working, 6700.0, 6000.0, false),
+            (Waiting, 6000.0, 5900.0, false),
+            (Working, 5900.0, 5000.0, false),
+            (Waiting, 4900.0, 4600.0, false),
+            (Working, 1000.0, 200.0, false),
+            (Working, 100.0, 0.0, true),
+        ]
+    );
+    let done = &page.blocks[0].done[0].stretches;
+    assert_eq!(done.len(), 1);
+    assert_eq!((done[0].from, done[0].to), (900.0, 400.0));
 }
 
 #[test]
