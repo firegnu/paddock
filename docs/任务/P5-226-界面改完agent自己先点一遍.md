@@ -60,3 +60,16 @@
 
 ## 做完
 在本文件末尾追加「## 完成记录」（在你的分支里提交）：做了什么、验证了什么、拿主意的地方、没做的事、踩过的坑，各几句话。踩过的坑指试了不行、换了办法的，工具或环境的行为和预想不一样的；没有就写「没有」，不要凑。回复里只写这几样，加上图在哪里、有没有要主控决定的事。命令都在前台跑完，全部做完后，回复最后一行写 DONE。
+
+## 完成记录
+
+- 做了什么：`shot` 先解析全部 `--do`，按顺序在 GPUI 最前面的窗口做七种操作。每步打印操作和编号图路径，最后一张也存到 `--out`。失败时指出步骤和原因，保留前面的图。三个样例 agent 都有自己的终端内容，假 `corral` 接受 `send`，结束时列出非只读命令及参数。更新了 DESIGN §13 和 `CLAUDE.md`（链接指向 `AGENTS.md`）。
+- 验证了什么：解析测试先因旧版不认 `--do` 失败，实现后通过。下列三遍共八张步骤图逐张看过，图在 `/private/tmp/paddock-p5-226/`，没入库。
+  - `bell`：`click 345,20` 点铃铛，收件箱选中了等答复的 search。再 `click 1098,192` 点 Open pane，窗格显示 `paddock/search` 和等答复的内容，日志也是 `corral attach paddock/search`。
+  - `choose`：`--layer overview`，两次 `key up` 依次选中 search、icons，`key enter` 进了 `paddock/icons`，看到正在跑测试的样例内容。
+  - `send`：`--layer inbox`，`click 412,241` 选 main，`type 请检查一下新图标。`，`key enter`。回复框里的中文和送出后的气泡一致，日志是 `corral send paddock/main 请检查一下新图标。`。
+  - `link`：`--mouse 456,90` 停在终端的 `~/paddock` 上，`key cmd` 后 `click 456,90`。第 2 步报不能运行 `open` 并退出，保留了 `link-01.png`，没打开外部程序。不写 `--do` 的 none、overview、menubar、kanban、inbox、settings、look（配样例图目录）都能画。
+  - `app/` 下三项各跑一次。`cargo test --all-targets` 通过 1353 项，忽略 1 项，失败 0 项。`cargo clippy --all-targets -- -D warnings`、`cargo fmt --check` 都通过。Cargo 提示现有依赖 `block 0.1.6` 将来的 Rust 版本可能不再接受。
+- 拿主意的地方：普通点击不带 ⌘，用 `key cmd` 给下一次点击带上 ⌘。运行时只在临时目录找命令。删草稿在 `kanban::delete_draft` 必经的单文件 `git ls-tree` 检查处拒绝，语音在打开 `voice.lock` 时挡住。这两处以后若改了调用方式，要一起检查 `shot`。没有要主控决定的事。
+- 没做的事：没改 `app/src/`，没启动装好的应用。按指定范围没另跑拖动、滚动、等待、跨窗口或其他拦截场景。独立画出的菜单栏面板无法调用系统菜单栏，点去向会报错。窗口左上角三个按钮、Dock、全屏、中文输入法选字、网页、动画流畅度和声音留给用户实测。
+- 踩过的坑：没有。
