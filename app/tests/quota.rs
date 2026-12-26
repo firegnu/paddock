@@ -229,6 +229,74 @@ fn it_turns_amber_from_eighty_and_red_when_used_up() {
     assert_eq!(used_up(&[limit]), [pair("Claude is used up", ".")]);
 }
 
+/// All that is used up has to start again before there is more.
+#[test]
+fn with_more_than_one_used_up_the_last_to_start_again_counts() {
+    let out = |minutes, resets| span(minutes, json!(100.0), resets, NOW);
+    let soon = json!(NOW + 2.0 * HOUR + 20.0 * MINUTE);
+    let monday = json!(NOW + 2.0 * DAY);
+    let both = json!([out(300.0, soon.clone()), out(10080.0, monday)]);
+    let limit = claude("both-out", both);
+    assert_eq!((&*limit.amount, &*limit.when), ("Used up", "back Mon"));
+    assert_eq!(used_up(&[limit])[0].1, " until Mon.");
+    // One that does not say when: nobody knows.
+    let limit = claude(
+        "out-unsaid",
+        json!([out(300.0, soon), out(10080.0, json!(null))]),
+    );
+    assert_eq!((&*limit.amount, &*limit.when), ("Used up", ""));
+}
+
+#[test]
+fn models_used_up_are_named_while_others_are_left() {
+    let agy = |name: &str, windows: [(&str, f64, f64, Value); 4]| {
+        let windows = windows.map(|(group, minutes, used, resets)| {
+            let mut span = span(minutes, json!(used), resets, NOW);
+            span["group"] = json!(group);
+            span
+        });
+        let mut quota = Quota::default();
+        corral(&mut quota, name, json!([provider("agy", json!(windows))]));
+        only(&quota)
+    };
+    let (gemini, others) = ("Gemini Models", "Claude and GPT models");
+    let soon = json!(NOW + 2.0 * HOUR + 20.0 * MINUTE);
+    let later = json!(NOW + 4.0 * HOUR);
+    let monday = json!(NOW + 2.0 * DAY);
+    let pair = |a: &str, b: &str| (a.to_owned(), b.to_owned());
+
+    let limit = agy(
+        "one-group",
+        [
+            (gemini, 300.0, 100.0, soon.clone()),
+            (gemini, 10080.0, 40.0, monday.clone()),
+            (others, 300.0, 0.0, json!(null)),
+            (others, 10080.0, 99.7, json!(null)),
+        ],
+    );
+    assert_eq!((limit.name, &*limit.label()), ("agy", "agy Gemini"));
+    assert_eq!(limit.level, Level::UsedUp);
+    assert_eq!((&*limit.amount, &*limit.when), ("Used up", "back 15:40"));
+    assert_eq!(
+        used_up(&[limit]),
+        [pair("agy’s Gemini models are used up", " until 15:40.")]
+    );
+
+    // All of them: there is some again when the first has started again, whole.
+    let limit = agy(
+        "all-groups",
+        [
+            (gemini, 300.0, 100.0, soon),
+            (gemini, 10080.0, 100.0, monday),
+            (others, 300.0, 100.0, later),
+            (others, 10080.0, 10.0, json!(null)),
+        ],
+    );
+    assert_eq!(limit.label(), "agy");
+    assert_eq!((&*limit.amount, &*limit.when), ("Used up", "back 17:20"));
+    assert_eq!(used_up(&[limit]), [pair("agy is used up", " until 17:20.")]);
+}
+
 #[test]
 fn a_balance_is_money_with_its_own_marks() {
     let read = NOW - 4.0 * MINUTE;

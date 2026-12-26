@@ -1148,9 +1148,9 @@ paddock 与 Saddle 在代码上完全分开：用到的 Saddle 代码迁入 padd
 - **额度（P5-224）**（用户 12-26 看过样稿 `docs/设计稿/P5-224-额度显示/quota.html` 后同意，点名加上 agy 和 canter 用的 DeepSeek。`quota.rs` 读两条命令、定显示什么；`window_quota.rs` 定什么时候读、画总览页那一行；`quota_view.rs` 是两处共用的颜色和悬停小卡；`menubar_view.rs` 画面板那一节）：
   - 只看：点了没有反应，上下键选不到；不提醒、不出声、不拦派活。菜单栏图标旁的数字不算额度。只查本机，只调用 `corral quota`（ranch R68）和 `canter balance --json`（canter P2-341，一定带 `--json`），不读登录凭证，不读各家的配置和会话文件。
   - 在哪里：总览页右下角，和按键提示同一行，一家一格；菜单栏面板最下面一节 `Limits`，一家一行，不跟着上面的列表滚动。顺序固定：Claude、Codex、agy、DeepSeek。
-  - 显示哪个数：一家有好几个窗时显示用得最多的；一样多时显示先重置的，没给重置时间的排在后面。写整数，没到 100 的最多写 99。悬停列出这家全部的窗和多久以前读的，agy 的窗前面写模型组名。DeepSeek 悬停列充值的（`Topped up`）和赠送的（`Granted`，是零就不列）。
+  - 显示哪个数：一家有好几个窗时显示用得最多的；一样多时显示先重置的，没给重置时间的排在后面。用完的按模型组算（没有组的整家算一组）：同一组有几个窗用完，写最晚重置的那个，因为都重置了才能用，有一个没给时间就不写；几组都用完，写最早能用的那组（用户 12-26 同意）。写整数，没到 100 的最多写 99。悬停列出这家全部的窗和多久以前读的，agy 的窗前面写模型组名。DeepSeek 悬停列充值的（`Topped up`）和赠送的（`Granted`，是零就不列）。
   - 几点重置：今天的写几点，以后的写星期几，悬停里写星期几加几点。没给 `resets_at` 就不写。
-  - 颜色和字：平时绿灰色的细线；80% 起琥珀色；100% 红色，写 `Used up` 和 `back 15:40`，总览页那句话下面补 `Claude is used up until 15:40.`，没给时间就写 `Claude is used up.`。DeepSeek 写 `¥86.20 left`，低于 ¥20（美元 $3）琥珀色，`available` 为 false 红色写 `Used up`；有人民币就显示人民币，悬停列全。
+  - 颜色和字：平时绿灰色的细线；80% 起琥珀色；100% 红色，写 `Used up` 和 `back 15:40`，总览页那句话下面补 `Claude is used up until 15:40.`，没给时间就写 `Claude is used up.`。agy 只有一组用完时写明是哪一组：`agy Gemini` `Used up`，那句话下面写 `agy’s Gemini models are used up until 15:40.`；几组都用完才说整个 agy（用户 12-26 同意）。DeepSeek 写 `¥86.20 left`，低于 ¥20（美元 $3）琥珀色，`available` 为 false 红色写 `Used up`；有人民币就显示人民币，悬停列全。
   - 旧：读数超过 1 小时变淡，写 `3h ago`。快用完、用完的仍是琥珀色、红色；用完而且知道几点恢复的仍写几点恢复，因为用完以后没有新回复，数总会变旧，而重置前它不会变少。
   - 不知道写 `Not known yet`，不写 0：`no_data`、`failed`，或者窗都没有数。过了重置时间（没给重置时间的，过了一整个窗的长度）的数不再算数，和 corral 的规则一样，两次读数之间也照这个算。
   - 不显示那一格：`not_installed`；没有这条命令（找不到程序，旧版 corral 报 `usage`，canter 的输出不是 JSON）；canter 回 `notConfigured`、`serverTooOld`。一家都没有时整行、整节不出现。

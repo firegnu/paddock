@@ -126,7 +126,7 @@ impl PaddockWindow {
             let cells = limits[..count].iter().map(|limit| {
                 let least = if gap == GAP { LEAST } else { 0.0 };
                 let times = if times { later(limit) } else { 0.0 };
-                let width = wide(limit.name) + after(&limit.amount) + times;
+                let width = wide(&limit.label()) + after(&limit.amount) + times;
                 gap + if limit.is_money() {
                     width
                 } else {
@@ -157,7 +157,7 @@ impl PaddockWindow {
                     div()
                         .flex()
                         .gap(ui.px(APART))
-                        .child(limit.name)
+                        .child(limit.label())
                         .child(
                             div()
                                 .text_color(quota_view::tone(&self.theme, limit))
