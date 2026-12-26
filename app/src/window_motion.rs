@@ -655,6 +655,24 @@ impl PaddockWindow {
         place.child(self.pane(pane, shown, agents, window, cx))
     }
 
+    /// Whether the Overview, all come in, covers the window: then what is under it, `panes` the
+    /// panes on show there, is not drawn. Not before each of those has been once: its terminal
+    /// starts with the room it is given.
+    pub(super) fn covered(&self, panes: &[PaneId]) -> bool {
+        let now = self.motion.frame;
+        let in_place = self.motion.popup.as_ref().is_some_and(|(popup, tween, _)| {
+            matches!(popup, Popup::Overview) && !tween.moving(now)
+        });
+        let spots = self.spots.borrow();
+        self.popup == Some(Popup::Overview)
+            && in_place
+            && self.motion.leaving.is_none()
+            && self.motion.growing(now).is_none()
+            && panes
+                .iter()
+                .all(|pane| spots.contains_key(&Spot::Pane(*pane)))
+    }
+
     /// The popup on show, fading and rising in as it comes.
     pub(super) fn popup_layer(
         &mut self,

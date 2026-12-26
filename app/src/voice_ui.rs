@@ -1,4 +1,5 @@
 //! Application-wide voice switch and the macOS speaker. The sidebar supplies the Inbox events.
+mod loudness;
 mod player;
 mod speech_end;
 use speech_end::SpeechEnd;
@@ -15,6 +16,7 @@ use crate::{
         listen::{Audio, Listening, Microphone, SavedSwitch},
         output::Output,
     },
+    voice_wave::{Signals, loud},
 };
 use gpui::{App, Global};
 use objc2::rc::Retained;
@@ -37,6 +39,7 @@ pub(crate) struct Reading {
     hub: Option<Hub>,
     repositories: HashMap<Option<String>, Vec<String>>,
     ear: Ear,
+    thinking: bool,
     mute_path: PathBuf,
     playback: Playback,
 }
@@ -79,6 +82,7 @@ impl Reading {
             hub: None,
             repositories: HashMap::new(),
             ear: Ear::default(),
+            thinking: false,
             mute_path,
             playback,
         };
@@ -161,6 +165,8 @@ impl Reading {
         if let Some(line) = self.audio.poll(&mut self.reader, &self.command) {
             hub.send(line);
         }
+        let sounded = self.audio.sounded();
+        self.thinking = self.reader.thinking(panel, sounded, crate::sidebar::now());
         let level = self.audio.input.mic.level();
         let voice = (!self.program.is_empty() && self.playback.held())
             .then(|| (self.audio.input.status(), self.audio.speaker.status()));
@@ -174,6 +180,23 @@ impl Reading {
 
     fn stop(&mut self) {
         self.reader.stop(&mut self.audio);
+    }
+
+    fn signals(&self) -> Signals {
+        let speaking = self.audio.speaker.audible();
+        let level = if speaking {
+            self.audio.speaker.level()
+        } else {
+            Some(loud(f32::from(self.audio.input.mic.level()) / 10.0))
+        };
+        Signals {
+            speaking,
+            hearing: self.audio.hearing(),
+            thinking: self.thinking,
+            muted: self.audio.muted(),
+            starting: self.ear.starting(),
+            level,
+        }
     }
 }
 
@@ -290,6 +313,13 @@ pub(crate) fn ear(cx: &App) -> Ear {
     cx.try_global::<Voice>()
         .and_then(|v| v.0.as_ref())
         .map_or_else(Ear::default, |v| v.ear)
+}
+
+/// What the voice does this moment, for the Overview (P5-206); `None` with Voice off, or while
+/// another window's process has it.
+pub(crate) fn signals(cx: &App) -> Option<Signals> {
+    let reading = cx.try_global::<Voice>()?.0.as_ref()?;
+    reading.playback.held().then(|| reading.signals())
 }
 
 fn set_muted(muted: bool, cx: &mut App) {
@@ -578,4 +608,37 @@ fn only_the_lock_holder_starts_children_and_reaps_them_on_handoff_or_off() {
     pids(6);
     drop(other);
     engine::wait_for_exit();
+}
+
+/// The Overview draws nothing of a voice that is off, or that another window's process has.
+#[gpui::test]
+fn only_the_lock_holder_shows_its_voice(cx: &mut gpui::TestAppContext) {
+    let dir = std::env::temp_dir().join(format!("paddock-signals-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let start = || Reading::start(&Config::default(), dir.join("voice.lock")).unwrap();
+    cx.update(|cx| {
+        assert!(signals(cx).is_none());
+        cx.set_global(Voice(None));
+        assert!(signals(cx).is_none());
+        let holder = start();
+        cx.set_global(Voice(Some(start())));
+        assert!(signals(cx).is_none());
+        drop(holder);
+        cx.set_global(Voice(Some(start())));
+        let quiet = Signals {
+            level: Some(0.0),
+            ..Signals::default()
+        };
+        assert_eq!(signals(cx), Some(quiet));
+        cx.global_mut::<Voice>()
+            .0
+            .as_mut()
+            .unwrap()
+            .audio
+            .mute(true);
+        assert!(signals(cx).unwrap().muted);
+        cx.set_global(Voice(None));
+        assert!(signals(cx).is_none());
+    });
+    fs::remove_dir_all(dir).unwrap();
 }

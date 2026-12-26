@@ -731,6 +731,7 @@ pub struct Sidebar {
     idle_filter: Option<workspaces_view::Filter>,
     /// The list's scrolling, to bring a workspace the command palette names into view (P5-201).
     list_scroll: ScrollHandle,
+    rail_scroll: ScrollHandle,
     /// That workspace, until the list is next drawn.
     reveal: Option<String>,
     _floating_out: gpui::Subscription,
@@ -842,6 +843,7 @@ impl Sidebar {
             cards: Rc::default(),
             idle_filter: None,
             list_scroll: ScrollHandle::new(),
+            rail_scroll: ScrollHandle::new(),
             reveal: None,
             _floating_out: floating_out,
         }
@@ -1514,6 +1516,7 @@ impl Sidebar {
         );
         let mut tiles = div()
             .id("rail")
+            .track_scroll(&self.rail_scroll)
             .flex_1()
             .min_h(px(0.0))
             .w_full()

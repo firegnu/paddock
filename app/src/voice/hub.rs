@@ -1,7 +1,7 @@
 //! The local voice hub owns all routing. Only the playback lock holder talks to it.
 use super::listen::Transcript;
 use crate::{
-    agents::Spell,
+    agents::{Spell, Status},
     corral::{Agent, Client},
 };
 use std::{
@@ -42,6 +42,17 @@ pub(super) struct ReplyProgress(Arc<Mutex<ReplyState>>);
 struct ReplyState {
     current: Option<(Spell, Phase)>,
     last_end: Option<Instant>,
+    asked: Option<Asked>,
+}
+
+/// What the hub was told last, for the Overview to show that it thinks (P5-206).
+struct Asked {
+    /// When something last came of it.
+    since: Instant,
+    /// How the hub idled as it took it; not yet while it waits to be delivered.
+    before: Option<Spell>,
+    /// The hub was seen at work since.
+    worked: bool,
 }
 
 enum Phase {
@@ -98,6 +109,67 @@ impl ReplyProgress {
         }
     }
 
+    fn asked(&self, before: Option<Spell>) {
+        self.0.lock().unwrap().asked = Some(Asked {
+            since: Instant::now(),
+            before,
+            worked: false,
+        });
+    }
+
+    fn refused(&self) {
+        self.0.lock().unwrap().asked = None;
+    }
+
+    /// Whether the hub is still at what it was told: until its reply is to be heard (`sounded`),
+    /// or until it stops with none. It is not waited for without end.
+    pub(super) fn thinking(
+        &self,
+        hub: Option<(Spell, Status)>,
+        sounded: bool,
+        now: Instant,
+    ) -> bool {
+        let mut state = self.0.lock().unwrap();
+        let ReplyState { current, asked, .. } = &mut *state;
+        let Some(Asked {
+            since,
+            before,
+            worked,
+        }) = asked
+        else {
+            return false;
+        };
+        match &hub {
+            Some((_, Status::Working | Status::Starting)) => {
+                (*since, *worked) = (now, true);
+                return true;
+            }
+            // It may go on: a long tool says nothing either.
+            Some((_, Status::Stalled)) => return false,
+            _ => {}
+        }
+        let waits = now.saturating_duration_since(*since) < REPLY_TIMEOUT;
+        // What it idles as now tells of an earlier turn until it took these words.
+        let answered = before.as_ref().is_some_and(|before| match &hub {
+            Some((spell, _)) => spell != before,
+            None => *worked,
+        });
+        let phase = current.as_ref().and_then(|(spell, phase)| {
+            (hub.as_ref().is_some_and(|(now, _)| now == spell)).then_some(phase)
+        });
+        let thinks = match phase {
+            _ if !answered => waits,
+            Some(Phase::AwaitingText) => waits,
+            Some(Phase::Queued) => true,
+            Some(Phase::Speaking) => !sounded,
+            Some(Phase::Skipped | Phase::Done { .. }) | None => false,
+        };
+        if !thinks {
+            *asked = None;
+        }
+        thinks
+    }
+
     // Decide whether to wait and whether to mark the line from the same snapshot.
     fn message<'a>(
         &self,
@@ -134,6 +206,7 @@ impl ReplyProgress {
 /// One FIFO and one worker, so a later confirmation cannot pass an earlier instruction.
 pub(crate) struct Hub {
     lines: mpsc::Sender<Transcript>,
+    reply: ReplyProgress,
     pub notices: mpsc::Receiver<&'static str>,
     cancel: Arc<AtomicBool>,
 }
@@ -168,12 +241,14 @@ impl Hub {
         });
         Self {
             lines,
+            reply: reader.hub_reply.clone(),
             notices,
             cancel,
         }
     }
 
     pub fn send(&self, line: Transcript) {
+        self.reply.asked(None);
         let _ = self.lines.send(line);
     }
 }
@@ -318,6 +393,7 @@ impl Worker {
                 break;
             }
             if let Err(message) = self.deliver(&line, &mut human_warned, wait, Instant::now) {
+                self.reply.refused();
                 let _ = self.notices.send(message);
             }
         }
@@ -370,6 +446,7 @@ impl Worker {
                 break;
             }
             let Err(refused) = self.client.send(&hub.name, &text, &self.cancel) else {
+                self.reply.asked(Some(spell));
                 break;
             };
             // Retry only explicit refusals before writing. Never replay an uncertain send.

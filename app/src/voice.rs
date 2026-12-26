@@ -18,7 +18,7 @@ use std::{
         atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc,
     },
-    time::{Duration, SystemTime},
+    time::{Duration, Instant, SystemTime},
 };
 
 pub const DEFAULT_COMMAND: &str = concat!(
@@ -74,6 +74,10 @@ pub trait Speaker {
     /// Whether a stop would interrupt sound, as opposed to pending synthesis.
     fn audible(&self) -> bool {
         self.speaking()
+    }
+    /// How loud what is heard now is, from 0 to 1; `None` when it cannot be told (P5-206).
+    fn level(&self) -> Option<f32> {
+        None
     }
     /// Explicit completion of the last utterance, even if it fit between two polls.
     fn finished(&self) -> bool {
@@ -189,6 +193,14 @@ impl Reader {
             enabled_at,
             ..Self::default()
         }
+    }
+
+    /// Whether the hub is still at what it was told (P5-206); `sounded`: what is spoken now is to
+    /// be heard, or was.
+    pub(crate) fn thinking(&self, panel: &Panel, sounded: bool, now: f64) -> bool {
+        let hub = panel.agents.iter().find(|a| hub::is_hub(a));
+        let hub = hub.map(|a| (Spell::new(a), panel.shown(a, now)));
+        self.hub_reply.thinking(hub, sounded, Instant::now())
     }
 
     pub fn stop(&mut self, speaker: &mut impl Speaker) {

@@ -98,6 +98,7 @@ pub mod view;
 pub mod viewer;
 mod voice;
 pub mod voice_ui;
+pub mod voice_wave;
 pub mod window;
 pub mod windows;
 pub mod workspaces;

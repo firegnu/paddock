@@ -858,3 +858,34 @@ fn voiceprint_marker_blocks_live_dictation_if_asr_cannot_start() {
         }
     }
 }
+
+/// P5-206: the Overview's `Hearing you` goes by the same onset as recognition.
+#[test]
+fn the_user_is_heard_from_the_onset_of_a_phrase_until_it_is_taken_or_dropped() {
+    let (mut input, child, start) = setup();
+    let at = |ms| start + Duration::from_millis(ms);
+    assert!(!input.hearing());
+    input.step(at(100), false);
+    assert!(!input.hearing(), "a sound that is no voice");
+    input.step(at(200), true);
+    assert!(input.hearing());
+    input.step(at(900), false);
+    child.request(1);
+    assert!(input.hearing(), "being recognized");
+    child.done(1, "好。");
+    input.step(at(1000), false);
+    assert!(input.hearing(), "may go on");
+    assert!(matches!(input.step(at(1300), false), Some(Heard::Words(_))));
+    assert!(!input.hearing());
+    input.step(at(2000), true);
+    input.close();
+    assert!(!input.hearing());
+
+    let mut audio = Audio::new(Speaker::default(), input);
+    audio.input.step(at(3000), true);
+    assert!(audio.hearing());
+    crate::voice::Speaker::speak(&mut audio, "提示");
+    assert!(!audio.hearing(), "the microphone waits while it speaks");
+    audio.mute(true);
+    assert!(!audio.hearing());
+}

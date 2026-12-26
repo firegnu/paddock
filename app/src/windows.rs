@@ -341,6 +341,31 @@ pub fn quit(cx: &mut App) {
     .detach();
 }
 
+/// How often the screen `window` is on refreshes in a second at the most; 60 if it does not say.
+pub fn refreshes(window: &Window) -> f64 {
+    use objc2::{msg_send, runtime::AnyObject};
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let most = match HasWindowHandle::window_handle(window).map(|handle| handle.as_raw()) {
+        Ok(RawWindowHandle::AppKit(appkit)) => {
+            let view = appkit.ns_view.as_ptr().cast::<AnyObject>();
+            // SAFETY: GPUI hands out its live NSView; the rest are plain getters, the window's
+            // screen none while it is on no screen.
+            unsafe {
+                let ns_window: *mut AnyObject = msg_send![view, window];
+                let screen: *mut AnyObject = msg_send![ns_window, screen];
+                if screen.is_null() {
+                    0
+                } else {
+                    let most: isize = msg_send![screen, maximumFramesPerSecond];
+                    most
+                }
+            }
+        }
+        _ => 0,
+    };
+    if most > 0 { most as f64 } else { 60.0 }
+}
+
 /// With `GPUI_TERM_WINDOW_ID` set, prints the macOS window number (`screencapture -l N`) so test
 /// screenshots never include other windows on the screen.
 pub fn announce(window: &Window) {

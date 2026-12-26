@@ -331,6 +331,10 @@ impl<M: Source> Input for Listening<M> {
         None
     }
 
+    fn hearing(&self) -> bool {
+        self.words.phrase.first.is_some() || self.mic.hearing()
+    }
+
     fn after_speech(&mut self, now: Instant) {
         self.reopened = Some(now);
     }
