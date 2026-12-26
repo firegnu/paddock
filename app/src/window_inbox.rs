@@ -1299,6 +1299,11 @@ impl PaddockWindow {
             _ => None,
         };
         let flagged = banner.is_some();
+        // ↩ sends the reply when the agent takes one.
+        let open_pane = match reading.status {
+            Status::Failed => "Open pane",
+            _ => "Open pane ↩",
+        };
         let banner = banner.map(|(ink, icon, title, detail)| {
             div()
                 .flex_shrink_0()
@@ -1350,7 +1355,7 @@ impl PaddockWindow {
                         .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                             this.open_inbox_pane(window, cx)
                         }))
-                        .child("Open pane ↩"),
+                        .child(open_pane),
                 )
         });
         let note = |words: String| {
