@@ -1,0 +1,272 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>P5-216 Overview mockup</title>
+<style>
+:root{
+  --bg:#0c1616; --panel:#101d1c; --raised:#142524; --rule:#1f3633; --faint:#263f3b;
+  --text:#d6e6e1; --bright:#e8f3ef; --dim:#83a098; --dimmer:#668580; --accent:#7fd4bf;
+  --work:#7fa8f0; --wait:#e0bd70; --idle:#93c79a; --quiet:#e39e72; --err:#ec7f7a; --reply:#c38ae8;
+}
+*{box-sizing:border-box}
+body{margin:0;background:#060b0b;color:var(--text);font:13px/1.45 -apple-system,"SF Pro Text","PingFang SC",sans-serif;-webkit-font-smoothing:antialiased}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer;text-align:left}
+button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.mock{display:flex;gap:18px;align-items:center;justify-content:center;padding:14px;color:#8d9b98;font-size:12px}
+.seg{display:flex;background:#111a1a;border-radius:8px;padding:3px}
+.seg button{padding:5px 12px;border-radius:6px}
+.seg button[aria-pressed=true]{background:#22403a;color:#e8f3ef}
+.win{width:1440px;height:880px;margin:0 auto 28px;border-radius:12px;overflow:hidden;border:1px solid #2b4640;background:radial-gradient(120% 70% at 50% -10%,#142a28 0%,var(--bg) 60%);display:flex;flex-direction:column}
+
+/* top row */
+.top{height:46px;display:flex;align-items:center;padding:0 18px;gap:8px;flex-shrink:0}
+.lights{display:flex;gap:8px;margin-right:12px}.lights i{width:12px;height:12px;border-radius:6px;background:#2f4742}
+.top .name{font-weight:600;color:var(--bright)}
+.top .sp{flex:1}.key{font-size:11px;color:var(--dimmer)}
+.key kbd{font:inherit;padding:2px 6px;border-radius:5px;background:var(--faint);color:var(--dim);margin-right:5px}
+
+/* the one-second read */
+.pulse{display:flex;align-items:flex-end;gap:34px;padding:8px 34px 18px;flex-shrink:0}
+.num{display:flex;align-items:baseline;gap:9px}
+.num b{font-size:46px;line-height:1;font-weight:600;letter-spacing:-.03em;font-variant-numeric:tabular-nums}
+.num span{font-size:14px;color:var(--dim)}
+.num.zero b{color:var(--faint)}.num.zero span{color:var(--dimmer)}
+.strip{flex:1;display:flex;gap:3px;height:8px;margin-bottom:10px}
+.strip i{flex:1;border-radius:4px}
+
+.body{flex:1;overflow:hidden;padding:0 34px 20px;display:flex;flex-direction:column;gap:16px;min-height:0}
+
+/* needs you */
+.needs{display:flex;gap:12px;flex-shrink:0}
+.ask{flex:1;max-width:680px;background:linear-gradient(180deg,rgba(224,189,112,.15),rgba(224,189,112,.07));border:1px solid rgba(224,189,112,.42);border-radius:14px;padding:13px 16px 14px}
+.ask .who{display:flex;align-items:center;gap:8px;color:var(--wait);font-weight:600}
+.ask .who em{margin-left:auto;font-style:normal;font-weight:500;font-variant-numeric:tabular-nums}
+.ask .q{font-size:15px;color:var(--bright);margin:7px 0 10px}
+.ask code{font:13px "Berkeley Mono",ui-monospace,Menlo,monospace;background:rgba(0,0,0,.32);padding:5px 9px;border-radius:7px;display:inline-block;color:#e2c98a}
+.opts{display:flex;gap:7px;flex-wrap:wrap;align-items:center}
+.opts span{border:1px solid rgba(224,189,112,.32);color:#e8d6aa;border-radius:8px;padding:3px 10px;font-size:12px}
+.go{margin-left:auto;background:var(--wait);color:#1d1606;font-weight:600;border-radius:8px;padding:5px 13px;font-size:12px}
+.bad{background:rgba(236,127,122,.1);border-color:rgba(236,127,122,.42)}.bad .who{color:var(--err)}.bad code{color:#f0b3af}.bad .go{background:var(--err)}
+.calm{color:var(--dim);display:flex;gap:9px;align-items:center;flex-shrink:0}
+.calm i{width:8px;height:8px;border-radius:4px;background:var(--idle)}
+
+/* three or more waiting: one line each */
+.lines{flex-shrink:0;border:1px solid rgba(224,189,112,.42);border-radius:14px;background:rgba(224,189,112,.08);padding:5px}
+.line{display:flex;align-items:center;gap:10px;width:100%;height:36px;padding:0 6px 0 10px;border-radius:9px}
+.line:hover{background:rgba(224,189,112,.1)}
+.line .w{width:190px;color:var(--wait);font-weight:600;flex-shrink:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.line .qq{color:var(--bright);flex-shrink:0}
+.line code{font:12px "Berkeley Mono",ui-monospace,Menlo,monospace;color:#e2c98a;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.line .tt{margin-left:auto;color:var(--wait);font-variant-numeric:tabular-nums;font-size:12px;flex-shrink:0}
+.line.bad{background:none}.line.bad .tt{color:var(--err)}.line.bad .w{color:var(--err)}
+
+/* A: blocks */
+.scroll{flex:1;min-height:0;overflow-y:auto;scrollbar-width:none}
+.scroll.more{-webkit-mask-image:linear-gradient(#000 calc(100% - 46px),transparent);mask-image:linear-gradient(#000 calc(100% - 46px),transparent)}
+.blocks{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;align-items:start}
+.col{display:flex;flex-direction:column;gap:14px;min-width:0}
+.repo{position:relative;background:rgba(20,37,36,.78);border:1px solid var(--rule);border-radius:16px;padding:14px 8px 8px}
+.repo.hot{border-color:rgba(224,189,112,.5)}.repo.hurt{border-color:rgba(236,127,122,.5)}
+.wires{position:absolute;inset:0;width:100%;height:100%;overflow:visible;pointer-events:none;fill:none;stroke-linecap:round}
+.wires .run{stroke:var(--work);stroke-width:2.2;stroke-dasharray:3 9;animation:flow 1s linear infinite}
+.wires .arm{stroke-width:1.6}
+.wires .arm.on{stroke-width:3}
+.lead{display:block;width:100%;padding:0 9px 11px;border-radius:10px}
+.lead .l1{display:flex;align-items:center;gap:9px}
+.lead h2{margin:0;font-size:18px;font-weight:650;color:var(--bright);letter-spacing:-.01em}
+.lead .st{margin-left:auto;display:flex;align-items:center;gap:7px;font-size:12px;font-variant-numeric:tabular-nums}
+.lead .now,.lead .sub{padding-left:24px}
+.lead .now{color:var(--text);margin-top:5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.lead .sub{color:var(--dimmer);font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.kids{padding-left:33px}
+.kid{position:relative;padding:8px 9px 9px 9px;border-radius:10px;cursor:pointer}
+.kid:focus-visible{outline:2px solid var(--accent)}
+.kid:hover,.kid.on,.lead:hover,.lead.on{background:rgba(127,212,191,.09)}
+.chip.on{border-color:var(--accent)}
+.kid .acts{display:none;gap:6px;flex-shrink:0}
+.kid:hover .acts,.kid.on .acts{display:flex}
+.kid:hover .rest,.kid.on .rest{display:none}
+.kid .rest{display:flex;gap:8px;align-items:center;flex-shrink:0}
+.acts button{font-size:11.5px;line-height:18px;height:20px;padding:0 8px;border-radius:6px;border:1px solid var(--faint);color:var(--text);background:#16302c}
+.acts button:first-child{background:var(--accent);border-color:var(--accent);color:#0a1414;font-weight:600}
+.kid .k1{height:20px;display:flex;align-items:center;gap:8px}
+.kid .id{color:var(--dim);font-variant-numeric:tabular-nums;font-size:12px;flex-shrink:0}
+.kid .ti{color:var(--bright);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1}
+.kid .tm{font-size:12px;font-variant-numeric:tabular-nums;flex-shrink:0}
+.kid .k2{color:var(--dimmer);font-size:12px;padding-left:24px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.kind{color:var(--dimmer);font-size:11px;border:1px solid var(--faint);border-radius:5px;padding:0 5px;flex-shrink:0}
+.crown{width:15px;height:15px;color:var(--accent);flex-shrink:0}
+
+/* state marks */
+.m{width:14px;height:14px;flex-shrink:0;border-radius:7px;position:relative}
+.m.work{border:2px solid rgba(127,168,240,.25);border-top-color:var(--work);animation:spin 1.1s linear infinite}
+.m.wait{background:var(--wait);animation:beat 1.6s ease-in-out infinite}
+.m.idle:after,.m.quiet:after,.m.err:after,.m.reply:after{content:"";position:absolute;inset:3px;border-radius:4px;background:var(--idle)}
+.m.quiet:after{background:var(--quiet)}.m.err:after{background:var(--err)}.m.reply:after{background:var(--reply)}
+@keyframes spin{to{transform:rotate(1turn)}}
+@keyframes beat{50%{box-shadow:0 0 0 6px rgba(224,189,112,.16)}}
+.c-work{color:var(--work)}.c-wait{color:var(--wait)}.c-idle{color:var(--idle)}.c-quiet{color:var(--quiet)}.c-err{color:var(--err)}.c-reply{color:var(--reply)}
+
+/* idle and remote */
+.foot{margin-top:auto;display:flex;flex-direction:column;gap:9px;flex-shrink:0;padding-top:10px}
+.row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.row>label{width:128px;color:var(--dimmer)}
+.chip{display:flex;align-items:center;gap:8px;border:1px solid var(--rule);background:rgba(16,29,28,.8);border-radius:9px;padding:5px 11px;color:var(--dim)}
+.chip b{font-weight:600;color:var(--text)}.chip:hover{border-color:var(--dimmer)}
+
+/* B: map */
+.map{flex:1;min-height:0;position:relative}
+.map svg{width:100%;height:100%;display:block}
+.map text{font-family:inherit}
+.flow{stroke-dasharray:3 9;animation:flow 1s linear infinite}
+@keyframes flow{to{stroke-dashoffset:-12}}
+.ring{animation:turn 2.4s linear infinite;transform-box:fill-box;transform-origin:center}
+@keyframes turn{to{transform:rotate(1turn)}}
+.halo{animation:halo 1.8s ease-in-out infinite}
+@keyframes halo{0%,100%{opacity:.12}50%{opacity:.4}}
+@media (prefers-reduced-motion:reduce){*{animation:none!important}}
+</style>
+</head>
+<body>
+<div class="mock">
+  <span>Layout</span><div class="seg" id="lay"></div>
+  <span>Scene</span><div class="seg" id="scn"></div>
+  <span>Sample data</span>
+</div>
+<main class="win" id="win"></main>
+
+<script>
+const S={
+  needs:{ repos:[
+    {n:"paddock",s:"work",t:"4m",now:"Overview page mockups",sub:"Bash",kind:"Claude",kids:[
+      {id:"P5-206",ti:"Desktop voice orb",s:"wait",t:"6m",kind:"Codex",act:"Asking: multi-display placement"},
+      {id:"P5-217",ti:"Inbox shows the question",s:"work",t:"11m",kind:"Claude",act:"Edit · inbox.rs"},
+      {id:"P5-218",ti:"Line comments in Changes",s:"quiet",t:"18m",kind:"omp",act:"No output for 18m"}]},
+    {n:"ranch",s:"wait",t:"2m",now:"Record who started an agent",sub:"Wants to run a command",kind:"Claude",kids:[
+      {id:"R61",ti:"started_by in ls and status",s:"work",t:"9m",kind:"Codex",act:"Bash · cargo test"},
+      {id:"R62",ti:"Accept OSC 7501",s:"idle",t:"1m",kind:"pi",act:"Done. 214 tests pass, ready for review."}]},
+    {n:"canter",s:"work",t:"37s",now:"Review session resume",sub:"Read",kind:"canter",kids:[
+      {id:"P2-204",ti:"Resume after server restart",s:"work",t:"22m",kind:"canter",act:"Edit · session.rs"}]},
+    {n:"paddock-voice",s:"reply",t:"3m",now:"Speaker extraction options",sub:"Two approaches compared, one recommended.",kind:"Claude",kids:[]}],
+    asks:[
+      {who:"P5-206 · paddock",t:"6m",q:"With several displays, where should the orb sit?",o:["Display with the menu bar","Display with the pointer"]},
+      {who:"ranch controller",t:"2m",q:"Wants to run a command",c:"cargo test -p corral-core --all-targets"}],
+    idle:[["cairn","2h"],["rein","5h"],["pasture","1d"]],
+    remote:[["work","web/main","8m"],["idle","web/test-1","1h"]] },
+  busy:{ repos:[
+    {n:"paddock",s:"work",t:"1m",now:"Reviewing P5-217",sub:"Bash · git diff",kind:"Claude",kids:[
+      {id:"P5-206",ti:"Desktop voice orb",s:"work",t:"41m",kind:"Codex",act:"Edit · orb/metal.rs"},
+      {id:"P5-217",ti:"Inbox shows the question",s:"idle",t:"1m",kind:"Claude",act:"Done. Completion record written."},
+      {id:"P5-218",ti:"Line comments in Changes",s:"work",t:"7m",kind:"omp",act:"Bash · cargo clippy"},
+      {id:"P5-219",ti:"System notifications",s:"work",t:"2m",kind:"Claude",act:"Read · attention.rs"}]},
+    {n:"ranch",s:"idle",t:"9m",now:"Record who started an agent",sub:"Waiting for its agents to finish.",kind:"Claude",kids:[
+      {id:"R61",ti:"started_by in ls and status",s:"work",t:"9m",kind:"Codex",act:"Bash · cargo test"}]},
+    {n:"canter",s:"work",t:"37s",now:"Review session resume",sub:"Read",kind:"canter",kids:[
+      {id:"P2-204",ti:"Resume after server restart",s:"work",t:"22m",kind:"canter",act:"Edit · session.rs"},
+      {id:"P2-205",ti:"Shorter tool summaries",s:"err",t:"4m",kind:"pi",act:"Model request failed"}]}],
+    asks:[{who:"P2-205 · canter",t:"4m",q:"Stopped with an error",c:"Model request failed",e:1}], idle:[["cairn","2h"],["paddock-voice","3h"],["rein","5h"],["pasture","1d"]], remote:[["work","web/main","8m"]] },
+  quiet:{ repos:[
+    {n:"paddock",s:"idle",t:"26m",now:"Overview page mockups",sub:"Mockups are ready to look at.",kind:"Claude",kids:[]}],
+    asks:[], idle:[["ranch","1h"],["canter","1h"],["cairn","2h"],["paddock-voice","3h"],["rein","5h"],["pasture","1d"]], remote:[] },
+  many:{ repos:[
+    {n:"paddock",s:"work",t:"3m",now:"Merging P5-217",sub:"Bash · cargo test",kind:"Claude",kids:[
+      {id:"P5-206",ti:"Desktop voice orb",s:"wait",t:"12m",kind:"Codex",act:"Asking: multi-display placement"},
+      {id:"P5-218",ti:"Line comments in Changes",s:"work",t:"24m",kind:"omp",act:"Edit · changes.rs"},
+      {id:"P5-219",ti:"System notifications",s:"work",t:"8m",kind:"Claude",act:"Read · attention.rs"},
+      {id:"P5-220",ti:"Usage limits research",s:"work",t:"31m",kind:"pi",act:"Read · docs"},
+      {id:"P5-221",ti:"Screenshots in completion records",s:"idle",t:"2m",kind:"Claude",act:"Done. Completion record written."}]},
+    {n:"ranch",s:"wait",t:"5m",now:"Record who started an agent",sub:"Wants to run a command",kind:"Claude",kids:[
+      {id:"R61",ti:"started_by in ls and status",s:"work",t:"19m",kind:"Codex",act:"Bash · cargo test"},
+      {id:"R62",ti:"Accept OSC 7501",s:"work",t:"6m",kind:"pi",act:"Edit · pen.rs"},
+      {id:"R63",ti:"Answer Claude questions from ranch",s:"quiet",t:"16m",kind:"omp",act:"No output for 16m"}]},
+    {n:"canter",s:"work",t:"37s",now:"Review session resume",sub:"Read",kind:"canter",kids:[
+      {id:"P2-204",ti:"Resume after server restart",s:"work",t:"22m",kind:"canter",act:"Edit · session.rs"},
+      {id:"P2-205",ti:"Shorter tool summaries",s:"err",t:"4m",kind:"pi",act:"Model request failed"},
+      {id:"P2-206",ti:"Queue follow-up messages",s:"work",t:"13m",kind:"Codex",act:"Bash · cargo clippy"},
+      {id:"P2-207",ti:"Image input",s:"idle",t:"9m",kind:"Claude",act:"Done. Waiting for review."}]},
+    {n:"cairn",s:"work",t:"2m",now:"Retry failed summaries",sub:"Edit · summarize.rs",kind:"Claude",kids:[
+      {id:"C38",ti:"Skip missing transcripts",s:"wait",t:"1m",kind:"Claude",act:"Wants to run a command"},
+      {id:"C39",ti:"Ledger search",s:"work",t:"17m",kind:"Codex",act:"Edit · ledger.rs"}]},
+    {n:"paddock-voice",s:"reply",t:"3m",now:"Speaker extraction options",sub:"Two approaches compared, one recommended.",kind:"Claude",kids:[
+      {id:"V14",ti:"Score noisy segments",s:"work",t:"40m",kind:"Codex",act:"Bash · cargo run --release"}]},
+    {n:"rein",s:"idle",t:"7m",now:"Reminder snooze",sub:"Waiting for its agents to finish.",kind:"Claude",kids:[
+      {id:"N21",ti:"Snooze until tomorrow",s:"work",t:"11m",kind:"omp",act:"Edit · snooze.rs"},
+      {id:"N22",ti:"Repeat rules",s:"work",t:"5m",kind:"pi",act:"Read · rules.rs"}]},
+    {n:"pasture",s:"work",t:"1m",now:"Split the import step",sub:"Read",kind:"Codex",kids:[
+      {id:"A7",ti:"Import in batches",s:"work",t:"3m",kind:"Claude",act:"Edit · import.rs"}]}],
+    asks:[
+      {who:"P5-206 · paddock",t:"12m",q:"With several displays, where should the orb sit?"},
+      {who:"ranch controller",t:"5m",q:"Wants to run",c:"cargo test -p corral-core --all-targets"},
+      {who:"P2-205 · canter",t:"4m",q:"Stopped with an error",c:"Model request failed",e:1},
+      {who:"C38 · cairn",t:"1m",q:"Wants to run",c:"cargo test summarize"}],
+    idle:[["global-mesh","1h"],["docs-site","3d"]], remote:[["work","web/main","8m"],["work","web/w-12","5m"],["idle","web/test-1","1h"]] }
+};
+const C={work:"#7fa8f0",wait:"#e0bd70",idle:"#93c79a",quiet:"#e39e72",err:"#ec7f7a",reply:"#c38ae8"};
+const W={work:"Working",wait:"Needs you",idle:"Idle",quiet:"No output",err:"Error",reply:"New reply"};
+const crown='<svg class="crown" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" aria-label="Controller" role="img"><path d="M2.5 12.5h11l1-7.5-3.6 2.6L8 3.5 5.100 7.600 1.5 5z"/></svg>';
+let lay="A",scene="needs";
+
+// every agent once: its state, the row it is drawn in, and its name
+function counts(d){const all=[...d.repos.flatMap((r,i)=>[{s:r.s,k:"r"+i,l:r.n},...r.kids.map((k,j)=>({s:k.s,k:`r${i}k${j}`,l:k.id+" "+k.ti}))]),
+    ...d.idle.map((x,i)=>({s:"idle",k:"i"+i,l:x[0]})),...d.remote.map((x,i)=>({s:x[0],k:"m"+i,l:x[1]}))];
+  const n=k=>all.filter(a=>k.includes(a.s)).length;
+  return {all,wait:n(["wait","err"]),work:n(["work","quiet"]),idle:n(["idle","reply"])};}
+function head(d){const c=counts(d),ord=["wait","err","quiet","work","reply","idle"];
+  const num=(v,l,col)=>`<div class="num ${v?"":"zero"}"><b ${v?`style="color:${col}"`:""}>${v}</b><span>${l}</span></div>`;
+  return `<div class="top"><div class="lights"><i></i><i></i><i></i></div><span class="name">Overview</span><span class="sp"></span><span class="key"><kbd>esc</kbd>Back to panes</span></div>
+  <div class="pulse">${num(c.wait,c.wait==1?"needs you":"need you",C.wait)}${num(c.work,"working",C.work)}${num(c.idle,"idle",C.idle)}
+  <div class="strip" role="img" aria-label="Every agent by state">${ord.flatMap(s=>c.all.filter(x=>x.s==s)).map(a=>`<i data-to="${a.k}" title="${a.l}" style="background:${C[a.s]};opacity:${a.s=="idle"?.4:1}"></i>`).join("")}</div></div>`;}
+function needs(d){if(d.asks.length>2)return `<div class="lines">${d.asks.map(a=>`<button class="line ${a.e?"bad":""}"><i class="m ${a.e?"err":"wait"}"></i><span class="w">${a.who}</span><span class="qq">${a.q}</span>${a.c?`<code>${a.c}</code>`:""}<span class="tt">${a.t}</span><span class="go" style="margin-left:4px">Open pane</span></button>`).join("")}</div>`;
+  return d.asks.length?`<div class="needs">${d.asks.map(a=>`<section class="ask ${a.e?"bad":""}"><div class="who"><i class="m ${a.e?"err":"wait"}"></i>${a.who}<em>${a.t}</em></div><div class="q">${a.q}</div><div class="opts">${a.c?`<code>${a.c}</code>`:a.o.map(o=>`<span>${o}</span>`).join("")}<button class="go">Open pane</button></div></section>`).join("")}</div>`
+  :`<div class="calm"><i></i>Nobody is waiting for you.</div>`;}
+function foot(d){return `<div class="foot"><div class="row"><label>Idle repositories</label>${d.idle.map(([n,t],i)=>`<button class="chip" data-k="i${i}"><b>${n}</b>${t}</button>`).join("")}</div>
+  ${d.remote.length?`<div class="row"><label>Remote · linux-box</label>${d.remote.map(([s,n,t],i)=>`<button class="chip" data-k="m${i}"><i class="m ${s}"></i><b>${n}</b>${t}</button>`).join("")}</div>`:""}</div>`;}
+function block(r,i){const has=s=>[r,...r.kids].some(x=>x.s==s);
+  return `<article class="repo ${has("wait")?"hot":has("err")?"hurt":""}">
+  <button class="lead" data-k="r${i}"><div class="l1">${crown}<h2>${r.n}</h2><span class="kind">${r.kind}</span><span class="st c-${r.s}"><i class="m ${r.s}"></i>${W[r.s]} ${r.t}</span></div><div class="now">${r.now}</div><div class="sub">${r.sub}</div></button>
+  ${r.kids.length?`<div class="kids">${r.kids.map((k,j)=>`<div class="kid" tabindex="0" data-k="r${i}k${j}" data-s="${k.s}"><div class="k1"><i class="m ${k.s}"></i><span class="id">${k.id}</span><span class="ti">${k.ti}</span><span class="rest"><span class="kind">${k.kind}</span><span class="tm c-${k.s}">${k.t}</span></span><span class="acts"><button>Open pane</button><button>Task file</button></span></div><div class="k2">${k.act}</div></div>`).join("")}</div>`:""}</article>`;}
+// blocks keep their order whatever happens in them; each goes to the column that is shortest so far
+function blocks(d){const cols=[[],[],[]],h=[0,0,0];
+  d.repos.forEach((r,i)=>{const c=h.indexOf(Math.min(...h));cols[c].push(block(r,i));h[c]+=110+r.kids.length*53;});
+  return `<div class="scroll"><div class="blocks">${cols.map(c=>`<div class="col">${c.join("")}</div>`).join("")}</div></div>`;}
+// the line from a controller's crown to each agent it started; it runs while that agent works
+function wire(){document.querySelectorAll(".repo").forEach(el=>{const kids=[...el.querySelectorAll(".kid")];if(!kids.length)return;
+  const o=el.getBoundingClientRect(),c=el.querySelector(".crown").getBoundingClientRect(),x=c.left+c.width/2-o.left-el.clientLeft,y0=c.bottom-o.top+4,r=10;
+  const p=kids.map(k=>{const m=k.querySelector(".m").getBoundingClientRect();return {s:k.dataset.s,k:k.dataset.k,y:m.top+m.height/2-o.top-el.clientTop,x:m.left-o.left-el.clientLeft-5};});
+  const arm=a=>`V${a.y-r}Q${x} ${a.y} ${x+r} ${a.y}H${a.x}`,last=p[p.length-1];
+  el.insertAdjacentHTML("beforeend",`<svg class="wires" aria-hidden="true"><path d="M${x} ${y0}V${last.y-r}" stroke="#263f3b" stroke-width="1.6"/>
+    ${p.map(a=>`<path class="arm" data-arm="${a.k}" d="M${x} ${a.y-r}${arm(a).replace(/^V[\d.]+/,"")}" stroke="${a.s=="idle"?"#38564f":C[a.s]}" stroke-opacity="${a.s=="work"?.3:1}"/>`).join("")}
+    ${p.filter(a=>a.s=="work").map(a=>`<path class="run" d="M${x} ${y0}${arm(a)}"/>`).join("")}</svg>`);});
+  const sc=document.querySelector(".scroll");if(sc){const f=()=>sc.classList.toggle("more",sc.scrollTop+sc.clientHeight<sc.scrollHeight-4);sc.onscroll=f;f();}
+  const mark=(k,on)=>document.querySelectorAll(`[data-k="${k}"],[data-arm="${k}"]`).forEach(e=>e.classList.toggle("on",on));
+  document.querySelectorAll("[data-to]").forEach(e=>{e.onmouseenter=()=>mark(e.dataset.to,true);e.onmouseleave=()=>mark(e.dataset.to,false);});
+  document.querySelectorAll(".kid").forEach(e=>{const a=document.querySelector(`[data-arm="${e.dataset.k}"]`);e.onmouseenter=()=>a.classList.add("on");e.onmouseleave=()=>a.classList.remove("on");});
+  if(hover)mark(hover,true);}
+function map(d){const n=d.repos.length,cols=n==1?1:n==3?3:2,rows=Math.ceil(n/cols),VW=1372,VH=n>3||d.asks.length?430:560,cw=VW/cols,rh=VH/rows;let o="";
+  const cut=(s,m)=>s.length>m?s.slice(0,m-1)+"…":s;
+  d.repos.forEach((r,i)=>{const x=(i%cols)*cw+(cols==1?VW/2-60:86),y=Math.floor(i/cols)*rh+rh/2-12,R=36,c=C[r.s],gap=Math.min(62,(rh-20)/Math.max(r.kids.length,1));
+    r.kids.forEach((k,j)=>{const kx=x+128,ky=y+(j-(r.kids.length-1)/2)*gap,kc=C[k.s],p=`M${x+R} ${y}C${x+R+48} ${y} ${kx-56} ${ky} ${kx-11} ${ky}`;
+      o+=`<path d="${p}" fill="none" stroke="${k.s=="idle"?"#263f3b":kc}" stroke-opacity="${k.s=="work"?.35:.7}" stroke-width="1.6"/>`;
+      if(k.s=="work")o+=`<path class="flow" d="${p}" fill="none" stroke="${kc}" stroke-width="2.2" stroke-linecap="round"/>`;
+      if(k.s=="wait")o+=`<circle class="halo" cx="${kx}" cy="${ky}" r="19" fill="${kc}"/>`;
+      o+=`<circle cx="${kx}" cy="${ky}" r="9" fill="${kc}" fill-opacity="${k.s=="idle"?.55:1}"/>
+      <text x="${kx+20}" y="${ky-1}" font-size="13" fill="#e8f3ef"><tspan fill="#83a098">${k.id}</tspan> ${cut(k.ti,cols==3?24:40)}</text>
+      <text x="${kx+20}" y="${ky+16}" font-size="12" fill="#668580"><tspan fill="${kc}">${k.t}</tspan>  ${k.kind} · ${cut(k.act,cols==3?28:44)}</text>`;});
+    if(r.s=="wait")o+=`<circle class="halo" cx="${x}" cy="${y}" r="52" fill="${c}"/>`;
+    o+=`<circle cx="${x}" cy="${y}" r="${R}" fill="#142524" stroke="${c}" stroke-opacity="${r.s=="work"?.28:.95}" stroke-width="3"/>`;
+    if(r.s=="work")o+=`<circle class="ring" cx="${x}" cy="${y}" r="${R}" fill="none" stroke="${c}" stroke-width="3" stroke-linecap="round" stroke-dasharray="62 165"/>`;
+    o+=`<g transform="translate(${x-12} ${y-13}) scale(1.5)" fill="none" stroke="${c}" stroke-width="1.300" stroke-linejoin="round"><path d="M2.5 12.5h11l1-7.5-3.6 2.6L8 3.5 5.100 7.600 1.5 5z"/></g>
+    <text x="${x}" y="${y+58}" text-anchor="middle" font-size="15" font-weight="650" fill="#e8f3ef">${r.n}</text>
+    <text x="${x}" y="${y+75}" text-anchor="middle" font-size="12" fill="${c}">${W[r.s]} ${r.t}</text>`;
+    if(!r.kids.length)o+=`<text x="${x+56}" y="${y-2}" font-size="13" fill="#d6e6e1">${r.now}</text><text x="${x+56}" y="${y+16}" font-size="12" fill="#668580">${r.sub}</text>`;});
+  return `<div class="map"><svg viewBox="0 0 ${VW} ${VH}" role="img" aria-label="Controllers and the agents they started">${o}</svg></div>`;}
+function seg(el,opts,cur,set){el.innerHTML="";opts.forEach(([v,l])=>{const b=document.createElement("button");b.textContent=l;b.setAttribute("aria-pressed",v==cur);b.onclick=()=>{set(v);draw()};el.append(b)})}
+function draw(){const d=S[scene];
+  seg(document.getElementById("lay"),[["A","A  Blocks with live lines"],["B","B  Map"]],lay,v=>lay=v);
+  seg(document.getElementById("scn"),[["needs","Someone is waiting"],["busy","Busy"],["many","Many agents"],["quiet","Quiet"]],scene,v=>scene=v);
+  document.getElementById("win").innerHTML=head(d)+`<div class="body">${needs(d)}${lay=="A"?blocks(d):map(d)}${foot(d)}</div>`;wire();}
+const q=new URLSearchParams(location.search);lay=q.get("l")||lay;scene=q.get("s")||scene;const hover=q.get("h");draw();
+</script>
+</body>
+</html>
