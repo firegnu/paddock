@@ -9,6 +9,7 @@ use crate::{
     corral::{Agent, Client, History, NoHistory, Role, Run, Segment, StartedBy},
     integrations, kanban,
     markdown::{self, Block as Said},
+    quota::Limit,
     window::session_topic,
 };
 use std::{
@@ -223,6 +224,8 @@ pub struct Page {
     pub asks: Vec<Ask>,
     pub blocks: Vec<Block>,
     pub machines: Vec<Machine>,
+    /// What is left of the agents' limits on this Mac, which the window puts in (P5-224).
+    pub limits: Vec<Limit>,
 }
 
 impl Page {
@@ -916,7 +919,7 @@ fn number(count: usize) -> String {
 }
 
 /// How long in words: `4 minutes`.
-fn long_time(seconds: f64) -> String {
+pub(crate) fn long_time(seconds: f64) -> String {
     let s = seconds.max(0.0) as u64;
     let (count, unit) = match s {
         0..60 => (s, "second"),
@@ -1111,5 +1114,6 @@ pub fn page_with(
             .collect(),
         blocks,
         machines,
+        limits: Vec::new(),
     }
 }

@@ -24,6 +24,7 @@ impl PaddockWindow {
         let unread = self.local_sidebar().read(cx).read_error().is_some();
         menubar_item::show(menubar::icon(needs, unread), cx);
         if open {
+            self.read_quotas(cx);
             self.read_menubar_titles(cx);
             menubar_item::fill(self.menubar_list(cx), cx);
         } else {
@@ -36,7 +37,7 @@ impl PaddockWindow {
     }
 
     /// What the panel opens with, in the colours of paddock in front.
-    pub(crate) fn menubar_look(&self, cx: &gpui::App) -> Look {
+    pub fn menubar_look(&self, cx: &gpui::App) -> Look {
         Look {
             panel: self.menubar_list(cx),
             theme: self.theme(),

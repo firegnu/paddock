@@ -3,7 +3,10 @@
 //! where on which screen it opens, and when a click on the icon only closed it. Everything it says
 //! of the agents comes from `overview.rs`, so it never disagrees with the Overview. The icon is
 //! `menubar_item.rs`'s, the drawing `menubar_view.rs`'s.
-use crate::overview::{self, Page, State, Who};
+use crate::{
+    overview::{self, Page, State, Who},
+    quota::Limit,
+};
 use std::{
     path::PathBuf,
     time::{Duration, Instant},
@@ -106,6 +109,8 @@ pub struct Panel {
     /// How many more are at work than are listed.
     pub more: usize,
     pub idle: usize,
+    /// What is left of the agents' limits (P5-224); only to be seen, so none of the [`Self::ways`].
+    pub limits: Vec<Limit>,
 }
 
 /// The most lines those at work take, and with [`MANY`] or more waiting.
@@ -152,6 +157,7 @@ impl Panel {
             working,
             more,
             idle,
+            limits: page.limits.clone(),
         }
     }
 

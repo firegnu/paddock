@@ -3,7 +3,8 @@
 //! `corral` written for the run, a repository made for it, a home of its own. It never reads the
 //! user's agents, settings or layout, and no window opens. `--look FOLDER` puts a copy of a folder of
 //! pictures with its `look.json` (id P1-1) in the repository, for the user's row, card and window.
-//! `--asks` picks what the agent that waits asks.
+//! `--asks` picks what the agent that waits asks, `--limits` what is left of the agents' limits, and
+//! `--mouse` where the mouse is, in points of the window drawn.
 //!
 //! ```sh
 //! cargo run --example shot -- --out after.png --layer kanban --light --size 1440x900
@@ -15,6 +16,7 @@ use paddock::{
     fonts::UiFont,
     layout_state::{Content, Layout, SavedNode, SavedTab, Store},
     menu,
+    menubar_view::{self, PanelView},
     right_panel::{self, Tab},
     theme::Theme,
     view::{Launch, Options},
@@ -30,13 +32,16 @@ use std::{
     time::{Duration, Instant, UNIX_EPOCH},
 };
 
-const HELP: &str = "shot --out FILE.png [--layer none|overview|kanban|inbox|settings|look] [--look FOLDER] [--light] \
-[--asks command|long|wide|question|questions|nothing] [--size WIDTHxHEIGHT] [--ui-size PX]";
+const HELP: &str = "shot --out FILE.png [--layer none|overview|menubar|kanban|inbox|settings|look] [--look FOLDER] [--light] \
+[--asks command|long|wide|question|questions|nothing] [--limits plenty|low|used-up|old|unknown|missing] [--mouse X,Y] \
+[--size WIDTHxHEIGHT] [--ui-size PX]";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Layer {
     None,
     Overview,
+    /// The panel under the menu bar icon, alone and as tall as what is in it.
+    Menubar,
     Kanban,
     Inbox,
     Settings,
@@ -49,6 +54,9 @@ struct Ask {
     look: Option<PathBuf>,
     /// What the waiting agent asks, by its name in [`waiting`].
     asks: String,
+    /// What `corral quota` and `canter` say, by its name in [`limits`].
+    limits: String,
+    mouse: Option<(f32, f32)>,
     light: bool,
     size: (f32, f32),
     ui_size: Option<f32>,
@@ -62,6 +70,8 @@ fn ask() -> Result<Ask> {
         layer: Layer::None,
         look: None,
         asks: "command".into(),
+        limits: "plenty".into(),
+        mouse: None,
         light: false,
         size: (1440.0, 900.0),
         ui_size: None,
@@ -76,6 +86,15 @@ fn ask() -> Result<Ask> {
                 ask.asks = value()?;
                 waiting(&ask.asks)?;
             }
+            "--limits" => {
+                ask.limits = value()?;
+                limits(&ask.limits)?;
+            }
+            "--mouse" => {
+                let text = value()?;
+                let (x, y) = text.split_once(',').context("--mouse takes 700,850")?;
+                ask.mouse = Some((x.parse()?, y.parse()?));
+            }
             "--ui-size" => ask.ui_size = Some(value()?.parse()?),
             "--size" => {
                 let text = value()?;
@@ -86,6 +105,7 @@ fn ask() -> Result<Ask> {
                 ask.layer = match value()?.as_str() {
                     "none" => Layer::None,
                     "overview" => Layer::Overview,
+                    "menubar" => Layer::Menubar,
                     "kanban" => Layer::Kanban,
                     "inbox" => Layer::Inbox,
                     "settings" => Layer::Settings,
@@ -163,6 +183,55 @@ fn waiting(asks: &str) -> Result<String> {
     Ok(format!(",\"{field}\":{value}"))
 }
 
+/// What `corral quota` and `canter balance --json` write; none of canter's without a canter.
+fn limits(which: &str) -> Result<(String, Option<String>)> {
+    let now = UNIX_EPOCH.elapsed().map_or(0.0, |time| time.as_secs_f64());
+    let (claude, codex, yuan) = match which {
+        "plenty" => ((62.0, 41.0), Some(360.0), ("86.20", "10.00", "76.20")),
+        "low" => ((86.0, 47.0), Some(360.0), ("14.30", "0.00", "14.30")),
+        "used-up" => ((100.0, 52.0), Some(360.0), ("86.20", "10.00", "76.20")),
+        "old" => ((62.0, 41.0), Some(11_000.0), ("86.20", "10.00", "76.20")),
+        "unknown" => ((62.0, 41.0), None, ("86.20", "10.00", "76.20")),
+        "missing" => {
+            let old = r#"{"ok":false,"error":"usage","message":"unknown command"}"#;
+            return Ok((old.into(), None));
+        }
+        other => bail!("--limits takes no {other}\n{HELP}"),
+    };
+    let (hour, day) = (3600.0, 86_400.0);
+    let (five, week) = (300, 10_080);
+    let window = |group: Option<&str>, minutes: i32, used: f64, resets: Option<f64>, ago: f64| {
+        serde_json::json!({
+            "id": "sample", "group": group, "minutes": minutes, "used_percent": used,
+            "resets_at": resets.map(|after| (now + after).round()), "at": now - ago,
+        })
+    };
+    let of = |name: &str, windows: Vec<serde_json::Value>| {
+        let reason = windows.is_empty().then_some("no_data");
+        serde_json::json!({ "name": name, "reason": reason, "windows": windows })
+    };
+    let (gemini, others) = (Some("Gemini Models"), Some("Claude and GPT models"));
+    let codex = codex.map(|ago| window(None, week, 35.0, Some(2.1 * day), ago));
+    let corral = serde_json::json!({ "ok": true, "now": now, "providers": [
+        of("claude", vec![
+            window(None, five, claude.0, Some(1.4 * hour), 130.0),
+            window(None, week, claude.1, Some(1.8 * day), 130.0),
+        ]),
+        of("codex", codex.into_iter().collect()),
+        of("agy", vec![
+            window(gemini, five, 20.0, Some(2.2 * hour), 250.0),
+            window(gemini, week, 12.0, Some(4.5 * day), 250.0),
+            window(others, five, 0.0, None, 250.0),
+            window(others, week, 0.0, None, 250.0),
+        ]),
+    ]});
+    let canter = serde_json::json!({
+        "status": "ok", "provider": "deepseek", "available": true, "fetchedAt": (now - 250.0) * 1000.0,
+        "balances": [{ "currency": "CNY", "total": yuan.0, "granted": yuan.1, "toppedUp": yuan.2 }],
+    });
+    Ok((corral.to_string(), Some(canter.to_string())))
+}
+
 /// A home, a repository and a `corral` for the run, gone with it.
 struct Stage {
     home: PathBuf,
@@ -183,7 +252,7 @@ const TASKS: [(&str, &str, &str); 5] = [
 ];
 
 impl Stage {
-    fn set(look: Option<&Path>, asks: &str) -> Result<Stage> {
+    fn set(look: Option<&Path>, asks: &str, limits: (String, Option<String>)) -> Result<Stage> {
         let home = std::env::temp_dir().join(format!("paddock-shot-{}", std::process::id()));
         fs::create_dir(&home)?;
         let stage = Stage {
@@ -228,8 +297,16 @@ impl Stage {
             }
         }
         let corral = bin.join("corral");
-        fs::write(&corral, stage.corral(asks)?)?;
+        fs::write(&corral, stage.corral(asks, &limits.0)?)?;
         fs::set_permissions(&corral, fs::Permissions::from_mode(0o755))?;
+        if let Some(said) = limits.1 {
+            let canter = bin.join("canter");
+            let text = format!(
+                "#!/bin/sh\n[ \"$*\" = 'balance --json' ] || exit 1\nprintf '%s\\n' '{said}'\n"
+            );
+            fs::write(&canter, text)?;
+            fs::set_permissions(&canter, fs::Permissions::from_mode(0o755))?;
+        }
         Ok(stage)
     }
 
@@ -262,7 +339,7 @@ impl Stage {
         Ok(())
     }
 
-    fn corral(&self, asks: &str) -> Result<String> {
+    fn corral(&self, asks: &str, limits: &str) -> Result<String> {
         let now = UNIX_EPOCH.elapsed().map_or(0.0, |time| time.as_secs_f64());
         let agent = |name: &str, kind: &str, cwd: &Path, state: &str, ago: f64, more: &str| {
             let at = now - ago;
@@ -310,6 +387,7 @@ case "$1 $2" in
 "ls "*) printf '%s\n' '{{"ok":true,"agents":[{}]}}' ;;
 {}
 "reply "*) echo '{{"ok":true,"text":"The icons are drawn and the tests pass.","at":{now}}}' ;;
+quota*) printf '%s\n' '{limits}' ;;
 "history --since") echo '{{"ok":true,"now":{now},"agents":[]}}' ;;
 *) echo '{{"ok":false,"error":"sample","message":"not in the sample"}}'; exit 1 ;;
 esac
@@ -375,7 +453,7 @@ fn go_on(cx: &mut HeadlessAppContext, window: AnyWindowHandle, time: Duration) -
 
 fn main() -> Result<()> {
     let ask = ask()?;
-    let stage = Stage::set(ask.look.as_deref(), &ask.asks)?;
+    let stage = Stage::set(ask.look.as_deref(), &ask.asks, limits(&ask.limits)?)?;
     let mut config = Config::parse(if ask.light {
         "theme = \"lagoon-light\"\nmascot_enabled = false\n"
     } else {
@@ -447,7 +525,8 @@ fn main() -> Result<()> {
     }
     match ask.layer {
         Layer::None | Layer::Kanban => {}
-        Layer::Overview => cx.update_window(shown, |_, window, cx| {
+        // The panel is filled from the Overview, whose opening reads the tasks' titles.
+        Layer::Overview | Layer::Menubar => cx.update_window(shown, |_, window, cx| {
             window.dispatch_action(Box::new(menu::ShowOverview), cx)
         })?,
         Layer::Inbox => cx.update_window(shown, |_, window, cx| {
@@ -469,7 +548,36 @@ fn main() -> Result<()> {
         }
     }
     go_on(&mut cx, shown, Duration::from_secs(3))?;
-    let picture = cx.capture_screenshot(shown)?;
+    let mut tall = None;
+    if ask.layer == Layer::Menubar {
+        let (look, width) = cx.update(|cx| {
+            let look = main.update(cx, |main, _, cx| main.menubar_look(cx));
+            look.map(|look| (look, UiFont::get(cx).scale(menubar_view::WIDTH)))
+        })?;
+        let most = px(ask.size.1);
+        let panel = cx.open_window(size(px(width), most), |window, cx| {
+            cx.new(|cx| PanelView::new(look, most, window, cx))
+        })?;
+        shown = panel.into();
+        go_on(&mut cx, shown, Duration::from_secs(1))?;
+        tall = cx.read_window(&panel, |panel, cx| panel.read(cx).height())?;
+    }
+    if let Some((x, y)) = ask.mouse {
+        let to = gpui::MouseMoveEvent {
+            position: gpui::point(px(x), px(y)),
+            ..Default::default()
+        };
+        cx.update_window(shown, |_, window, cx| {
+            window.dispatch_event(gpui::PlatformInput::MouseMove(to), cx);
+        })?;
+        go_on(&mut cx, shown, Duration::from_millis(300))?;
+    }
+    let mut picture = cx.capture_screenshot(shown)?;
+    if let Some(tall) = tall {
+        // Two pixels to the point.
+        let tall = (2.0 * f32::from(tall)) as u32;
+        picture = image::imageops::crop_imm(&picture, 0, 0, picture.width(), tall).to_image();
+    }
     picture.save(&ask.out)?;
     println!(
         "{} {}x{}",

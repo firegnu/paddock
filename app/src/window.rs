@@ -1317,6 +1317,8 @@ pub struct PaddockWindow {
     /// While the menu bar's panel is open: the tasks whose files were last asked for, and the
     /// read (P5-217).
     menubar_titles: Option<(crate::overview::Wanted, Task<()>)>,
+    /// What is left of the agents' limits, for both (P5-224).
+    quotas: quota_part::Quotas,
     /// The Kanban tab's task dialog while it is open.
     new_task: Option<Entity<TaskDialog>>,
     /// The pictures on show, and all there is to look at (P5-221).
@@ -1429,6 +1431,8 @@ mod moving;
 mod orbit;
 #[path = "window_overview.rs"]
 mod overview_page;
+#[path = "window_quota.rs"]
+mod quota_part;
 #[path = "window_send.rs"]
 mod send_panel;
 #[path = "window_signals.rs"]
@@ -1564,6 +1568,7 @@ impl PaddockWindow {
             send: None,
             overview: None,
             menubar_titles: None,
+            quotas: quota_part::Quotas::new(cx),
             task_files: Default::default(),
             new_task: None,
             look: None,

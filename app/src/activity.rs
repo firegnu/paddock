@@ -34,7 +34,7 @@ pub const EVERY: Duration = Duration::from_secs(60);
 pub const MONTHS: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 ];
-const WEEKDAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+pub const WEEKDAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
 /// The day `time` (Unix seconds) falls on, `offset` seconds east of UTC.
 pub fn day_of(time: i64, offset: i64) -> Day {
