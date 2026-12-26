@@ -415,6 +415,9 @@ struct Drawn {
     before: f32,
 }
 
+/// A light's tail: along which points, how thick, and how much of it shows.
+type Tail = (Vec<(f32, f32)>, f32, f32);
+
 /// What is painted under the words, unscaled.
 #[derive(Default)]
 struct Ink {
@@ -425,8 +428,7 @@ struct Ink {
     /// From, the two points it bends to, and to.
     bends: Vec<([(f32, f32); 4], Hsla)>,
     bars: Vec<Bar>,
-    /// The lights' tails: along which points, how thick, and how much shows.
-    lights: Vec<(Vec<(f32, f32)>, f32, f32)>,
+    lights: Vec<Tail>,
     /// The rings that go out from a dot: where, how large, and how thick.
     rings: Vec<(f32, f32, f32, f32, Hsla)>,
     halos: Vec<(f32, f32, f32, Hsla)>,
