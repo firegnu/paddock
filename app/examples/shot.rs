@@ -814,12 +814,14 @@ fn main() -> Result<()> {
 }
 
 fn draw(ask: &Ask, stage: &Stage) -> Result<()> {
-    let mut config = Config::parse(if ask.light {
-        "theme = \"lagoon-light\"\nmascot_enabled = false\n"
-    } else {
-        "theme = \"lagoon\"\nmascot_enabled = false\n"
-    })?;
-    config.ui_font_size = ask.ui_size.unwrap_or(config.ui_font_size);
+    let theme = if ask.light { "lagoon-light" } else { "lagoon" };
+    let mut text = format!("theme = \"{theme}\"\nmascot_enabled = false\n");
+    if let Some(px) = ask.ui_size {
+        text += &format!("ui_font_size = {px:?}\n");
+    }
+    // Settings reads the file again when a step changes something in it.
+    fs::write(config::default_path(), &text)?;
+    let mut config = Config::parse(&text)?;
     config.corral = stage.home.join("bin/corral").display().to_string();
     let options = Options {
         launch: Launch::Empty,
