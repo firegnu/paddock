@@ -1,6 +1,6 @@
 # 任务：agent 因 API 出错停下时，马上看得到
 
-2026-12-26，paddock/main 记。等 P5-216 做完再开工。
+2026-12-26，paddock/main 记。P5-216 已做完；等 ranch 的 R63 部署好再开工。
 依据：用户 12-26：“还有一个需求是现在如果某一个agent出现api error之类的错误的时候能够实时知道吗？”；主控说明现状和分两步的建议后：“可以，新建P5-218，需求也发给ranch主控”。
 依赖：P5-216
 
@@ -30,7 +30,7 @@
 - 界面上把 `category` 写成一句短的英文，有 `message` 时再给原文；`unknown`、没有原因或旧版 corral 没有这个字段时，仍写 `Stopped with an error`，不猜。
 - Codex 的出错要有人查 `status` 才认得出。paddock 每次刷新都对每个 agent 查一次（`corral.rs` 的 `json(&["status", …])`），不用改查法。
 
-开工时 R63 已部署，就两步一起做；没部署就先做第 1 步，不等。
+等 R63 部署好，两步一起做（用户 12-26：“218依赖的ranch还没改完呢”）。
 
 ### 不在这件里
 - 正在自动重试的单独标出：ranch 记了草稿 R64，还没做。能给第几次和多久后再试的只有 Claude Code、omp、canter；pi 只能给第几次；Codex、amp、agy 给不了；Kimi 没查清。
