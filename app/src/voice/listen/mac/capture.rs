@@ -253,6 +253,9 @@ impl Source for Microphone {
 }
 
 impl Input for Microphone {
+    fn hearing(&self) -> bool {
+        self.apple.hearing()
+    }
     fn poll(&mut self, now: Instant) -> Option<Heard> {
         self.capture = State::Start;
         self.apple.poll(now)

@@ -53,6 +53,10 @@ impl Dictation {
 }
 
 impl Input for Dictation {
+    fn hearing(&self) -> bool {
+        self.phrase.first.is_some()
+    }
+
     fn poll(&mut self, now: Instant) -> Option<Heard> {
         match &mut self.state {
             State::Disabled => return None,

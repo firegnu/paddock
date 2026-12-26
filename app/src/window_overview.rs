@@ -11,7 +11,8 @@ use crate::{
     integrations, kind_icon,
     overview::{self, Ask, Away, Done, Files, Page, Past, Row, SPAN, State, Wanted, Who},
     overview_motion::{self, Clock, Seen, TAILS, Way},
-    reduce_motion,
+    reduce_motion, voice_ui,
+    voice_wave::{self, Shade, Strip, Wave},
 };
 use gpui::{
     BorderStyle, ContentMask, FontFeatures, KeyDownEvent, PaintQuad, WeakFocusHandle, fill, quad,
@@ -56,6 +57,8 @@ const BAND_UNDER: f32 = 5.0;
 const WORDS: f32 = 0.34;
 const WORDS_GAP: f32 = 30.0;
 const STATUS: f32 = 168.0;
+/// Where what an agent does is said, from the line of now.
+const STATUS_GAP: f32 = 22.0;
 /// The hours over the lines; the line a repository without a controller, or a machine, has.
 const HOURS: f32 = 44.0;
 const REPOSITORY: f32 = 34.0;
@@ -147,6 +150,9 @@ pub(super) struct Open {
     clock: Clock,
     seen: Seen,
     beat: Option<Task<()>>,
+    /// Whether anything but the voice moves, and the voice's wave; none without a voice.
+    moves: bool,
+    wave: Option<Wave>,
 }
 
 impl Open {
@@ -582,6 +588,44 @@ fn paint_light(
     }
 }
 
+/// How the voice's colours, drawn for a dark ground, look on the theme's: on a light one they go
+/// some way to the colour of its text, this one, the whiter the further.
+#[derive(Clone, Copy)]
+struct Tint(Option<Hsla>);
+
+impl Tint {
+    fn of(self, Shade { color, shown }: Shade) -> Hsla {
+        let [r, g, b] = color.map(|part| part / 255.0);
+        let color = Hsla::from(gpui::Rgba { r, g, b, a: 1.0 });
+        let color = match self.0 {
+            Some(text) => crate::motion::mix(color, text, 0.35 + 0.6 * r.min(g).min(b)),
+            None => color,
+        };
+        color.opacity(shown)
+    }
+}
+
+/// A piece of the voice's wave, `origin` the left end of its middle.
+fn paint_strip(strip: &Strip, tint: Tint, origin: Point<Pixels>, s: f32, window: &mut Window) {
+    let mut path = gpui::Path::new(place(origin, strip.points[0].0, strip.points[0].1, s));
+    // Not at the edge of a curve: filled evenly.
+    let inside = point(0.0, 1.0);
+    for two in strip.points.windows(2) {
+        let ((x, top, end), (next, next_top, next_end)) = (two[0], two[1]);
+        let at = |x, y| place(origin, x, y, s);
+        let (a, b) = (at(x, top), at(x, end));
+        let (c, d) = (at(next, next_top), at(next, next_end));
+        path.push_triangle((a, b, c), (inside, inside, inside));
+        path.push_triangle((b, c, d), (inside, inside, inside));
+    }
+    let fade = gpui::linear_gradient(
+        90.0,
+        gpui::linear_color_stop(tint.of(strip.from), 0.0),
+        gpui::linear_color_stop(tint.of(strip.to), 1.0),
+    );
+    window.paint_path(path, fade);
+}
+
 impl Ink {
     fn paint(&self, shades: Shades, bounds: Bounds<Pixels>, s: f32, window: &mut Window) {
         let origin = bounds.origin;
@@ -706,6 +750,8 @@ impl PaddockWindow {
             clock: Clock::default(),
             seen: Seen::default(),
             beat: None,
+            moves: false,
+            wave: None,
         });
         self.popup = Some(Popup::Overview);
         cx.notify();
@@ -864,30 +910,54 @@ impl PaddockWindow {
     /// anything on it moves: one timer for all of it, and none once it is closed.
     fn beat_overview(&mut self, page: &Page, cx: &mut Context<Self>) {
         let on_show = self.popup == Some(Popup::Overview);
+        let voice = voice_ui::signals(cx);
         let Some(open) = &mut self.overview else {
             return;
         };
         let now = open.opened.elapsed().as_secs_f64();
+        let still = reduce_motion::on();
         let ready = open
             .pasts
             .get(&None)
             .is_some_and(|past| past.came.is_some());
-        open.clock.tick(now, ready, reduce_motion::on());
+        open.clock.tick(now, ready, still);
         open.seen.note(page, now);
         let lively = !page.asks.is_empty() || page.rows().next().is_some();
-        if !on_show || !open.clock.moves(lively) {
+        open.moves = open.clock.moves(lively);
+        if on_show {
+            match (&mut open.wave, voice) {
+                (Some(wave), Some(voice)) => wave.step(&voice, now, still),
+                (wave, voice) => *wave = voice.map(|voice| Wave::new(&voice, now, still)),
+            }
+        }
+        if !on_show || !(open.moves || open.wave.is_some()) {
             open.beat = None;
         } else if open.beat.is_none() {
             open.beat = Some(cx.spawn(async move |this, cx| {
                 let frame = Duration::from_secs_f64(1.0 / overview_motion::FPS);
-                cx.background_executor().timer(frame).await;
-                this.update(cx, |this, cx| {
-                    if let Some(open) = &mut this.overview {
+                loop {
+                    cx.background_executor().timer(frame).await;
+                    let drawn = this.update(cx, |this, cx| {
+                        let voice = voice_ui::signals(cx);
+                        let Some(open) = &mut this.overview else {
+                            return true;
+                        };
+                        // Nothing moves but a wave that would look the same: it is only watched.
+                        let now = open.opened.elapsed().as_secs_f64();
+                        if !open.moves
+                            && let (Some(wave), Some(voice)) = (&open.wave, voice)
+                            && wave.rests(&voice, now)
+                        {
+                            return false;
+                        }
                         open.beat = None;
                         cx.notify();
+                        true
+                    });
+                    if drawn.unwrap_or(true) {
+                        break;
                     }
-                })
-                .ok();
+                }
             }));
         }
     }
@@ -1072,7 +1142,11 @@ impl PaddockWindow {
                         )),
                 )
                 .child(self.overview_bar(bar, &ui, cx))
-                .child(self.overview_sentence(&page, open, ui.scale(ABOVE) - bar, &ui))
+                .child({
+                    let above = ui.scale(ABOVE) - bar;
+                    self.overview_sentence(&page, open, above, &ui)
+                        .children(self.overview_voice(&page, open, plan.width, above, &ui, window))
+                })
                 .children(self.overview_asks(
                     &page.asks,
                     open.clock,
@@ -1187,6 +1261,74 @@ impl PaddockWindow {
                     .text_color(self.fg(|t| t.agents_dim))
                     .child(page.sentence.under.clone()),
             )
+    }
+
+    /// The voice, right of the sentence on a page `width` wide: its wave, and a word for what it
+    /// does over the states of the agents. Over the page, for nothing else on it to give way.
+    fn overview_voice(
+        &self,
+        page: &Page,
+        open: &Open,
+        width: f32,
+        above: f32,
+        ui: &UiFont,
+        window: &Window,
+    ) -> Vec<AnyElement> {
+        let Some(wave) = &open.wave else {
+            return Vec::new();
+        };
+        let s = ui.scale(1.0);
+        let wide = |text: &str, size, weight| ui_text_width(window, ui, text, size, weight) / s;
+        let parts = overview_motion::clauses(&page.sentence.pieces).into_iter();
+        let sentence: f32 = parts
+            .map(|pieces| {
+                let text: String = pieces.into_iter().map(|(piece, _)| piece).collect();
+                wide(&text, 37.0, FontWeight::SEMIBOLD)
+            })
+            .sum();
+        let under = wide(&page.sentence.under, 14.5, FontWeight::NORMAL);
+        let word = wide(wave.word(), 12.5, FontWeight::NORMAL);
+        let states = Track::new(width).now + STATUS_GAP;
+        let words = SIDE + PAD + sentence.max(under);
+        let room = voice_wave::room(words, (states, STATUS_GAP), word, width);
+        // The middle of the sentence's line, a little lower.
+        let middle = above.max(0.0) + ui.scale(37.0 * 1.18 / 2.0 + 3.0);
+        let tint = self.voice_tint();
+        let drawn = room.wave.map(|(left, width)| {
+            let strips = wave.strips(width);
+            canvas(
+                |_, _, _| {},
+                move |bounds, _, window, _| {
+                    let origin = bounds.left_center();
+                    for strip in &strips {
+                        paint_strip(strip, tint, origin, s, window);
+                    }
+                },
+            )
+            .absolute()
+            .left(ui.px(left))
+            .top(px(middle - ui.scale(voice_wave::TALL / 2.0)))
+            .w(ui.px(width))
+            .h(ui.px(voice_wave::TALL))
+            .into_any_element()
+        });
+        let said = room.word.then(|| {
+            div()
+                .absolute()
+                .left(ui.px(states))
+                .top(px(middle - ui.scale(9.0)))
+                .text_size(ui.px(12.5))
+                .line_height(ui.px(18.0))
+                .whitespace_nowrap()
+                .text_color(tint.of(wave.word_shade()))
+                .child(wave.word())
+                .into_any_element()
+        });
+        drawn.into_iter().chain(said).collect()
+    }
+
+    fn voice_tint(&self) -> Tint {
+        Tint(self.theme.is_light().then(|| self.fg(|t| t.bright)))
     }
 
     /// What the keys do, at the foot.
@@ -2194,7 +2336,7 @@ impl PaddockWindow {
                     .children(ways),
             )
             .child(
-                at(plan.track.now + 22.0 - SIDE, line.middle - 9.0)
+                at(plan.track.now + STATUS_GAP - SIDE, line.middle - 9.0)
                     .opacity(clock.status(line.nth))
                     .text_size(ui.px(12.5))
                     .line_height(ui.px(18.0))

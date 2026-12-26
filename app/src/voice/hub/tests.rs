@@ -624,3 +624,92 @@ fn a_failure_during_the_next_line_cannot_undo_a_completed_hub_reply() {
         );
     }
 }
+
+/// P5-206: what the Overview shows as thinking begins as the words go to the hub and ends with its
+/// reply, or without one.
+#[test]
+fn the_hub_thinks_until_its_reply_is_heard_or_it_stops_without_one() {
+    let hub = |since: f64, status: Status| {
+        let agent = Agent {
+            state_started: Some(since),
+            ..Agent::default()
+        };
+        Some((Spell::new(&agent), status))
+    };
+    let spell = |since: f64| hub(since, Status::Idle).unwrap().0;
+    let start = Instant::now();
+    let at = |seconds: u64| start + Duration::from_secs(seconds);
+    // Told, delivered to a hub that idled since 1, and at work.
+    let told = || {
+        let progress = ReplyProgress::default();
+        assert!(!progress.thinking(hub(1., Status::Idle), false, at(0)));
+        progress.asked(None);
+        assert!(progress.thinking(hub(1., Status::Idle), false, at(0)));
+        progress.asked(Some(spell(1.)));
+        // Not seen at work yet.
+        assert!(progress.thinking(hub(1., Status::Idle), false, at(1)));
+        progress
+    };
+    let worked = || {
+        let progress = told();
+        for minute in 0..10 {
+            assert!(progress.thinking(hub(2., Status::Working), false, at(2 + 60 * minute)));
+        }
+        progress
+    };
+    let done = at(545);
+
+    // The reply is read, waits for its turn and is synthesized; then it is heard.
+    let progress = worked();
+    progress.awaiting_text(&spell(3.));
+    assert!(progress.thinking(hub(3., Status::Idle), false, done));
+    progress.queued(&spell(3.));
+    assert!(progress.thinking(hub(3., Status::Idle), true, at(700)));
+    progress.started(&spell(3.));
+    assert!(progress.thinking(hub(3., Status::Idle), false, at(701)));
+    assert!(!progress.thinking(hub(3., Status::Idle), true, at(702)));
+    assert!(!progress.thinking(hub(3., Status::Idle), false, at(703)));
+
+    // Its text never comes, or there is none.
+    let progress = worked();
+    progress.awaiting_text(&spell(3.));
+    assert!(progress.thinking(hub(3., Status::Idle), false, done));
+    assert!(!progress.thinking(hub(3., Status::Idle), false, at(560)));
+    let progress = worked();
+    progress.awaiting_text(&spell(3.));
+    progress.blank(&spell(3.));
+    assert!(!progress.thinking(hub(3., Status::Idle), false, done));
+    // Skipped with ⌥⌘S before it was heard.
+    let progress = worked();
+    progress.queued(&spell(3.));
+    progress.stopped();
+    assert!(!progress.thinking(hub(3., Status::Idle), false, done));
+
+    // It stops with nothing to read, asks, fails, is paused or is gone.
+    for status in [
+        Status::Idle,
+        Status::Waiting,
+        Status::Failed,
+        Status::Error,
+        Status::Paused,
+        Status::Exited,
+    ] {
+        assert!(!worked().thinking(hub(3., status), false, done));
+    }
+    assert!(!worked().thinking(None, false, done));
+    // Without a word for long it does not look like thinking; it may go on.
+    let progress = worked();
+    assert!(!progress.thinking(hub(2., Status::Stalled), false, done));
+    assert!(progress.thinking(hub(2., Status::Working), false, done));
+
+    // Never delivered, or nothing came of it.
+    let progress = told();
+    progress.refused();
+    assert!(!progress.thinking(hub(1., Status::Idle), false, at(1)));
+    assert!(!told().thinking(hub(1., Status::Idle), false, at(20)));
+    // A whole turn between two looks at it.
+    let progress = told();
+    progress.queued(&spell(3.));
+    assert!(progress.thinking(hub(3., Status::Idle), false, at(2)));
+    assert!(!told().thinking(hub(3., Status::Idle), false, at(2)));
+}

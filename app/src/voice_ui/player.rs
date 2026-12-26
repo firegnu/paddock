@@ -1,4 +1,5 @@
 //! Separate output graph. Only a per-utterance counter crosses into the completion block.
+use super::loudness::Loudness;
 use crate::voice::output::Player;
 use block2::RcBlock;
 use objc2::{AnyThread, rc::Retained};
@@ -24,6 +25,7 @@ struct Graph {
     scheduled: usize,
     played: Arc<AtomicUsize>,
     end: Instant,
+    loudness: Loudness,
 }
 
 impl Graph {
@@ -48,12 +50,26 @@ impl Graph {
                 scheduled: 0,
                 played: Arc::default(),
                 end: Instant::now(),
+                loudness: Loudness::default(),
             })
+        }
+    }
+
+    /// How far the player has got, in seconds of its own time, which goes on while it has nothing
+    /// to play; `None` before it plays.
+    fn time(&self) -> Option<f64> {
+        // SAFETY: query this player's own timeline on the main thread.
+        unsafe {
+            let time = self.node.lastRenderTime()?;
+            let time = self.node.playerTimeForNodeTime(&time)?;
+            time.isSampleTimeValid()
+                .then(|| time.sampleTime() as f64 / time.sampleRate())
         }
     }
 
     fn schedule(&mut self, pcm: &[u8]) -> Option<()> {
         let frames = pcm.len() / 2;
+        let now = self.time().unwrap_or(0.0);
         // SAFETY: validated s16le block, one float channel with room for exactly frames.
         // The node retains scheduled buffers and copies the block until completion.
         unsafe {
@@ -92,6 +108,7 @@ impl Graph {
             self.end =
                 self.end.max(Instant::now()) + Duration::from_secs_f64(frames as f64 / 24000.);
         }
+        self.loudness.push(pcm, now);
         Some(())
     }
 }
@@ -141,6 +158,13 @@ impl Player for Playback {
             !unsafe { graph.engine.isRunning() }
                 || (!self.drained() && graph.end.elapsed() >= Duration::from_secs(3))
         })
+    }
+
+    fn level(&self) -> Option<f32> {
+        let graph = self.0.as_ref()?;
+        // SAFETY: a getter of the same player. What it renders now is heard this much later.
+        let late = unsafe { graph.node.outputPresentationLatency() };
+        Some(graph.loudness.at(graph.time()? - late))
     }
 
     fn drained(&self) -> bool {

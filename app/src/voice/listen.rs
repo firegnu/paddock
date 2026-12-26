@@ -56,6 +56,11 @@ pub(crate) trait Input {
         AFTER_SPEECH
     }
     fn record(&self, _event: LogEvent) {}
+    /// Whether a phrase has begun and is not over yet: what recognition goes by, not the loudness
+    /// alone (P5-206).
+    fn hearing(&self) -> bool {
+        false
+    }
     /// Called when the microphone reopens after playback and its echo.
     fn after_speech(&mut self, _now: Instant) {}
     fn poll(&mut self, now: Instant) -> Option<Heard>;
@@ -106,6 +111,16 @@ impl<S: Speaker, I: Input> Audio<S, I> {
 
     pub fn muted(&self) -> bool {
         self.muted
+    }
+
+    /// The user is speaking to the open microphone.
+    pub fn hearing(&self) -> bool {
+        !self.muted && matches!(self.speech, Speech::Idle) && self.input.hearing()
+    }
+
+    /// What was last asked to be spoken is to be heard, or was.
+    pub fn sounded(&self) -> bool {
+        matches!(self.speech, Speech::QuietUntil { .. }) || self.speaker.audible()
     }
 
     pub fn poll(&mut self, reader: &mut Reader, command: &str) -> Option<Transcript> {

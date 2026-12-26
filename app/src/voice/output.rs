@@ -10,6 +10,10 @@ pub(crate) trait Player {
     fn push(&mut self, pcm: &[u8]) -> bool;
     fn audible(&self) -> bool;
     fn drained(&self) -> bool;
+    /// How loud what is heard now is, from 0 to 1.
+    fn level(&self) -> Option<f32> {
+        None
+    }
     fn failed(&self) -> bool {
         false
     }
@@ -175,6 +179,10 @@ impl<S: Speaker, P: Player> Speaker for Output<S, P> {
         } else {
             self.apple.audible()
         }
+    }
+
+    fn level(&self) -> Option<f32> {
+        self.line.as_ref().and_then(|_| self.player.level())
     }
 
     fn finished(&self) -> bool {
