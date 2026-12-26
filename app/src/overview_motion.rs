@@ -448,6 +448,7 @@ mod tests {
             words: "Working",
             time: time.into(),
             kind: None,
+            name: String::new(),
             id: None,
             topic: None,
             now: String::new(),
