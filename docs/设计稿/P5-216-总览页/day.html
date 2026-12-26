@@ -112,15 +112,29 @@ code{font:12.5px "Berkeley Mono",ui-monospace,Menlo,monospace;color:#e6cf97}
 .burst{fill:none;transform-box:fill-box;transform-origin:center;animation:burst .95s ease-out both}
 @keyframes burst{from{transform:scale(1);opacity:.9}to{transform:scale(4.6);opacity:0}}
 .changed{animation:wash 1.5s ease-out both}@keyframes wash{from{background:rgba(127,212,191,.17)}}
+/* fifth: who sent whom, on the left */
+.av{position:absolute;display:flex;align-items:center;justify-content:center;border-radius:30%;background:#20342f;color:#c9dcd6;font-weight:600;box-shadow:inset 0 0 0 1px rgba(255,255,255,.07)}
+.av.l{width:30px;height:30px;left:16px;font-size:12px}.av.s{width:22px;height:22px;left:58px;font-size:9.5px}
+.av img{position:absolute;inset:0;width:100%;height:100%;border-radius:inherit;object-fit:cover}.av img.glyph{inset:12%;width:76%;height:76%;border-radius:0}
+.av span{position:absolute;inset:0;border-radius:inherit;overflow:hidden}.av span img.app{transform:scale(1.22)}
+.av svg.crown{position:absolute;left:-7px;top:-8px;width:17px;height:17px;padding:2px;border-radius:9px;background:#101d1c;overflow:visible}
+.rest .av span{opacity:.8}
+.band{position:absolute;left:40px;right:40px;border-radius:16px;background:rgba(127,212,191,.034)}
+.tree .c .b{font-size:12.5px;line-height:18px;margin-top:1px}.tree .k .b{line-height:17px}
+.tree .where{left:56px}
 @media (prefers-reduced-motion:reduce){*,*::after{animation:none!important}.glide,.flow,.ring,.fall,.burst,.new .ask::after,.new .asks.many::after{display:none}}
 </style>
 </head>
 <body>
-<div class="mock"><span>Window</span><div class="seg" id="siz"></div><span>Scene</span><div class="seg" id="scn"></div><span>Motion</span><div class="seg" id="mov"></div><div class="seg"><button id="again">Open again</button><button id="change">Something changes</button></div><span>Sample data</span></div>
+<div class="mock"><span>Window</span><div class="seg" id="siz"></div><span>Scene</span><div class="seg" id="scn"></div><span>Left side</span><div class="seg" id="lay"></div><div class="seg"><button id="again">Open again</button><button id="change">Something changes</button></div><span>Sample data</span></div>
 <div id="box"><main class="win" id="win"></main></div>
 <script>
 const k=(id,ti,s,t,kind,act,up)=>({id,ti,s,t,kind,act,up}), r=(n,s,t,now,sub,kids=[],done=[],kind="Claude")=>({n,s,t,now,sub,kids,done,kind});
 const S={
+ yours:{repos:[
+   r("paddock","idle","1m","Paddock and ADEs","The Overview with its new motion is installed (14:59). Quit paddock, open it again and press ⌘⇧O. All 1281 tests pass; the look of it is yours to judge.",
+     [k("P5-216","Overview page","idle","11m","Claude","The motion of rework 2 is done and committed on the branch, not merged.",125)]),
+   r("ranch","work","38s","Who started an agent","Bash",[k("R63","Why an agent stopped","idle","39s","Codex","Done: R63 is committed, the worktree is clean. All eight programs give a failure.",24)])],asks:[],away:[],crumbs:1},
  now:{repos:[
    r("global-mesh","idle","4m","Mesh setup notes","The notes are up to date. Two machines still need the new key, and I listed the steps for each."),
    r("paddock","idle","2m","Overview page","The new version is installed. Quit paddock, open it again and press ⌘⇧O. The parts to look at first are the size of the text and the idle blocks.",
@@ -158,13 +172,18 @@ const S={
 const C={work:"#7fa8f0",wait:"#e0bd70",idle:"#93c79a",quiet:"#e39e72",err:"#ec7f7a",reply:"#c38ae8"},
  W={work:"Working",wait:"Needs you",idle:"Idle",quiet:"No output",err:"Error",reply:"New reply"},
  PAST={work:"#41685f",wait:"#7d6d45",quiet:"#7a5a45",err:"#7d4b48"}, SPAN=360, NOW=13*60+20;
+// the icons paddock shows are on this machine only and not for a public repository: a letter stands in without them
+const ICONS="",FILE={Claude:"claude.png",Codex:"codex.png",canter:"canter.svg",pi:"pi.svg",omp:"omp.png"},
+ pic=k=>ICONS?`<span style="background:#20342f"><img class="${k=="pi"?"glyph":k=="canter"?"":"app"}" src="${ICONS}/${FILE[k]}"></span>`:"",
+ CROWN='<svg class="crown" viewBox="0 0 24 24"><path d="M3 8L7.5 12L12 5L16.5 12L21 8L19 19H5Z" fill="#7fd4bf" stroke="#7fd4bf" stroke-width="2" stroke-linejoin="round"/></svg>';
 const mins=t=>parseFloat(t)*({s:1/60,m:1,h:60,d:1440}[t.slice(-1)]), clock=m=>{const v=Math.round(NOW-m+1440)%1440;return `${Math.floor(v/60)}:${String(v%60).padStart(2,"0")}`};
 const long=t=>{const v=parseFloat(t),u={s:"second",m:"minute",h:"hour",d:"day"}[t.slice(-1)];return `${v} ${u}${v==1?"":"s"}`};
 // what an agent did before: made up here, the same each time
 function hist(name,a,lead){let h=[...name].reduce((n,c)=>Math.imul(n^c.charCodeAt(0),16777619)>>>0,2166136261);const rnd=()=>{h=Math.imul(h^h>>>15,2246822519)>>>0;return (h>>>0)/4294967296};
   const t=mins(a.t),segs=[];let at=t;if(a.s!="idle"&&a.s!="reply")segs.push([t,0,a.s]);else at=t;
   let busy=a.s=="idle"||a.s=="reply";const up=a.up||SPAN;
-  while(at<up){const d=busy?(lead?4+rnd()*17:14+rnd()*40):(lead?6+rnd()*34:2+rnd()*7);if(busy)segs.push([Math.min(up,at+d),at,!lead&&rnd()<.12?"wait":"work"]);at+=d;busy=!busy;}
+  while(at<up){const crumbs=lead&&S[scene].crumbs,d=busy?(crumbs?(rnd()<.2?8:.4+rnd()*2):lead?4+rnd()*17:14+rnd()*40):(crumbs?1+rnd()*rnd()*26:lead?6+rnd()*34:2+rnd()*7);if(busy)segs.push([Math.min(up,at+d),at,!lead&&rnd()<.12?"wait":"work"]);at+=d;busy=!busy;}
+  if(!old)for(let i=segs.length-1;i>0;i--){const late=segs[i-1],early=segs[i];if(late[2]==early[2]&&late[1]!=0&&early[1]-late[0]<5){late[0]=early[0];segs.splice(i,1)}}
   return segs;}
 const words=["No one","One","Two","Three","Four","Five","Six","Seven","Eight","Nine","Ten","Eleven","Twelve"],num=n=>words[n]||String(n);
 function sentence(d){const all=[...d.repos.flatMap(x=>[{...x,l:x.n},...x.kids.map(c=>({...c,l:c.id}))]),...d.away.flatMap(a=>a[1])],n=(...s)=>all.filter(x=>s.includes(x.s)).length;
@@ -179,8 +198,10 @@ function asks(d){if(!d.asks.length)return "";
   return `<div class="asks">${d.asks.map(a=>`<section class="ask ${a.e?"e":""}"><small>${a.w}<span>${a.t}</span></small><p>${a.q}</p><div>${a.c?`<code>${a.c}</code>`:a.o.map(o=>`<span>${o}</span>`).join("")}<button class="go">Open pane</button></div></section>`).join("")}</div>`;}
 // how much room each lane takes, from roomy to tight
 const ROOM=[{c:112,cn:92,k:60,gap:22,lines:2},{c:80,cn:72,k:54,gap:18,lines:1},{c:42,cn:42,k:31,gap:13,lines:0}];
-function tall(d,m){return 44+d.repos.reduce((h,x)=>h+(x.done.length&&m.lines<2?Math.max(m.c,66):x.kids.length||x.done.length?m.c:m.cn)+x.kids.length*m.k+m.gap,0)+d.away.reduce((h,a)=>h+34+a[1].length*m.k,0);}
-function day(d,m,width,TEXT){const L=56+TEXT+30,X1=width-56-112,X=t=>X1-(X1-L)*Math.min(t,SPAN)/SPAN;let y=44,rows="",g="",defs="",id=0,lanes=[];
+const TREE=[{c:86,cn:86,k:47,gap:30,lines:2},{c:68,cn:68,k:45,gap:26,lines:1},{c:40,cn:40,k:31,gap:21,lines:0}];
+const leadH=(x,m)=>!old&&m.lines==2&&!["idle","reply"].includes(x.s)?68:x.kids.length||x.done.length?m.c:m.cn;
+function tall(d,m){return 44+d.repos.reduce((h,x)=>h+(x.done.length&&m.lines<2?Math.max(m.c,66):leadH(x,m))+x.kids.length*m.k+m.gap,0)+d.away.reduce((h,a)=>h+34+a[1].length*m.k,0);}
+function day(d,m,width,TEXT){const tree=!old;let bands="";const L=56+TEXT+30,X1=width-56-112,X=t=>X1-(X1-L)*Math.min(t,SPAN)/SPAN;let y=44,rows="",g="",defs="",id=0,lanes=[];
   const lane=(a,name,yy,lead,from,via)=>{const nth=lanes.length,fresh=motion=="new";const x0=from??L,segs=hist(name,a,lead);lanes.push({y:yy,segs,up:a.up||SPAN});
     let o=`<path d="M${x0} ${yy}H${X1}" stroke="#36524c" stroke-width="1.5"/>`;const thick=lead?7:5.5;
     segs.forEach(([p,q,s])=>{const cur=q==0,x=Math.max(X(p),x0+thick/2),z=X(q)-(cur?0:thick/2);if(z-x<0.5&&!cur)return;
@@ -197,32 +218,33 @@ function day(d,m,width,TEXT){const L=56+TEXT+30,X1=width-56-112,X=t=>X1-(X1-L)*M
     if(a.s=="work"||a.s=="wait"||a.s=="err")o+=`<circle ${a.s=="wait"?'class="beat"':""} cx="${X1}" cy="${yy}" r="${R*2.1}" fill="${c}" opacity=".2"/>`;
     o+=a.s=="idle"?`<circle class="${fresh?"breath":""}" style="--d:${-(nth*.9)}s" cx="${X1}" cy="${yy}" r="${R-1}" fill="#0c1616" stroke="${c}" stroke-width="2"/>`:`<circle cx="${X1}" cy="${yy}" r="${R}" fill="${c}"/>`;return o+"</g>";};
   const fork=(up,y0,y1)=>{const x=Math.min(X(up),X1-52);if(up>=SPAN)return [L,""];return [x+34,`<path d="M${x} ${y0}C${x+22} ${y0} ${x+8} ${y1} ${x+34} ${y1}" stroke="#4a6f67" stroke-width="1.5"/>`,`M${Math.max(L,x-70)} ${y0}H${x}C${x+22} ${y0} ${x+8} ${y1} ${x+34} ${y1}H${X1}`];};
-  const row=(cls,a,top,h,mid,a1,b1,file)=>`<div class="r ${cls} ${a.s=="idle"?"rest":""} ${changed&&(a.id||a.n)==changed?"changed":""}" tabindex="-1" style="--i:${lanes.length};top:${top}px;height:${h}px"><div style="width:${TEXT}px;padding-top:${mid-(cls=="c"?(m.lines?13:12):11)}px"><div class="a">${a1}</div>${m.lines?`<div class="b" style="-webkit-line-clamp:${cls=="c"?m.lines:1}">${b1}</div>`:""}</div><span class="st" style="top:${mid-9}px;color:${a.s=="idle"?"#83a098":C[a.s]}">${W[a.s]} ${a.t}</span><span class="acts" style="top:${mid-11}px;right:${width-80-TEXT}px"><button>Open pane</button>${file?"<button>Task file</button>":""}</span></div>`;
-  const kid=(a,yc,name)=>{const mid=m.lines?18:m.k/2,yk=y+mid,[x,f,via]=yc?fork(a.up,yc,yk):[a.up<SPAN?X(a.up):L,""];g+=f+lane(a,name,yk,false,x,via);
-    rows+=row("k",a,y,m.k-2,mid,`<b>${a.id}</b><span>${a.ti}</span>${m.lines?"":`<u>${a.act}</u>`}`,`${a.kind} · ${a.act}`,yc);y+=m.k;};
-  d.repos.forEach(x=>{const h=x.done.length&&m.lines<2?Math.max(m.c,66):x.kids.length||x.done.length?m.c:m.cn,mid=m.lines?25:21,yc=y+mid;
+  const row=(cls,a,top,h,mid,a1,b1,file)=>`<div class="r ${cls} ${a.s=="idle"?"rest":""} ${changed&&(a.id||a.n)==changed?"changed":""}" tabindex="-1" style="--i:${lanes.length};top:${top}px;height:${h}px">${tree?`<i class="av ${cls=="c"?"l":"s"}" style="font-style:normal;top:${mid-(cls=="c"?(m.lines?11:15):11)+(cls=="k"&&m.lines?1:0)}px">${{Claude:"Cl",Codex:"Cx",canter:"Ca",pi:"pi",omp:"om"}[a.kind]}${pic(a.kind)}${cls=="c"?CROWN:""}</i>`:""}<div style="${tree?`margin-left:${cls=="c"?42:52}px;`:""}width:${TEXT-(tree?(cls=="c"?42:74):0)}px;padding-top:${mid-(cls=="c"?(m.lines?13:12):11)}px"><div class="a">${a1}</div>${m.lines?`<div class="b" style="-webkit-line-clamp:${cls=="c"?m.lines:1}">${b1}</div>`:""}</div><span class="st" style="top:${mid-9}px;color:${a.s=="idle"?"#83a098":C[a.s]}">${W[a.s]} ${a.t}</span><span class="acts" style="top:${mid-11}px;right:${width-80-TEXT}px"><button>Open pane</button>${file?"<button>Task file</button>":""}</span></div>`;
+  const kid=(a,yc,name)=>{const mid=m.lines?18:m.k/2,yk=y+mid;if(tree&&yc){const from=yc+(m.lines?20:16),to=yk+(m.lines?1:0),way=`M71 ${from}V${to-11}Q71 ${to} 82 ${to}H95`;g+=`<path d="${way}" stroke="#4a6f67" stroke-width="1.5"/>`;if(a.s=="work"){const n=lanes.length,t=3.1+(n*37%9)/10,dl=-(n*1.37%t);g+=[[30,.35,2],[10,1,1.8]].map(([q,op,w])=>`<path class="flow" data-tail="${q}" style="--o:${op};--t:${t}s;--d:${dl}s" d="${way}" stroke="#d5e4ff" stroke-width="${w}"/>`).join("")}}const [x,f,via]=yc?fork(a.up,yc,yk):[a.up<SPAN?X(a.up):L,""];g+=f+lane(a,name,yk,false,x,via);
+    rows+=row("k",a,y,m.k-2,mid,`<b>${a.id}</b><span>${a.ti}</span>${m.lines?"":`<u>${a.act}</u>`}`,(old?a.kind+" · ":"")+a.act,yc);y+=m.k;};
+  const band=(top,end)=>{if(lay=="band")bands+=`<div class="band" style="top:${top-7}px;height:${end-top+12}px"></div>`};
+  d.repos.forEach(x=>{const top=y,h=x.done.length&&m.lines<2?Math.max(m.c,66):leadH(x,m),mid=m.lines?25:21,yc=y+mid;
     x.done.forEach(([n,p,q])=>{const a=X(p),b=X(q),w=yc+21;g+=`<path d="M${a} ${yc}C${a+16} ${yc} ${a+6} ${w} ${a+26} ${w}H${b-26}C${b-6} ${w} ${b-16} ${yc} ${b} ${yc}" stroke="#4a6f67" stroke-width="1.5"/><path d="M${a+30} ${w}H${b-30}" stroke="${PAST.work}" stroke-width="5" stroke-linecap="round"/><text x="${(a+b)/2}" y="${w+17}" text-anchor="middle" font-size="11" fill="#668580">${n}</text>`;});
     g+=lane(x,x.n,yc,true);
-    rows+=row("c",x,y,h-2,mid,`<b>${x.n}</b><span>${x.now}</span>${m.lines?"":`<u>${x.sub}</u>`}`,`${x.kind} · ${x.sub}`);y+=h;
-    [...x.kids].sort((a,b)=>a.up-b.up).forEach(a=>kid(a,yc,a.id));y+=m.gap;});
-  d.away.forEach(([n,list])=>{rows+=`<div class="where" style="top:${y+4}px">On ${n}</div>`;y+=30;list.forEach(a=>kid(a,0,a.id+a.ti));});
+    rows+=row("c",x,y,h-2,mid,`<b>${x.n}</b><span>${x.now}</span>${m.lines?"":`<u>${x.sub}</u>`}`,(old?x.kind+" · ":"")+x.sub);y+=h;
+    [...x.kids].sort((a,b)=>a.up-b.up).forEach(a=>kid(a,yc,a.id));band(top,y);y+=m.gap;});
+  d.away.forEach(([n,list])=>{rows+=`<div class="where" style="top:${y+4}px">On ${n}</div>`;const at=y;y+=30;list.forEach(a=>kid(a,0,a.id+a.ti));band(at,y);y+=m.gap;});
   let ax="";for(let h=Math.ceil((NOW-SPAN)/60);h*60<NOW-14;h++){const x=X(NOW-h*60);ax+=`<path d="M${x} 26V${y}" stroke="#1b2e2b" stroke-width="1"/><text x="${x}" y="14" text-anchor="middle">${h}:00</text>`;}
   defs+=`<linearGradient id="nl" x1="0" x2="0" y1="0" y2="1"><stop stop-color="#7fd4bf" stop-opacity=".75"/><stop offset="1" stop-color="#7fd4bf" stop-opacity=".08"/></linearGradient><linearGradient id="fl" x1="0" x2="0" y1="0" y2="1"><stop stop-color="#c9fff0" stop-opacity="0"/><stop offset="1" stop-color="#c9fff0"/></linearGradient>`;
   ax+=`<rect x="${X1-.5}" y="24" width="1" height="${y-24}" fill="url(#nl)"/>${motion=="new"?`<rect class="fall" style="--h:${y-24}px" x="${X1-1}" y="24" width="2" height="90" rx="1" fill="url(#fl)"/>`:""}<text class="now" x="${X1}" y="14" text-anchor="middle">${clock(0)}</text>`;
-  return {html:`${rows}<svg width="${width}" height="${y+10}" fill="none"><defs>${defs}</defs><g class="axis">${ax}</g><g class="lanes">${g}</g></svg><div class="tip"></div>`,lanes,L,X1};}
-const SIZE={you:[2045,1275],small:[1440,880]};let size="you",scene="needs",motion="new",changed="",opening=true;
+  return {html:`${bands}${rows}<svg width="${width}" height="${y+10}" fill="none"><defs>${defs}</defs><g class="axis">${ax}</g><g class="lanes">${g}</g></svg><div class="tip"></div>`,lanes,L,X1};}
+const SIZE={you:[2045,1275],small:[1440,880]};let size="you",scene="yours",motion="new",lay="band",old=false,changed="",opening=true;
 function seg(el,opts,cur,set){el.innerHTML="";opts.forEach(([v,l])=>{const b=document.createElement("button");b.textContent=l;b.setAttribute("aria-pressed",v==cur);b.onclick=()=>{set(v);draw()};el.append(b)})}
-function draw(){const d=S[scene],[w,h]=SIZE[size],fit=Math.min(1,(innerWidth-40)/w,(innerHeight-90)/h),most=Math.max(1,Math.min(1.4,w/1440,h/880));
+function draw(){old=lay=="old";const d=S[scene],[w,h]=SIZE[size],fit=Math.min(1,(innerWidth-40)/w,(innerHeight-90)/h),most=Math.max(1,Math.min(1.4,w/1440,h/880));
   // few agents: large and roomy; more of them: tighter first, then smaller; then it scrolls
   const head=62+44+28+24+34+(d.asks.length>2?38+36*d.asks.length:d.asks.length?146:0),tries=[[most,0],[most,1],[most,2],[1+(most-1)/2,2],[1,2]];
-  const [grow,at]=tries.find(([g,i])=>head+tall(d,ROOM[i])<=h/g)||tries[tries.length-1],W0=w/grow,m=ROOM[at],p=day(d,m,W0,Math.round(W0*.34));
+  const [grow,at]=tries.find(([g,i])=>head+tall(d,(old?ROOM:TREE)[i])<=h/g)||tries[tries.length-1],W0=w/grow,m=(old?ROOM:TREE)[at],p=day(d,m,W0,Math.round(W0*.34));
   seg(document.getElementById("siz"),[["you","Yours, 2045 × 1275"],["small","1440 × 880"]],size,v=>size=v);
-  seg(document.getElementById("scn"),[["now","All quiet"],["needs","Someone is waiting"],["busy","Busy"],["many","Many agents"]],scene,v=>{scene=v;opening=true});
-  seg(document.getElementById("mov"),[["old","As installed"],["new","New"]],motion,v=>{motion=v;opening=true});
+  seg(document.getElementById("scn"),[["yours","Like yours now"],["now","All quiet"],["needs","Someone is waiting"],["busy","Busy"],["many","Many agents"]],scene,v=>{scene=v;opening=true});
+  seg(document.getElementById("lay"),[["old","As installed"],["lines","Lines"],["band","Lines and a band"]],lay,v=>{lay=v;opening=true});
   const win=document.getElementById("win"),box=document.getElementById("box"),z=grow*fit;
   box.style.cssText=`width:${w*fit}px;height:${h*fit}px`;win.style.cssText=`width:${W0}px;height:${h/grow}px;transform:scale(${z})`;
   win.className="win "+(motion=="new"?"new "+(opening?"opening":""):"");
-  win.innerHTML=`<div class="lights"><i></i><i></i><i></i></div><button class="back"><kbd>esc</kbd>Back to panes</button>${sentence(d)}${asks(d)}<div class="day ${m.lines?"":"tight"}">${p.html}</div><div class="hint"><span><kbd>↑ ↓</kbd>Choose</span><span><kbd>↵</kbd>Open pane</span><span><kbd>⌘↵</kbd>Task file</span></div>`;
+  win.innerHTML=`<div class="lights"><i></i><i></i><i></i></div><button class="back"><kbd>esc</kbd>Back to panes</button>${sentence(d)}${asks(d)}<div class="day ${m.lines?"":"tight"} ${old?"":"tree"}">${p.html}</div><div class="hint"><span><kbd>↑ ↓</kbd>Choose</span><span><kbd>↵</kbd>Open pane</span><span><kbd>⌘↵</kbd>Task file</span></div>`;
   win.querySelectorAll(".flow").forEach(f=>{const n=f.getTotalLength(),t=+f.dataset.tail;f.style.strokeDasharray=t+" "+(n+t+100);f.style.setProperty("--tail",t+"px");f.style.setProperty("--to",t-n-74+"px")});
   opening=false;changed="";
   const dayEl=win.querySelector(".day"),tip=win.querySelector(".tip");
@@ -232,7 +254,7 @@ function draw(){const d=S[scene],[w,h]=SIZE[size],fit=Math.min(1,(innerWidth-40)
   dayEl.onmouseleave=()=>tip.style.display="none";
   const rs=[...win.querySelectorAll(".r")];pick=i=>{rs.forEach(r=>r.classList.remove("on"));cur=(i+rs.length)%rs.length;rs[cur].classList.add("on");rs[cur].scrollIntoView({block:"nearest"})};cur=-1;if(hover!=null)pick(+hover);}
 let pick,cur=-1;onkeydown=e=>{if(e.key=="ArrowDown"){pick(cur+1);e.preventDefault()}if(e.key=="ArrowUp"){pick(cur<0?-1:cur-1);e.preventDefault()}};
-const q=new URLSearchParams(location.search),hover=q.get("h");size=q.get("w")||size;scene=q.get("s")||scene;motion=q.get("m")||motion;
+const q=new URLSearchParams(location.search),hover=q.get("h");size=q.get("w")||size;scene=q.get("s")||scene;motion=q.get("m")||motion;lay=q.get("l")||lay;
 document.getElementById("again").onclick=()=>{opening=true;draw()};
 // one that worked stops, or one that was idle starts; again to put it back
 document.getElementById("change").onclick=()=>{const all=S[scene].repos.flatMap(x=>x.kids),a=all.find(x=>x.was)||all.find(x=>x.s=="work")||all[0];
