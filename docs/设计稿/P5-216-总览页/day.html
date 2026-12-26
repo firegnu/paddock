@@ -83,11 +83,40 @@ code{font:12.5px "Berkeley Mono",ui-monospace,Menlo,monospace;color:#e6cf97}
 @keyframes beat{0%,100%{transform:scale(1);opacity:.32}50%{transform:scale(1.55);opacity:.1}}
 .glide{animation:glide 2.8s linear infinite}
 @keyframes glide{from{stroke-dashoffset:0}to{stroke-dashoffset:var(--run)}}
-@media (prefers-reduced-motion:reduce){*{animation:none!important}.glide{display:none}}
+/* motion, second try: light travels the whole way from the controller to now, and lands there */
+.flow{fill:none;stroke-linecap:round;stroke-dashoffset:var(--tail);animation:flow var(--t) cubic-bezier(.45,.05,.55,.95) var(--d) infinite}
+@keyframes flow{0%{stroke-dashoffset:var(--tail);opacity:0}8%{opacity:var(--o)}62%{opacity:var(--o)}70%{stroke-dashoffset:var(--to);opacity:0}100%{stroke-dashoffset:var(--to);opacity:0}}
+.ring{fill:none;transform-box:fill-box;transform-origin:center;opacity:0;animation:ring var(--t) ease-out var(--d) infinite}
+@keyframes ring{0%,64%{transform:scale(1);opacity:0}67%{transform:scale(1);opacity:.75}94%,100%{transform:scale(3.1);opacity:0}}
+.breath{animation:breath 5.5s ease-in-out var(--d) infinite}
+@keyframes breath{0%,100%{opacity:1}50%{opacity:.42}}
+.fall{animation:fall 7s cubic-bezier(.5,0,.6,1) infinite}
+@keyframes fall{0%{transform:translateY(-90px);opacity:0}10%{opacity:.95}60%{opacity:.7}72%,100%{transform:translateY(var(--h));opacity:0}}
+.new .ask{position:relative;overflow:hidden}
+.new .ask::after,.new .asks.many::after{content:"";position:absolute;inset:0;pointer-events:none;border-radius:inherit;background:rgba(224,189,112,.13);animation:glow 3.6s ease-in-out infinite}
+.new .asks.many{position:relative}.new .ask.e::after{background:rgba(236,127,122,.13)}
+@keyframes glow{0%,100%{opacity:0}50%{opacity:1}}
+.new .r{transition:background .16s ease-out}
+/* opening: the day is drawn from the past up to now, then the dots land */
+.opening header>*{animation:rise .5s cubic-bezier(.2,.7,.2,1) both}.opening header p{animation-delay:.07s}
+.opening .ask,.opening .asks.many{animation:rise .5s cubic-bezier(.2,.7,.2,1) .12s both}
+.opening .r>div,.opening .where{animation:rise .5s cubic-bezier(.2,.7,.2,1) calc(.1s + var(--i,0)*.032s) both}
+.opening .st{animation:show .35s ease-out calc(.72s + var(--i,0)*.032s) both}
+@keyframes rise{from{opacity:0;transform:translateY(9px)}}@keyframes show{from{opacity:0}}
+.opening .lanes{animation:sweep .95s cubic-bezier(.3,.1,.15,1) .1s both}
+@keyframes sweep{from{clip-path:inset(-20px 100% -20px 0)}to{clip-path:inset(-20px -40px -20px 0)}}
+.opening .dot{transform-box:fill-box;transform-origin:center;animation:land .45s cubic-bezier(.3,1.5,.5,1) calc(.8s + var(--i,0)*.032s) both}
+@keyframes land{from{transform:scale(0);opacity:0}}
+/* a state that has just changed */
+.new h1 span{display:inline-block;animation:rise .42s cubic-bezier(.2,.7,.2,1) both}
+.burst{fill:none;transform-box:fill-box;transform-origin:center;animation:burst .95s ease-out both}
+@keyframes burst{from{transform:scale(1);opacity:.9}to{transform:scale(4.6);opacity:0}}
+.changed{animation:wash 1.5s ease-out both}@keyframes wash{from{background:rgba(127,212,191,.17)}}
+@media (prefers-reduced-motion:reduce){*,*::after{animation:none!important}.glide,.flow,.ring,.fall,.burst,.new .ask::after,.new .asks.many::after{display:none}}
 </style>
 </head>
 <body>
-<div class="mock"><span>Window</span><div class="seg" id="siz"></div><span>Scene</span><div class="seg" id="scn"></div><span>Sample data</span></div>
+<div class="mock"><span>Window</span><div class="seg" id="siz"></div><span>Scene</span><div class="seg" id="scn"></div><span>Motion</span><div class="seg" id="mov"></div><div class="seg"><button id="again">Open again</button><button id="change">Something changes</button></div><span>Sample data</span></div>
 <div id="box"><main class="win" id="win"></main></div>
 <script>
 const k=(id,ti,s,t,kind,act,up)=>({id,ti,s,t,kind,act,up}), r=(n,s,t,now,sub,kids=[],done=[],kind="Claude")=>({n,s,t,now,sub,kids,done,kind});
@@ -144,7 +173,7 @@ function sentence(d){const all=[...d.repos.flatMap(x=>[{...x,l:x.n},...x.kids.ma
   if(b)out.push(`${em(C.work,num(b))} ${b==1?"is":"are"} working.`);
   const rest=all.filter(x=>x.s=="idle"||x.s=="reply").sort((a,b)=>mins(a.t)-mins(b.t));
   const sub=w+e?`The longest has waited ${long(d.asks[0].t)}. ${num(rest.length)} ${rest.length==1?"is":"are"} idle.`:b?"No one is waiting for you.":`${num(all.length)} agents, all idle. ${rest[0].l} was the last to stop, ${long(rest[0].t)} ago.`;
-  return `<header><h1>${out.join(" ")||"All quiet."}</h1><p>${sub}</p></header>`;}
+  return `<header><h1>${(out.length?out:["All quiet."]).map(x=>motion=="new"&&changed?`<span>${x}</span>`:x).join(" ")}</h1><p>${sub}</p></header>`;}
 function asks(d){if(!d.asks.length)return "";
   if(d.asks.length>2)return `<div class="asks many">${d.asks.map(a=>`<button class="one ${a.e?"e":""}"><b>${a.w}</b><span>${a.q}</span>${a.c?`<code>${a.c}</code>`:""}<i>${a.t}</i><span class="go" style="color:#1c1505;font-size:12.5px">Open pane</span></button>`).join("")}</div>`;
   return `<div class="asks">${d.asks.map(a=>`<section class="ask ${a.e?"e":""}"><small>${a.w}<span>${a.t}</span></small><p>${a.q}</p><div>${a.c?`<code>${a.c}</code>`:a.o.map(o=>`<span>${o}</span>`).join("")}<button class="go">Open pane</button></div></section>`).join("")}</div>`;}
@@ -152,19 +181,24 @@ function asks(d){if(!d.asks.length)return "";
 const ROOM=[{c:112,cn:92,k:60,gap:22,lines:2},{c:80,cn:72,k:54,gap:18,lines:1},{c:42,cn:42,k:31,gap:13,lines:0}];
 function tall(d,m){return 44+d.repos.reduce((h,x)=>h+(x.done.length&&m.lines<2?Math.max(m.c,66):x.kids.length||x.done.length?m.c:m.cn)+x.kids.length*m.k+m.gap,0)+d.away.reduce((h,a)=>h+34+a[1].length*m.k,0);}
 function day(d,m,width,TEXT){const L=56+TEXT+30,X1=width-56-112,X=t=>X1-(X1-L)*Math.min(t,SPAN)/SPAN;let y=44,rows="",g="",defs="",id=0,lanes=[];
-  const lane=(a,name,yy,lead,from)=>{const x0=from??L,segs=hist(name,a,lead);lanes.push({y:yy,segs,up:a.up||SPAN});
+  const lane=(a,name,yy,lead,from,via)=>{const nth=lanes.length,fresh=motion=="new";const x0=from??L,segs=hist(name,a,lead);lanes.push({y:yy,segs,up:a.up||SPAN});
     let o=`<path d="M${x0} ${yy}H${X1}" stroke="#36524c" stroke-width="1.5"/>`;const thick=lead?7:5.5;
     segs.forEach(([p,q,s])=>{const cur=q==0,x=Math.max(X(p),x0+thick/2),z=X(q)-(cur?0:thick/2);if(z-x<0.5&&!cur)return;
       if(cur){const gid="g"+id++,xs=Math.min(x,X1-7);defs+=`<linearGradient id="${gid}" gradientUnits="userSpaceOnUse" x1="${xs}" x2="${X1}" y1="0" y2="0"><stop stop-color="${PAST[s]}"/><stop offset="1" stop-color="${C[s]}"/></linearGradient>`;
         o+=`<path d="M${xs} ${yy}H${X1}" stroke="url(#${gid})" stroke-width="${thick}" stroke-linecap="round"/>`;
-        const run=X1-xs;if(s=="work"&&run>26)o+=`<path class="glide" style="--run:${-(run+16)}px" d="M${xs} ${yy}H${X1}" stroke="#dbe7ff" stroke-opacity=".6" stroke-width="2" stroke-linecap="round" stroke-dasharray="16 ${run}"/>`;}
+        const run=X1-xs;if(!fresh&&s=="work"&&run>26)o+=`<path class="glide" style="--run:${-(run+16)}px" d="M${xs} ${yy}H${X1}" stroke="#dbe7ff" stroke-opacity=".6" stroke-width="2" stroke-linecap="round" stroke-dasharray="16 ${run}"/>`;}
       else o+=`<path d="M${x} ${yy}H${Math.max(z,x+.1)}" stroke="${PAST[s]}" stroke-width="${thick}" stroke-linecap="round"/>`;});
     const c=C[a.s],R=lead?6.5:5;
+    if(fresh&&a.s=="work"){const t=3.1+(nth*37%9)/10,d=-(nth*1.37%t),way=via||`M${Math.max(x0,X1-380)} ${yy}H${X1}`;
+      [[74,.22,thick*.62],[34,.5,thick*.5],[9,1,thick*.46]].forEach(([tail,op,w])=>o+=`<path class="flow" data-tail="${tail}" style="--o:${op};--t:${t}s;--d:${d}s" d="${way}" stroke="#d5e4ff" stroke-width="${w}"/>`);
+      o+=`<circle class="ring" style="--t:${t}s;--d:${d}s" cx="${X1}" cy="${yy}" r="${R}" stroke="${c}" stroke-width="1.6"/>`;}
+    if(fresh&&changed==name)o+=`<circle class="burst" cx="${X1}" cy="${yy}" r="${R}" stroke="${c}" stroke-width="2"/>`;
+    o+=`<g class="dot" style="--i:${nth}">`;
     if(a.s=="work"||a.s=="wait"||a.s=="err")o+=`<circle ${a.s=="wait"?'class="beat"':""} cx="${X1}" cy="${yy}" r="${R*2.1}" fill="${c}" opacity=".2"/>`;
-    o+=a.s=="idle"?`<circle cx="${X1}" cy="${yy}" r="${R-1}" fill="#0c1616" stroke="${c}" stroke-width="2"/>`:`<circle cx="${X1}" cy="${yy}" r="${R}" fill="${c}"/>`;return o;};
-  const fork=(up,y0,y1)=>{const x=Math.min(X(up),X1-52);if(up>=SPAN)return [L,""];return [x+34,`<path d="M${x} ${y0}C${x+22} ${y0} ${x+8} ${y1} ${x+34} ${y1}" stroke="#4a6f67" stroke-width="1.5"/>`];};
-  const row=(cls,a,top,h,mid,a1,b1,file)=>`<div class="r ${cls} ${a.s=="idle"?"rest":""}" tabindex="-1" style="top:${top}px;height:${h}px"><div style="width:${TEXT}px;padding-top:${mid-(cls=="c"?(m.lines?13:12):11)}px"><div class="a">${a1}</div>${m.lines?`<div class="b" style="-webkit-line-clamp:${cls=="c"?m.lines:1}">${b1}</div>`:""}</div><span class="st" style="top:${mid-9}px;color:${a.s=="idle"?"#83a098":C[a.s]}">${W[a.s]} ${a.t}</span><span class="acts" style="top:${mid-11}px;right:${width-80-TEXT}px"><button>Open pane</button>${file?"<button>Task file</button>":""}</span></div>`;
-  const kid=(a,yc,name)=>{const mid=m.lines?18:m.k/2,yk=y+mid,[x,f]=yc?fork(a.up,yc,yk):[a.up<SPAN?X(a.up):L,""];g+=f+lane(a,name,yk,false,x);
+    o+=a.s=="idle"?`<circle class="${fresh?"breath":""}" style="--d:${-(nth*.9)}s" cx="${X1}" cy="${yy}" r="${R-1}" fill="#0c1616" stroke="${c}" stroke-width="2"/>`:`<circle cx="${X1}" cy="${yy}" r="${R}" fill="${c}"/>`;return o+"</g>";};
+  const fork=(up,y0,y1)=>{const x=Math.min(X(up),X1-52);if(up>=SPAN)return [L,""];return [x+34,`<path d="M${x} ${y0}C${x+22} ${y0} ${x+8} ${y1} ${x+34} ${y1}" stroke="#4a6f67" stroke-width="1.5"/>`,`M${Math.max(L,x-70)} ${y0}H${x}C${x+22} ${y0} ${x+8} ${y1} ${x+34} ${y1}H${X1}`];};
+  const row=(cls,a,top,h,mid,a1,b1,file)=>`<div class="r ${cls} ${a.s=="idle"?"rest":""} ${changed&&(a.id||a.n)==changed?"changed":""}" tabindex="-1" style="--i:${lanes.length};top:${top}px;height:${h}px"><div style="width:${TEXT}px;padding-top:${mid-(cls=="c"?(m.lines?13:12):11)}px"><div class="a">${a1}</div>${m.lines?`<div class="b" style="-webkit-line-clamp:${cls=="c"?m.lines:1}">${b1}</div>`:""}</div><span class="st" style="top:${mid-9}px;color:${a.s=="idle"?"#83a098":C[a.s]}">${W[a.s]} ${a.t}</span><span class="acts" style="top:${mid-11}px;right:${width-80-TEXT}px"><button>Open pane</button>${file?"<button>Task file</button>":""}</span></div>`;
+  const kid=(a,yc,name)=>{const mid=m.lines?18:m.k/2,yk=y+mid,[x,f,via]=yc?fork(a.up,yc,yk):[a.up<SPAN?X(a.up):L,""];g+=f+lane(a,name,yk,false,x,via);
     rows+=row("k",a,y,m.k-2,mid,`<b>${a.id}</b><span>${a.ti}</span>${m.lines?"":`<u>${a.act}</u>`}`,`${a.kind} · ${a.act}`,yc);y+=m.k;};
   d.repos.forEach(x=>{const h=x.done.length&&m.lines<2?Math.max(m.c,66):x.kids.length||x.done.length?m.c:m.cn,mid=m.lines?25:21,yc=y+mid;
     x.done.forEach(([n,p,q])=>{const a=X(p),b=X(q),w=yc+21;g+=`<path d="M${a} ${yc}C${a+16} ${yc} ${a+6} ${w} ${a+26} ${w}H${b-26}C${b-6} ${w} ${b-16} ${yc} ${b} ${yc}" stroke="#4a6f67" stroke-width="1.5"/><path d="M${a+30} ${w}H${b-30}" stroke="${PAST.work}" stroke-width="5" stroke-linecap="round"/><text x="${(a+b)/2}" y="${w+17}" text-anchor="middle" font-size="11" fill="#668580">${n}</text>`;});
@@ -173,20 +207,24 @@ function day(d,m,width,TEXT){const L=56+TEXT+30,X1=width-56-112,X=t=>X1-(X1-L)*M
     [...x.kids].sort((a,b)=>a.up-b.up).forEach(a=>kid(a,yc,a.id));y+=m.gap;});
   d.away.forEach(([n,list])=>{rows+=`<div class="where" style="top:${y+4}px">On ${n}</div>`;y+=30;list.forEach(a=>kid(a,0,a.id+a.ti));});
   let ax="";for(let h=Math.ceil((NOW-SPAN)/60);h*60<NOW-14;h++){const x=X(NOW-h*60);ax+=`<path d="M${x} 26V${y}" stroke="#1b2e2b" stroke-width="1"/><text x="${x}" y="14" text-anchor="middle">${h}:00</text>`;}
-  defs+=`<linearGradient id="nl" x1="0" x2="0" y1="0" y2="1"><stop stop-color="#7fd4bf" stop-opacity=".75"/><stop offset="1" stop-color="#7fd4bf" stop-opacity=".08"/></linearGradient>`;
-  ax+=`<rect x="${X1-.5}" y="24" width="1" height="${y-24}" fill="url(#nl)"/><text class="now" x="${X1}" y="14" text-anchor="middle">${clock(0)}</text>`;
-  return {html:`${rows}<svg width="${width}" height="${y+10}" fill="none"><defs>${defs}</defs><g class="axis">${ax}</g>${g}</svg><div class="tip"></div>`,lanes,L,X1};}
-const SIZE={you:[2045,1275],small:[1440,880]};let size="you",scene="now";
+  defs+=`<linearGradient id="nl" x1="0" x2="0" y1="0" y2="1"><stop stop-color="#7fd4bf" stop-opacity=".75"/><stop offset="1" stop-color="#7fd4bf" stop-opacity=".08"/></linearGradient><linearGradient id="fl" x1="0" x2="0" y1="0" y2="1"><stop stop-color="#c9fff0" stop-opacity="0"/><stop offset="1" stop-color="#c9fff0"/></linearGradient>`;
+  ax+=`<rect x="${X1-.5}" y="24" width="1" height="${y-24}" fill="url(#nl)"/>${motion=="new"?`<rect class="fall" style="--h:${y-24}px" x="${X1-1}" y="24" width="2" height="90" rx="1" fill="url(#fl)"/>`:""}<text class="now" x="${X1}" y="14" text-anchor="middle">${clock(0)}</text>`;
+  return {html:`${rows}<svg width="${width}" height="${y+10}" fill="none"><defs>${defs}</defs><g class="axis">${ax}</g><g class="lanes">${g}</g></svg><div class="tip"></div>`,lanes,L,X1};}
+const SIZE={you:[2045,1275],small:[1440,880]};let size="you",scene="needs",motion="new",changed="",opening=true;
 function seg(el,opts,cur,set){el.innerHTML="";opts.forEach(([v,l])=>{const b=document.createElement("button");b.textContent=l;b.setAttribute("aria-pressed",v==cur);b.onclick=()=>{set(v);draw()};el.append(b)})}
 function draw(){const d=S[scene],[w,h]=SIZE[size],fit=Math.min(1,(innerWidth-40)/w,(innerHeight-90)/h),most=Math.max(1,Math.min(1.4,w/1440,h/880));
   // few agents: large and roomy; more of them: tighter first, then smaller; then it scrolls
   const head=62+44+28+24+34+(d.asks.length>2?38+36*d.asks.length:d.asks.length?146:0),tries=[[most,0],[most,1],[most,2],[1+(most-1)/2,2],[1,2]];
   const [grow,at]=tries.find(([g,i])=>head+tall(d,ROOM[i])<=h/g)||tries[tries.length-1],W0=w/grow,m=ROOM[at],p=day(d,m,W0,Math.round(W0*.34));
   seg(document.getElementById("siz"),[["you","Yours, 2045 × 1275"],["small","1440 × 880"]],size,v=>size=v);
-  seg(document.getElementById("scn"),[["now","All quiet"],["needs","Someone is waiting"],["busy","Busy"],["many","Many agents"]],scene,v=>scene=v);
+  seg(document.getElementById("scn"),[["now","All quiet"],["needs","Someone is waiting"],["busy","Busy"],["many","Many agents"]],scene,v=>{scene=v;opening=true});
+  seg(document.getElementById("mov"),[["old","As installed"],["new","New"]],motion,v=>{motion=v;opening=true});
   const win=document.getElementById("win"),box=document.getElementById("box"),z=grow*fit;
   box.style.cssText=`width:${w*fit}px;height:${h*fit}px`;win.style.cssText=`width:${W0}px;height:${h/grow}px;transform:scale(${z})`;
+  win.className="win "+(motion=="new"?"new "+(opening?"opening":""):"");
   win.innerHTML=`<div class="lights"><i></i><i></i><i></i></div><button class="back"><kbd>esc</kbd>Back to panes</button>${sentence(d)}${asks(d)}<div class="day ${m.lines?"":"tight"}">${p.html}</div><div class="hint"><span><kbd>↑ ↓</kbd>Choose</span><span><kbd>↵</kbd>Open pane</span><span><kbd>⌘↵</kbd>Task file</span></div>`;
+  win.querySelectorAll(".flow").forEach(f=>{const n=f.getTotalLength(),t=+f.dataset.tail;f.style.strokeDasharray=t+" "+(n+t+100);f.style.setProperty("--tail",t+"px");f.style.setProperty("--to",t-n-74+"px")});
+  opening=false;changed="";
   const dayEl=win.querySelector(".day"),tip=win.querySelector(".tip");
   dayEl.onmousemove=e=>{const b=dayEl.getBoundingClientRect(),x=(e.clientX-b.left)/z,y=(e.clientY-b.top)/z+dayEl.scrollTop,t=(p.X1-x)/(p.X1-p.L)*SPAN,l=p.lanes.find(l=>Math.abs(l.y-y)<13);
     const s=l&&t>=0&&t<=Math.min(SPAN,l.up)&&l.segs.find(s=>t<=s[0]&&t>=s[1]);tip.style.display=s?"block":"none";
@@ -194,7 +232,13 @@ function draw(){const d=S[scene],[w,h]=SIZE[size],fit=Math.min(1,(innerWidth-40)
   dayEl.onmouseleave=()=>tip.style.display="none";
   const rs=[...win.querySelectorAll(".r")];pick=i=>{rs.forEach(r=>r.classList.remove("on"));cur=(i+rs.length)%rs.length;rs[cur].classList.add("on");rs[cur].scrollIntoView({block:"nearest"})};cur=-1;if(hover!=null)pick(+hover);}
 let pick,cur=-1;onkeydown=e=>{if(e.key=="ArrowDown"){pick(cur+1);e.preventDefault()}if(e.key=="ArrowUp"){pick(cur<0?-1:cur-1);e.preventDefault()}};
-const q=new URLSearchParams(location.search),hover=q.get("h");size=q.get("w")||size;scene=q.get("s")||scene;onresize=draw;draw();
+const q=new URLSearchParams(location.search),hover=q.get("h");size=q.get("w")||size;scene=q.get("s")||scene;motion=q.get("m")||motion;
+document.getElementById("again").onclick=()=>{opening=true;draw()};
+// one that worked stops, or one that was idle starts; again to put it back
+document.getElementById("change").onclick=()=>{const all=S[scene].repos.flatMap(x=>x.kids),a=all.find(x=>x.was)||all.find(x=>x.s=="work")||all[0];
+  if(a.was){[a.s,a.t,a.act]=a.was;a.was=null}else{a.was=[a.s,a.t,a.act];const w=a.s=="work";a.s=w?"idle":"work";a.t="1s";a.act=w?"Done. Completion record written.":"Read window_overview.rs"}
+  changed=a.id;draw()};
+onresize=draw;draw();if(q.get("c"))document.getElementById("change").click();
 </script>
 </body>
 </html>
