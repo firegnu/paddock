@@ -512,7 +512,7 @@ fn button_left(ui: &UiFont) -> f32 {
 }
 
 /// The agent the user sees in a machine's active pane, whose new reply is read at once: none while
-/// that machine waits for another on show (DESIGN §13 P5-90).
+/// that machine waits for another or the main window is put away (DESIGN §13 P5-90, P5-220).
 pub fn looking_at(selected: Option<&str>, on_show: bool) -> Option<&str> {
     selected.filter(|_| on_show)
 }
@@ -2130,7 +2130,7 @@ impl Sidebar {
 
     /// The Inbox shows `row`'s reply: it is read, for the bell, its card and its tab.
     pub fn read(&mut self, row: &inbox::Row, cx: &mut Context<Self>) {
-        if inbox::read(&mut self.listing.panel, row) {
+        if !crate::windows::hidden(cx) && inbox::read(&mut self.listing.panel, row) {
             cx.notify();
         }
     }
@@ -2197,6 +2197,15 @@ impl Sidebar {
         }
     }
 
+    /// Feed a known listing through the same poll and observers in a window test.
+    #[cfg(test)]
+    pub(crate) fn poll_listing(&mut self, agents: Vec<Agent>, cx: &mut Context<Self>) {
+        let (send, updates) = std::sync::mpsc::channel();
+        self.poller.updates = updates;
+        send.send((Instant::now(), Ok(agents))).unwrap();
+        self.poll(cx);
+    }
+
     fn poll(&mut self, cx: &mut Context<Self>) {
         let now = now();
         let mut changed = false;
@@ -2207,7 +2216,10 @@ impl Sidebar {
                 self.read_at = Some(now);
                 self.listed_at = Some(began);
             }
-            let looking = looking_at(self.selected.as_deref(), self.on_show && !self.covered);
+            let looking = looking_at(
+                self.selected.as_deref(),
+                self.on_show && !self.covered && !crate::windows::hidden(cx),
+            );
             if let Ok(agents) = &update
                 && let Some(voice) = crate::voice_ui::reading(cx)
             {

@@ -1,6 +1,6 @@
 //! paddock's windows: the main one, and at most one Settings and one About window beside it.
-//! Opening one that is already open brings it to the front. Quitting, or closing the main window,
-//! first puts a value still being typed in Settings into effect.
+//! Opening one that is already open brings it to the front. With a menu bar icon the main window
+//! stays alive when closed. Quitting puts a value still being typed in Settings into effect.
 use crate::{
     about::AboutView,
     fonts::UiFont,
@@ -9,15 +9,23 @@ use crate::{
     window::{PaddockWindow, traffic_lights},
 };
 use gpui::{
-    App, AppContext as _, Bounds, Entity, Focusable, Global, Render, TitlebarOptions, Window,
-    WindowBounds, WindowHandle, WindowOptions, px, size,
+    App, AppContext as _, Bounds, Entity, Focusable, FutureExt as _, Global, Render, Task,
+    TitlebarOptions, Window, WindowBounds, WindowHandle, WindowOptions, px, size,
 };
 use objc2::MainThreadOnly as _;
-use objc2_app_kit::NSApplication;
+use objc2_app_kit::{NSApplication, NSWindowDidExitFullScreenNotification};
+use objc2_foundation::NSNotificationCenter;
+use std::{
+    rc::{Rc, Weak},
+    time::Duration,
+};
 
 #[derive(Default)]
 struct Windows {
     main: Option<WindowHandle<PaddockWindow>>,
+    /// Put away by closing it, independently of ⌘H, minimizing or covering the window.
+    /// A fresh token per close so an earlier full-screen transition cannot affect a later one.
+    hidden: Option<Rc<()>>,
     settings: Option<WindowHandle<SettingsView>>,
     about: Option<WindowHandle<AboutView>>,
     /// A quit is waiting on Settings' answer.
@@ -26,15 +34,100 @@ struct Windows {
 
 impl Global for Windows {}
 
-/// Remembers the main window; closing it quits, after the same questions as ⌘Q.
+/// Remembers the main window. Its close button never destroys the GPUI window itself.
 pub fn set_main(handle: WindowHandle<PaddockWindow>, cx: &mut App) {
     cx.default_global::<Windows>().main = Some(handle);
     let _ = handle.update(cx, |_, window, cx| {
-        window.on_window_should_close(cx, |_, cx| {
-            quit(cx);
+        window.on_window_should_close(cx, |window, cx| {
+            close_main(window, crate::menubar_item::state(cx), cx);
             false
         })
     });
+}
+
+/// The installed icon counts whether its panel is open or shut. Without one, close still quits.
+pub(crate) fn close_main(window: &Window, icon: Option<bool>, cx: &mut App) {
+    if icon.is_none() {
+        return quit(cx);
+    }
+    if hidden(cx) || quitting(cx) {
+        return;
+    }
+    let request = begin_close(cx);
+    if let Some(Some(view)) = window.root::<PaddockWindow>() {
+        view.update(cx, |view, cx| view.save_layout(cx));
+    }
+    let Some(native) = crate::window::native_window(window) else {
+        return;
+    };
+    crate::menubar_item::watch_reopen(true, cx);
+    let fullscreen = window.is_fullscreen();
+    // Outside GPUI's close callback. Ordering out a full-screen window leaves its Space empty.
+    cx.spawn(async move |cx| {
+        if fullscreen {
+            let center = NSNotificationCenter::defaultCenter();
+            let (tell, told) = async_channel::bounded(1);
+            let left = block2::RcBlock::new(move |_| {
+                let _ = tell.try_send(());
+            });
+            // SAFETY: only this window's notification; the block only sends on a channel.
+            let observer = unsafe {
+                center.addObserverForName_object_queue_usingBlock(
+                    Some(NSWindowDidExitFullScreenNotification),
+                    Some(&native),
+                    None,
+                    &left,
+                )
+            };
+            native.toggleFullScreen(None);
+            wait_for_exit(told, &request, cx).await;
+            // SAFETY: the observer just registered with this center.
+            unsafe { center.removeObserver((*observer).as_ref()) };
+        }
+        // A reopen or a change in Settings may have overtaken the transition.
+        if request.upgrade().is_some() {
+            native.orderOut(None);
+        }
+    })
+    .detach();
+}
+
+fn begin_close(cx: &mut App) -> Weak<()> {
+    Rc::downgrade(cx.default_global::<Windows>().hidden.insert(Rc::new(())))
+}
+
+fn cancel_close(cx: &mut App) {
+    if cx.default_global::<Windows>().hidden.take().is_some() {
+        crate::menubar_item::watch_reopen(false, cx);
+    }
+}
+
+/// AppKit only posts didExit on success. A missing notification must never authorize orderOut.
+async fn wait_for_exit(
+    told: async_channel::Receiver<()>,
+    request: &Weak<()>,
+    cx: &mut gpui::AsyncApp,
+) {
+    let result = told
+        .recv()
+        .with_timeout(Duration::from_secs(3), cx.background_executor())
+        .await;
+    if !matches!(result, Ok(Ok(()))) && request.upgrade().is_some() {
+        cx.update(cancel_close);
+    }
+}
+
+pub(crate) fn hidden(cx: &App) -> bool {
+    cx.try_global::<Windows>()
+        .is_some_and(|windows| windows.hidden.is_some())
+}
+
+pub(crate) fn reopen(cx: &mut App) {
+    if hidden(cx)
+        && let Some(main) = main(cx)
+    {
+        let _ = main.update(cx, |_, window, cx| bring_forward(window, cx).detach());
+    }
 }
 
 /// The main window, once it is open.
@@ -44,9 +137,11 @@ pub(crate) fn main(cx: &App) -> Option<WindowHandle<PaddockWindow>> {
 
 /// Brings paddock to the front with `window` first, also when paddock is hidden or the window in
 /// the Dock.
-pub(crate) fn bring_forward(window: &Window, cx: &App) {
+pub(crate) fn bring_forward(window: &mut Window, cx: &mut App) -> Task<()> {
+    cancel_close(cx);
+    window.refresh();
     let Some(native) = crate::window::native_window(window) else {
-        return;
+        return Task::ready(());
     };
     // Outside GPUI's turn: AppKit calls the window back as it changes.
     cx.spawn(async move |cx| {
@@ -60,7 +155,6 @@ pub(crate) fn bring_forward(window: &Window, cx: &App) {
         cx.update(|cx| cx.activate(true));
         native.makeKeyAndOrderFront(None);
     })
-    .detach();
 }
 
 /// Brings `handle`'s window to the front; false when it is gone.
@@ -177,6 +271,9 @@ pub fn open_settings(cx: &mut App) {
 pub fn open_new_agent(place: Place, cx: &mut App) {
     if let Some(main) = cx.default_global::<Windows>().main {
         let _ = main.update(cx, |main, window, cx| {
+            if hidden(cx) {
+                bring_forward(window, cx).detach();
+            }
             main.open_new_agent(place, window, cx)
         });
     }
@@ -320,10 +417,7 @@ pub fn quit(cx: &mut App) {
             let _ = settings.update(cx, |view, _, cx| view.finish(cx));
         }
         if let Some(main) = main
-            && let Ok(answer) = main.update(cx, |view, window, cx| {
-                window.activate_window();
-                view.confirm_quit(window, cx)
-            })
+            && let Ok(answer) = main.update(cx, |view, window, cx| view.confirm_quit(window, cx))
         {
             go = answer.await;
         }
@@ -385,5 +479,27 @@ pub fn announce(window: &Window) {
             msg_send![ns_window, windowNumber]
         };
         eprintln!("window-id: {number}");
+    }
+}
+
+#[gpui::test]
+fn missing_fullscreen_exit_does_not_leave_the_window_hidden(cx: &mut gpui::TestAppContext) {
+    for close_again in [false, true] {
+        let (_tell, told) = async_channel::bounded(1);
+        cx.update(|cx| {
+            let request = begin_close(cx);
+            cx.spawn(async move |cx| wait_for_exit(told, &request, cx).await)
+                .detach();
+        });
+        cx.run_until_parked();
+        assert!(cx.read(hidden));
+        if close_again {
+            // A timeout for the first close must not undo a later one.
+            cx.update(cancel_close);
+            cx.update(begin_close);
+        }
+        cx.executor().advance_clock(Duration::from_secs(5));
+        cx.run_until_parked();
+        assert_eq!(cx.read(hidden), close_again);
     }
 }

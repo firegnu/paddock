@@ -35,6 +35,8 @@ use objc2_foundation::{
 };
 use std::{ptr::NonNull, time::Instant};
 
+mod reopen;
+
 /// The icon's side, in points.
 const SIDE: u32 = 16;
 
@@ -46,6 +48,7 @@ enum Told {
     Released,
     /// A press on something of another application.
     Elsewhere,
+    Reopen,
 }
 
 define_class!(
@@ -91,6 +94,7 @@ struct StatusItem {
 
 impl StatusItem {
     fn new(tell: Sender<Told>, main: MainThreadMarker) -> Option<StatusItem> {
+        let image = stirrup()?;
         let item = NSStatusBar::systemStatusBar().statusItemWithLength(NSVariableStatusItemLength);
         let button = item.button(main)?;
         let target = Target::alloc(main).set_ivars(tell);
@@ -102,7 +106,7 @@ impl StatusItem {
             button.setAction(Some(sel!(pressed:)));
         }
         button.sendActionOn(NSEventMask::LeftMouseDown);
-        button.setImage(stirrup().as_deref());
+        button.setImage(Some(&image));
         button.setImagePosition(NSCellImagePosition::ImageOnly);
         Some(StatusItem {
             item,
@@ -280,6 +284,7 @@ struct Open {
 
 struct Shown {
     item: StatusItem,
+    reopen: Option<reopen::Watch>,
     icon: Icon,
     open: Option<Open>,
     /// When the panel last closed because something else was pressed.
@@ -335,6 +340,7 @@ pub(crate) fn apply(config: &Config, cx: &mut App) {
     });
     cx.global_mut::<MenuBar>().shown = Some(Shown {
         item,
+        reopen: None,
         icon: Icon::Plain,
         open: None,
         closed: None,
@@ -351,7 +357,17 @@ fn shown(cx: &mut App) -> Option<&mut Shown> {
 /// Whether there is an icon, and whether its panel is open.
 pub(crate) fn state(cx: &App) -> Option<bool> {
     let shown = cx.try_global::<MenuBar>()?.shown.as_ref()?;
-    Some(shown.open.is_some())
+    shown.item.item.isVisible().then_some(shown.open.is_some())
+}
+
+/// Restoring the window or dropping the icon gives reopen events back to AppKit.
+pub(crate) fn watch_reopen(hidden: bool, cx: &mut App) {
+    let Some(shown) = shown(cx) else { return };
+    if !hidden {
+        shown.reopen = None;
+    } else if shown.reopen.is_none() {
+        shown.reopen = reopen::Watch::new(shown.tell.clone());
+    }
 }
 
 /// Shows `icon`; nothing is done while it stays the same.
@@ -375,6 +391,7 @@ fn hear(told: Told, cx: &mut App) {
         return;
     };
     match told {
+        Told::Reopen => windows::reopen(cx),
         Told::Pressed if shown.open.is_some() => close(None, cx),
         Told::Pressed if menubar::only_closed(shown.closed.take(), Instant::now()) => {}
         Told::Pressed => open(cx),
@@ -473,6 +490,10 @@ fn open_panel(
     cx.subscribe(&view, move |_, event: &PanelEvent, cx| match event {
         PanelEvent::Height => fit(window, cx),
         PanelEvent::Close => close(Some(window), cx),
+        PanelEvent::Quit => {
+            close(Some(window), cx);
+            windows::quit(cx);
+        }
         PanelEvent::Left => {
             if let Some(shown) = shown(cx).filter(|shown| {
                 let open = shown.open.as_ref();
@@ -486,7 +507,7 @@ fn open_panel(
             close(Some(window), cx);
             if let Some(main) = windows::main(cx) {
                 let _ = main.update(cx, |main, window, cx| {
-                    windows::bring_forward(window, cx);
+                    windows::bring_forward(window, cx).detach();
                     main.open_from_menubar(go, window, cx);
                 });
             }
