@@ -146,6 +146,7 @@ struct Reading {
     new: bool,
     /// Why it is in error.
     problem: Option<String>,
+    failure_message: Option<String>,
     reply: Option<Reply>,
     sent: Option<inbox::Sent>,
     sending: bool,
@@ -354,7 +355,7 @@ impl PaddockWindow {
         self.show_inbox_row(window, cx);
     }
 
-    /// ↩: the reply sent; for an agent showing a prompt or in error, its pane; for the loop's
+    /// ↩: the reply sent; for an agent showing a prompt or unreadable, its pane; for the loop's
     /// row, its board.
     pub(super) fn act_inbox(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(notice) = self.inbox_notice() {
@@ -1004,15 +1005,21 @@ impl PaddockWindow {
             return Showing::Gone(titled(name));
         };
         let sent = self.inbox.sent.get(&who);
+        let status = inbox::status(panel, agent, sent, now);
         Showing::Agent(Box::new(Reading {
             name: titled(name),
             kind: agent.kind.clone(),
-            status: inbox::status(panel, agent, sent, now),
+            status,
             age: agent
                 .state_started
                 .map(|since| card::short_time(Some(now - since))),
             new: row.group == Group::New,
             problem: crate::attention::problem(agent),
+            failure_message: if status == Status::Failed {
+                agent.failure_message()
+            } else {
+                None
+            },
             reply: panel.said(agent, now).map(|said| said.reply.clone()),
             sent: sent.cloned(),
             sending: self.inbox.sending.contains(&who),
@@ -1275,19 +1282,19 @@ impl PaddockWindow {
                 )),
         );
 
-        // Over the reply of an agent that cannot be answered here: why, and the way to its pane.
+        // Over the last reply: why the agent needs attention, and the way to its pane.
         let banner = match reading.status {
             Status::Waiting => Some((
                 amber,
                 Icon::NewShell,
                 "It is showing a prompt in its pane".to_owned(),
-                Some("Prompts can only be answered there."),
+                Some("Prompts can only be answered there.".to_owned()),
             )),
-            Status::Error => Some((
+            Status::Error | Status::Failed => Some((
                 red,
                 Icon::Warning,
                 reading.problem.unwrap_or_else(|| "It is in error".into()),
-                None,
+                reading.failure_message,
             )),
             _ => None,
         };

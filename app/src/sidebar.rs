@@ -1297,6 +1297,7 @@ impl Sidebar {
         let (count, urgency) = attention::bell(&ringing);
         let color = hsla(
             match urgency {
+                attention::Urgency::Failed => self.theme.fg(|t| t.agents_red),
                 attention::Urgency::Needs => self.theme.fg(|t| t.agents_yellow),
                 attention::Urgency::Replies => self.theme.fg(|t| t.agents_accent),
                 attention::Urgency::Quiet => self.theme.fg(|t| t.agents_dim),

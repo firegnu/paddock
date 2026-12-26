@@ -113,6 +113,8 @@ impl ReplyProgress {
             .as_ref()
             .and_then(|(current, phase)| (current == spell).then_some(phase));
         let spoken = match phase {
+            // A failed turn has no announcement to wait for.
+            _ if spell.failed => false,
             Some(Phase::Done { spoken }) => *spoken,
             _ if turn_started.is_none_or(|turn| turn < enabled_at) => false,
             None | Some(Phase::AwaitingText) if elapsed >= REPLY_TIMEOUT => false,

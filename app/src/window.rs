@@ -1060,7 +1060,7 @@ impl TabTone {
     fn of(status: Status, unread: bool) -> TabTone {
         match status {
             Status::Waiting => TabTone::Waiting,
-            Status::Error | Status::Exited => TabTone::Error,
+            Status::Error | Status::Failed | Status::Exited => TabTone::Error,
             Status::Working => TabTone::Working,
             Status::Paused => TabTone::Neutral,
             _ if unread => TabTone::Reply,
@@ -2231,6 +2231,7 @@ impl PaddockWindow {
         let looped = self.loop_notices(cx).into_iter().map(|notice| {
             use crate::attention::{Item, Kind};
             Item {
+                failed_turn: false,
                 kind: if notice.needs {
                     Kind::Waiting
                 } else {

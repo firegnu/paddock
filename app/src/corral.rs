@@ -24,6 +24,10 @@ pub struct Agent {
     pub incompatible: bool,
     pub proto: Option<u64>,
     pub state: Option<String>,
+    #[serde(deserialize_with = "known")]
+    pub last_event: Option<String>,
+    #[serde(deserialize_with = "failure")]
+    pub failure: Option<Failure>,
     pub last_tool: Option<String>,
     pub turn_started: Option<f64>,
     pub state_started: Option<f64>,
@@ -64,6 +68,26 @@ pub struct Agent {
     /// The shell command it wants approved while it waits, from `corral status`.
     #[serde(deserialize_with = "known")]
     pub command: Option<Command>,
+}
+
+/// A non-null failure still marks the turn as failed if its details are unreadable (ranch R63).
+fn failure<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Failure>, D::Error> {
+    Ok(Option::<Value>::deserialize(d)?.map(|v| serde_json::from_value(v).unwrap_or_default()))
+}
+
+#[derive(Clone, Default, Deserialize)]
+pub struct Failure {
+    category: String,
+    message: Option<String>,
+    #[serde(default)]
+    truncated: bool,
+}
+
+// Keep the private message out of Agent's debug output.
+impl std::fmt::Debug for Failure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Failure").finish_non_exhaustive()
+    }
 }
 
 /// Who started an agent. corral gives its instance too, which paddock has no use for: a controller
@@ -192,6 +216,32 @@ pub enum Role {
 }
 
 impl Agent {
+    pub(crate) fn failed(&self) -> bool {
+        self.state.as_deref() == Some("idle")
+            && (self.failure.is_some() || self.last_event.as_deref() == Some("StopFailure"))
+    }
+
+    pub(crate) fn failure_reason(&self) -> &'static str {
+        match self.failure.as_ref().map(|f| f.category.as_str()) {
+            Some("limit") => "Hit a usage or rate limit",
+            Some("auth") => "Sign-in or permission problem",
+            Some("network") => "Network problem",
+            Some("server") => "Server error",
+            Some("request") => "Request rejected",
+            _ => "Stopped with an error",
+        }
+    }
+
+    /// Private text, only for the Inbox banner and the Overview's Needs you area.
+    pub(crate) fn failure_message(&self) -> Option<String> {
+        let failure = self.failure.as_ref()?;
+        let mut message = failure.message.clone().filter(|s| !s.is_empty())?;
+        if failure.truncated {
+            message.push('…');
+        }
+        Some(message)
+    }
+
     /// Whether corral can pause it: not when it lists `pause` as unsupported.
     pub fn can_pause(&self) -> bool {
         !self.unsupported.iter().any(|what| what == "pause")

@@ -304,7 +304,9 @@ impl Sent {
 /// listing says so.
 pub fn status(panel: &Panel, a: &Agent, sent: Option<&Sent>, now: f64) -> Status {
     match panel.shown(a, now) {
-        Status::Idle if sent.is_some_and(|sent| sent.awaited(a)) => Status::Working,
+        Status::Idle | Status::Failed if sent.is_some_and(|sent| sent.awaited(a)) => {
+            Status::Working
+        }
         status => status,
     }
 }
@@ -322,7 +324,7 @@ pub enum Way {
 /// the box says in its place.
 pub fn composer(status: Option<Status>, steerable: bool) -> Result<Way, &'static str> {
     Err(match status {
-        Some(Status::Idle) => return Ok(Way::Reply),
+        Some(Status::Idle | Status::Failed) => return Ok(Way::Reply),
         Some(Status::Working | Status::Stalled) if steerable => return Ok(Way::Steer),
         Some(Status::Working | Status::Stalled) => {
             "Working… you can reply when this turn ends (upgrade it to reply while it works)"
@@ -461,7 +463,7 @@ pub fn line(
     };
     match status(panel, a, sent, now) {
         Status::Waiting => say("Waiting for input", Tone::Waiting),
-        Status::Error => match attention::problem(a) {
+        Status::Error | Status::Failed => match attention::problem(a) {
             Some(problem) => say(&problem, Tone::Problem),
             None => say("Error", Tone::Problem),
         },
@@ -494,7 +496,7 @@ pub fn line(
 pub fn pill(status: Status, new: bool) -> Option<(&'static str, Tone)> {
     Some(match status {
         Status::Waiting => ("Waiting for input", Tone::Waiting),
-        Status::Error => ("Error", Tone::Problem),
+        Status::Error | Status::Failed => ("Error", Tone::Problem),
         Status::Working | Status::Stalled => ("Working", Tone::Working),
         Status::Starting => ("Starting", Tone::Quiet),
         Status::Paused => ("Paused", Tone::Quiet),

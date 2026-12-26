@@ -29,7 +29,7 @@ pub struct Look {
 pub fn look(status: Status) -> Look {
     let (label, color): (_, Pick) = match status {
         Status::Waiting => ("Waiting", |t| t.agents_yellow),
-        Status::Error => ("Error", |t| t.agents_red),
+        Status::Error | Status::Failed => ("Error", |t| t.agents_red),
         Status::Stalled => ("Stalled", |t| t.agent_stalled),
         Status::Working => ("Working", |t| t.agents_blue),
         Status::Starting => ("Starting", |t| t.agent_starting),
@@ -92,7 +92,7 @@ fn origin(a: &Agent, status: Status) -> Option<f64> {
         Status::Working | Status::Stalled if a.state.as_deref() == Some("working") => {
             a.turn_started
         }
-        Status::Idle | Status::Waiting => a.state_started,
+        Status::Idle | Status::Waiting | Status::Failed => a.state_started,
         Status::Paused => a.paused_at,
         _ => None,
     }
@@ -334,6 +334,7 @@ fn preview(
             Some(title) => (format!("Waiting for you: {title}"), Tone::Waiting),
             None => ("Waiting for you".to_owned(), Tone::Waiting),
         },
+        Status::Failed => (a.failure_reason().into(), Tone::Problem),
         Status::Error => {
             let text = match (&a.error, a.incompatible) {
                 (Some(error), _) => format!("Error: {error}"),
@@ -1181,7 +1182,7 @@ fn card(
     };
     let is_here = here.contains(&a.name);
     let time_color: Option<Pick> = match status {
-        Status::Working | Status::Waiting | Status::Error => Some(look.color),
+        Status::Working | Status::Waiting | Status::Error | Status::Failed => Some(look.color),
         _ => None,
     };
     let preview = preview(a, status, title(a, prefix), panel.reply(a, now));

@@ -63,6 +63,70 @@ fn panel() -> Panel {
 }
 
 #[test]
+fn failed_turns_need_attention_even_after_reading_and_can_be_answered() {
+    let mut panel = Panel::default();
+    let mut a = agent("p/dev", "working");
+    panel.absorb(vec![a.clone()], None, 10.0);
+    paddock::corral::merge(
+        &mut a,
+        Ok(serde_json::json!({
+            "state": "idle", "state_started": 20, "turn_started": 10,
+            "failure": {"category": "network", "message": "Test link down", "truncated": true}
+        })),
+    );
+    panel.absorb(vec![a.clone()], None, 20.0);
+    let status = inbox::status(&panel, &a, None, 20.0);
+    assert_eq!(paddock::card::look(status).label, "Error");
+    assert_eq!(inbox::composer(Some(status), false), Ok(Way::Reply));
+    assert!(panel.unread.is_empty());
+    let spell = panel.replies_to_read(20.0).pop().unwrap();
+    panel.absorb_reply(
+        spell,
+        Some(Reply {
+            text: "Earlier answer. DONE".into(),
+            at: Some(5.0),
+        }),
+    );
+    let said = panel.said(&a, 20.0).unwrap();
+    assert_eq!(said.reply.text, "Earlier answer. DONE");
+    assert!(!said.current);
+    assert!(!paddock::kanban::Seen::of(&a, status, panel.reply(&a, 20.0)).said_done);
+    panel.absorb(vec![a.clone()], Some("p/dev"), 21.0);
+    let rows = inbox::rows(&panel, None, 21.0);
+    assert_eq!(listed(&rows), [(Group::Needs, "p/dev")]);
+    assert_eq!(
+        attention::bell(&inbox::ringing(&panel, None, 21.0)),
+        (1, Urgency::Failed)
+    );
+    assert_eq!(
+        inbox::line(&panel, &rows[0], None, None, 21.0).text,
+        "Network problem"
+    );
+    let sent = Sent {
+        text: "Try again".into(),
+        at: 22.0,
+        instance: a.instance.clone(),
+    };
+    assert_eq!(
+        inbox::status(&panel, &a, Some(&sent), 22.0),
+        Status::Working
+    );
+    a.paused = true;
+    assert_eq!(panel.shown(&a, 23.0), Status::Paused);
+    a.paused = false;
+    assert_eq!(panel.shown(&a, 24.0), status);
+    a.state = Some("working".into());
+    panel.absorb(vec![a.clone()], None, 25.0);
+    assert_eq!(panel.shown(&a, 25.0), Status::Working);
+    assert!(inbox::ringing(&panel, None, 25.0).is_empty());
+    a.error = Some("status unavailable".into());
+    assert_eq!(
+        inbox::composer(Some(panel.shown(&a, 26.0)), false),
+        Err("Can't reply while it is in error")
+    );
+}
+
+#[test]
 fn every_need_is_listed_but_only_controllers_replies() {
     let panel = panel();
     let rows = inbox::rows(&panel, Some("corral: timed out"), 100.0);
