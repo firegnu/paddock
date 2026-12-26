@@ -1121,3 +1121,20 @@ paddock 与 Saddle 在代码上完全分开：用到的 Saddle 代码迁入 padd
   - 收起：再点图标、Esc、键盘去了别处、在别的程序里按下鼠标。按图标时面板可能先因失焦关掉，所以失焦后 0.4 秒内的点击只当收起。
   - 跳转：点一行或上下键选中后回车，面板收起，paddock 到前台（隐藏、最小化时也出来），和收件箱的 `Open pane` 走同一段代码；主窗口开着别的弹层时先关掉。`Open Overview` 打开总览页，已经开着就不动。
   - 开关：Settings › General › Interface 的 `Menu bar icon`，存为 `menu_bar_icon`，默认开，立即生效；关着时不建图标，也不算那个数字。设了 `PADDOCK_NO_ACTIVATE` 的测试运行一律不建。
+- **看图验收（P5-221）**（用户 12-26：“这个很有用啊”，点过样稿：“可以，新建P5-221，写任务文件吧”。样稿 `docs/设计稿/P5-221-看图验收/look.html`。`look.rs` 管约定、读写、两句话和送话的规则；`look_view.rs` 是看图的窗口；`window_look.rs` 定时去看、送话、开窗）：
+  - 界面的活，主控审完把改前、改后的图放好，用户在 paddock 里看，点“可以”或圈出来写一句，paddock 送给这个仓库的主控。paddock 不合并、不推送、不改任务文件。
+  - 放在 `<git-common-dir>/paddock/look/<编号>/`：各 worktree 共用，git 不会提交。`look.json` 最后写，先写临时文件再改名：
+    - `id`（和目录名一样）、`round`（从 1 起，改完再看就加一）、`title`、`line`（“等你的”里那句，第二轮起写 `Changed as you asked. Look again?`；没写时 paddock 补一句）、`pictures`（每张 `name`、`after`、可以没有的 `before`、说明 `what`）。
+    - 图是 PNG，文件名只能是这个目录里的名字；带路径的、链接指到目录外的不读。一张图最大 30 MB，每边最多 8192 像素，总共最多 4000 万像素。
+    - `look.json` 读不懂，图缺了、太大或打不开，这件活照样显示，窗口里写明哪里不对。`look.json` 读不懂时没有轮次，不能回答，请主控重写。
+  - 用户答了，paddock 先写 `back-<轮次>-<图序号>.png`（画上圈和编号，图序号从 1 起，只有圈过的图才有），再写 `answer.json`：`round`、`answer`（`good`／`back`）、`at`（秒）、`notes`（每条 `picture` 图名、`ring` 圈的 `x`、`y`、`w`、`h` 占图宽高的比例、`text`；没圈直接写的那条前两样是 `null`）。`answer.json` 的 `round` 和 `look.json` 一样就是答过了。写之前再读一遍 `look.json`，和窗口里的不一样就不写，请用户重新打开：没看过的图不能算同意。
+  - 每 3 秒在后台看一遍左侧栏里有 agent 的本机仓库（加上还有话没送到的），只读 `look.json` 和 `answer.json`，图在打开窗口时才读。远程机器不做。
+  - 显示：总览页和菜单栏面板“等你的”里各一行，菜单栏的数字、那句话里的个数都算它，三处用同一份数据（`Page::with_looks`）；看板上这件活标 Needs you，多一个 `Look`。不进收件箱和铃铛。
+  - 窗口：左 Before 右 After，一样大；没有 `before` 时 After 占满宽度。在 After 上拖一个圈，或点一下给默认大小的圈，写字的框跟着出来；不圈也能写。`Send back` 要写了字，`Looks good` 要什么都没圈没写。第二轮起上面一行 `You asked` 是上次的意见，圈过的地方画成打勾的圈。放大：点 Before，或点两张图右上的放大图标（After 上点一下是画圈，所以要图标）；放大后再点图还原，放大的 After 上照样能拖圈。
+  - Esc、×、点外面关掉，仍算没看过；没送出的圈和字留在内存里，再打开还在，换了一轮或重开 paddock 就没有了。
+  - 送话：用 Loop 的送法（`kanban_loop::deliver`，不加 `--force`），只送给这个仓库唯一的主控。
+    - 送回：`<编号> 看过图，要改（第 <轮次> 轮）：1. <图名>：<写的字>；2. …。圈好的图在 <目录>。— paddock look`。编号和图上的一样；圈了没写字的写 `（只画了圈）`；没圈直接写的不带图名；一个圈都没有时不写“圈好的图在”那句。
+    - 同意：`<编号> 看过图，可以：照你的规矩合并、收尾。— paddock look`。
+    - 主控正忙或用户正在它窗格里打字：30 秒后再送。没有主控、有好几个主控：在“等你的”里写明，有了唯一的主控就自己送，也可以点开 Retry。别的失败只等 Retry。
+    - 还没送到的记在 `$XDG_STATE_HOME/paddock/look-sends.json`，重开后接着送。送到一半 paddock 退出了，说不准送没送到，不自己重送，写明后等 Retry。图又换了一轮、目录删了，就不再送。
+  - 截图的办法（只给开发用）：`app/examples/shot.rs` 用 GPUI `test-support` 的 `HeadlessAppContext` 把主窗口画成 PNG，不开窗口，数据全是编的，自带临时的主目录、仓库和假 `corral`。和真窗口的差别：没有系统侧栏的毛玻璃（画成不透明，和全屏一样）、没有红绿灯、没有网页，动的东西只有一帧。
