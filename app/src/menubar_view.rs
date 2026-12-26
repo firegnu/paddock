@@ -1,7 +1,7 @@
 //! The panel under paddock's menu bar icon as it is drawn (DESIGN §13 P5-217), by the approved
 //! mock-up (`docs/设计稿/P5-217-菜单栏面板/menubar.html`): the Overview's sentence, who waits and
-//! what they ask, new replies, those at work, and the way to the Overview. It only says where to
-//! go. What it lists is `menubar.rs`'s; its window, and going there, `menubar_item.rs`'s.
+//! what they ask, new replies, those at work, Quit (P5-220) and the way to the Overview.
+//! What it lists is `menubar.rs`'s; its window and actions are `menubar_item.rs`'s.
 use crate::{
     fonts::UiFont,
     menu,
@@ -39,6 +39,8 @@ pub enum PanelEvent {
     Close,
     /// The keyboard went elsewhere.
     Left,
+    /// Mouse only, never one of the keyboard's destinations.
+    Quit,
     Go(Go),
 }
 
@@ -413,11 +415,23 @@ impl PanelView {
     fn foot(&self, ui: &UiFont, cx: &mut Context<Self>) -> Div {
         let accent = self.fg(|t| t.agents_accent);
         let idle = self.look.panel.idle;
-        let button = div()
-            .id("menubar-overview")
-            .px(ui.px(9.0))
-            .py(ui.px(4.0))
-            .rounded(ui.px(7.0))
+        let button = |id: &'static str| {
+            div()
+                .id(id)
+                .flex_shrink_0()
+                .px(ui.px(9.0))
+                .py(ui.px(4.0))
+                .rounded(ui.px(7.0))
+        };
+        let lit = self.lit();
+        let quit = button("menubar-quit")
+            .debug_selector(|| "menubar-quit".into())
+            .text_color(self.fg(|t| t.agents_dim))
+            .cursor_pointer()
+            .hover(move |button| button.bg(lit))
+            .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(PanelEvent::Quit)))
+            .child("Quit paddock");
+        let overview = button("menubar-overview")
             .font_weight(FontWeight::MEDIUM)
             .text_color(accent)
             .child("Open Overview");
@@ -425,7 +439,6 @@ impl PanelView {
             .flex_shrink_0()
             .flex()
             .items_center()
-            .justify_between()
             .mt(ui.px(9.0))
             .mx(ui.px(2.0))
             .pt(ui.px(7.0))
@@ -433,11 +446,19 @@ impl PanelView {
             .border_color(accent.opacity(0.11))
             .text_size(ui.px(12.5))
             .text_color(self.fg(|t| t.agents_dimmer))
-            .child(div().pl(ui.px(8.0)).children(
-                // Those with a new reply are listed above, and not counted here.
-                (idle > 0).then(|| format!("{idle} idle")),
-            ))
-            .child(self.way(button, Go::Overview, self.lit(), cx))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .truncate()
+                    .pl(ui.px(8.0))
+                    .children(
+                        // Those with a new reply are listed above, and not counted here.
+                        (idle > 0).then(|| format!("{idle} idle")),
+                    ),
+            )
+            .child(quit)
+            .child(self.way(overview, Go::Overview, lit, cx))
     }
 }
 
@@ -564,6 +585,12 @@ mod tests {
             heard.take(),
             [agent("a1"), PanelEvent::Go(Go::Overview), PanelEvent::Close]
         );
+        // Quit is between the count and Overview, outside the keys' circuit.
+        cx.simulate_keystrokes("down enter up enter");
+        assert_eq!(heard.take(), [agent("a0"), PanelEvent::Go(Go::Overview)]);
+        let quit = cx.debug_bounds("menubar-quit").expect("Quit paddock");
+        cx.simulate_click(quit.center(), gpui::Modifiers::none());
+        assert_eq!(heard.take(), [PanelEvent::Quit]);
         let height = |cx: &mut gpui::VisualTestContext| {
             cx.run_until_parked();
             view.read_with(cx, |view, _| view.height().unwrap())

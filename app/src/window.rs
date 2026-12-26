@@ -3574,6 +3574,9 @@ impl PaddockWindow {
     pub fn apply(&mut self, config: &Config, cx: &mut Context<Self>) {
         crate::voice_ui::apply(config, cx);
         crate::menubar_item::apply(config, cx);
+        if windows::hidden(cx) && crate::menubar_item::state(cx).is_none() {
+            cx.defer(windows::reopen);
+        }
         self.tell_menubar(cx);
         self.update_menus(cx);
         let ui = UiFont::from_config(config);
@@ -4111,9 +4114,13 @@ impl PaddockWindow {
             return Task::ready(false);
         }
         self.asking = true;
-        let answer = question.ask(window, cx);
+        let front = windows::bring_forward(window, cx);
         cx.spawn_in(window, async move |this, cx| {
-            let quit = answer.await;
+            front.await;
+            let quit = match cx.update(|window, cx| question.ask(window, cx)) {
+                Ok(answer) => answer.await,
+                Err(_) => false,
+            };
             let _ = this.update(cx, |this, _| this.asking = false);
             quit
         })
@@ -8568,6 +8575,63 @@ esac
         // The machine was removed since the panel listed it.
         go(agent(Some("gone"), "w/dev"), cx);
         assert_eq!(shown(cx), (None, 0, Some("p/dev".into())));
+
+        // P5-220: stand in for the installed icon, without putting one in the user's menu bar.
+        let main = cx.update(|window, _| Window::window_handle(window).downcast().unwrap());
+        cx.cx.update(|cx| windows::set_main(main, cx));
+        let sidebar = root.read_with(cx, |root, _| root.sidebar.clone());
+        let list = |state: &str, cx: &mut gpui::VisualTestContext| {
+            let mut agent = Agent {
+                name: "p/dev".into(),
+                state: Some(state.into()),
+                cwd: Some("/work/p".into()),
+                ..Agent::default()
+            };
+            agent.labels.insert("role".into(), "controller".into());
+            sidebar.update(cx, |sidebar, cx| sidebar.poll_listing(vec![agent], cx));
+            cx.run_until_parked();
+        };
+        let unread = |cx: &mut gpui::VisualTestContext| {
+            sidebar.read_with(cx, |sidebar, _| sidebar.panel().unread.contains("p/dev"))
+        };
+        let off = Config {
+            menu_bar_icon: false,
+            ..config
+        };
+        for open in [false, true] {
+            list("working", cx);
+            // Even an Inbox left open on this reply must not read it behind the scenes.
+            if open {
+                cx.simulate_keystrokes("cmd-shift-a");
+                assert_eq!(shown(cx).0, Some(Popup::Attention));
+            }
+            let before = shown(cx);
+            assert_eq!(before.2.as_deref(), Some("p/dev"));
+            cx.update(|window, cx| {
+                windows::close_main(window, Some(open), cx);
+                assert!(!windows::quitting(cx));
+                assert!(windows::hidden(cx));
+            });
+            list("idle", cx);
+            assert!(unread(cx));
+            list("idle", cx);
+            assert!(unread(cx));
+            root.read_with(cx, |root, cx| {
+                let panel = root.menubar_look(cx).panel;
+                assert_eq!(panel.replies[0].who.name, "p/dev");
+                let rows = crate::inbox::rows(sidebar.read(cx).panel(), None, now());
+                assert_eq!(rows[0].group, crate::inbox::Group::New);
+            });
+            root.update(cx, |root, cx| root.apply(&off, cx));
+            cx.run_until_parked();
+            assert!(!cx.cx.read(windows::hidden));
+            assert_eq!(shown(cx), before);
+            list("idle", cx);
+            assert!(!unread(cx));
+        }
+        // No icon was made in this run, even though the default setting is on.
+        assert!(!cx.simulate_close());
+        assert!(cx.cx.read(windows::quitting));
     }
 
     #[test]
