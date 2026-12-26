@@ -21,7 +21,7 @@ use std::collections::HashSet;
 
 /// The window the mock-up is drawn for, and the most the page grows in a larger one.
 const DRAWN: (f32, f32) = (1440.0, 880.0);
-const GROWN: f32 = 1.4;
+const GROWN: f32 = 1.15;
 /// How often what the agents have done is read again while the page is open.
 const EVERY: Duration = Duration::from_secs(60);
 
@@ -2447,10 +2447,10 @@ mod tests {
         for (width, height, grown) in [
             (1440.0, 880.0, 1.0),
             (1000.0, 1200.0, 1.0),
-            (1728.0, 1100.0, 1.2),
+            (1728.0, 1100.0, 1.15),
             (2560.0, 968.0, 1.1),
-            (2045.0, 1275.0, 1.4),
-            (5120.0, 2880.0, 1.4),
+            (2045.0, 1275.0, 1.15),
+            (5120.0, 2880.0, 1.15),
         ] {
             assert!(
                 (growth(width, height) - grown).abs() < 1e-3,
@@ -2505,11 +2505,11 @@ mod tests {
     fn more_lines_are_first_closer_then_smaller_and_only_then_scroll() {
         let large = (2045.0, 1275.0);
         let fits = |count, agents, window| fit(&page(count, agents), window, 1.0);
-        assert_eq!(fits(3, 0, large), (1.4, 0));
-        assert_eq!(fits(7, 0, large), (1.4, 1));
-        assert_eq!(fits(7, 1, large), (1.4, 2));
-        let (grown, room) = fits(8, 1, large);
-        assert!((grown - 1.2).abs() < 1e-3 && room == 2, "{grown} {room}");
+        assert_eq!(fits(8, 0, large), (1.15, 0));
+        assert_eq!(fits(9, 0, large), (1.15, 1));
+        assert_eq!(fits(9, 1, large), (1.15, 2));
+        let (grown, room) = fits(10, 1, large);
+        assert!((grown - 1.075).abs() < 1e-3 && room == 2, "{grown} {room}");
         assert_eq!(fits(11, 1, large), (1.0, 2));
         assert_eq!(fits(60, 1, large), (1.0, 2));
         // In a window as drawn for, there is no smaller; a larger font takes room as growing does.
