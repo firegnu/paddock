@@ -118,13 +118,14 @@ impl Panel {
     pub fn of(page: &Page) -> Panel {
         let mut lines = Vec::new();
         for block in &page.blocks {
-            lines.extend(block.lead.iter().map(|row| line(row, &block.name, "")));
-            let under = |row| line(row, "", &format!(" in {}", block.name));
+            let lead = |row| line(row, &block.name, "", "");
+            lines.extend(block.lead.iter().map(lead));
+            let under = |row| line(row, "", block.called(row), &format!(" in {}", block.name));
             lines.extend(block.rows.iter().map(under));
         }
         for machine in &page.machines {
             let on = format!(" on {}", machine.label);
-            lines.extend(machine.rows.iter().map(|row| line(row, "", &on)));
+            lines.extend(machine.rows.iter().map(|row| line(row, "", "", &on)));
         }
         let idle = lines.iter().filter(|line| line.state == State::Idle);
         let idle = idle.count();
@@ -204,18 +205,18 @@ fn asking(ask: &overview::Ask) -> Asking {
     }
 }
 
-/// `row`'s line: a controller goes by its repository's name, `lead`; another by its task, or by its
-/// own name and `place`, where it is.
-fn line(row: &overview::Row, lead: &str, place: &str) -> Line {
+/// `row`'s line: a controller goes by its repository's name, `lead`; another by its task, by its own
+/// name where that is what it is `called`, or without a task by its name and `place`, where it is.
+fn line(row: &overview::Row, lead: &str, called: &str, place: &str) -> Line {
     let named = |name: String| (name, false, row.topic.clone().unwrap_or_default());
     let (name, task, title) = match &row.id {
         _ if !lead.is_empty() => named(lead.to_owned()),
         // Another machine's task files are not read: its name, and the machine.
-        Some(id) if row.who.machine.is_some() => {
-            (id.clone(), true, format!("{}{place}", row.title))
-        }
+        Some(id) if row.who.machine.is_some() => (id.clone(), true, format!("{}{place}", row.name)),
+        Some(id) if called != id => (called.to_owned(), false, row.title.clone()),
+        Some(id) if row.title.is_empty() => (id.clone(), true, row.name.clone()),
         Some(id) => (id.clone(), true, row.title.clone()),
-        None => named(format!("{}{place}", row.title)),
+        None => named(format!("{}{place}", row.name)),
     };
     Line {
         who: row.who.clone(),

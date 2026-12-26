@@ -2035,9 +2035,9 @@ impl PaddockWindow {
         let label = |x: f32, y: f32| {
             div()
                 .absolute()
-                .left(ui.px(x - 40.0))
+                .left(ui.px(x - 100.0))
                 .top(ui.px(y))
-                .w(ui.px(80.0))
+                .w(ui.px(200.0))
                 .text_center()
                 .whitespace_nowrap()
                 .text_size(ui.px(11.0))
@@ -2272,20 +2272,25 @@ impl PaddockWindow {
             None => first
                 .text_size(ui.px(if plan.room.lines > 0 { 14.0 } else { 13.5 }))
                 .line_height(ui.px(22.0))
+                .text_color(self.fg(|t| t.agents_dim))
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .max_w(relative(0.6))
+                        .truncate()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(text)
+                        .child(row.name.clone()),
+                )
                 .children(row.id.as_ref().map(|task| {
                     div()
                         .flex_shrink_0()
                         .font_features(even())
-                        .text_color(self.fg(|t| t.agents_dim))
                         .child(task.clone())
                 }))
-                .child(
-                    div()
-                        .min_w(px(0.0))
-                        .truncate()
-                        .text_color(text)
-                        .child(row.title.clone()),
-                ),
+                .when(!row.title.is_empty(), |first| {
+                    first.child(div().min_w(px(0.0)).truncate().child(row.title.clone()))
+                }),
         };
         let first = first.when(plan.room.lines == 0, |first| {
             first.child(
@@ -2523,8 +2528,9 @@ mod tests {
             words: "Idle",
             time: "4m".into(),
             kind: None,
+            name: name.into(),
             id: None,
-            title: name.into(),
+            title: String::new(),
             topic: None,
             now: "Done.".into(),
             file: None,

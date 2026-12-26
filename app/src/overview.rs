@@ -114,7 +114,7 @@ impl Lane {
 /// A task an agent has ended, on its controller's line.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Done {
-    /// The task's id.
+    /// The task's id; its agent's own name where another agent here is or was on the same task.
     pub id: String,
     pub from: f64,
     pub to: f64,
@@ -132,9 +132,11 @@ pub struct Row {
     pub time: String,
     /// The program it is, by corral's name for it.
     pub kind: Option<String>,
+    /// Its own name, without its repository's.
+    pub name: String,
     /// Its `task` label.
     pub id: Option<String>,
-    /// The task's title, else its own name.
+    /// The task's title; empty when no task file gives one.
     pub title: String,
     /// What it is busy with, from its terminal's title.
     pub topic: Option<String>,
@@ -153,6 +155,15 @@ pub struct Block {
     pub done: Vec<Done>,
     /// The last started first, so that the lines from the controller's do not cross.
     pub rows: Vec<Row>,
+}
+
+impl Block {
+    /// What `row` under it goes by where there is room for one word: its task, or its own name
+    /// when it has none or another agent here is on the same one.
+    pub fn called<'a>(&self, row: &'a Row) -> &'a str {
+        let same = self.rows.iter().filter(|other| other.id == row.id).count();
+        row.id.as_deref().filter(|_| same < 2).unwrap_or(&row.name)
+    }
 }
 
 /// Pictures waiting to be looked at (P5-221).
@@ -401,11 +412,24 @@ pub fn read_files(wanted: &Wanted) -> Files {
         let path = directory.join(name);
         let text = std::fs::read_to_string(&path).unwrap_or_default();
         if let Some(task) = kanban::parse(name, &text) {
-            let title = task.title;
+            let title = plain_title(&task.title, id);
             files.insert((repository.clone(), id.clone()), TaskFile { title, path });
         }
     }
     files
+}
+
+/// `title` without code marks and without the task's `id` in brackets at its end, which stands
+/// before it anyway.
+fn plain_title(title: &str, id: &str) -> String {
+    let title = title.replace('`', "");
+    let title = title.trim();
+    [format!("（{id}）"), format!("({id})")]
+        .iter()
+        .find_map(|end| title.strip_suffix(end.as_str()))
+        .unwrap_or(title)
+        .trim_end()
+        .to_owned()
 }
 
 /// What `agent` says it is busy with; none when its title only names its program or directory.
@@ -677,10 +701,10 @@ impl Source<'_> {
         lane
     }
 
-    /// The tasks that ended in the last hours, by the controller each belonged to, the oldest
-    /// first. Another machine's have no controller's line to be on.
-    fn done(&self) -> HashMap<&str, Vec<Done>> {
-        let mut done: HashMap<&str, Vec<Done>> = HashMap::new();
+    /// The tasks that ended in the last hours, each with its agent's own name, by the controller
+    /// each belonged to, the oldest first. Another machine's have no controller's line to be on.
+    fn done(&self) -> HashMap<&str, Vec<(String, Done)>> {
+        let mut done: HashMap<&str, Vec<(String, Done)>> = HashMap::new();
         let Some(past) = self.past.filter(|_| self.machine.is_none()) else {
             return done;
         };
@@ -697,15 +721,17 @@ impl Source<'_> {
             let Some(lead) = owner_of_ended(self.panel, run, past) else {
                 continue;
             };
-            done.entry(&lead.name).or_default().push(Done {
+            let name = short(&run.name, self.panel.group(lead)).to_owned();
+            let task = Done {
                 id: id.to_owned(),
                 from: now - run.started.unwrap_or(ended),
                 to: (now - ended).max(0.0),
                 stretches: stretches(&run.segments, ended, now),
-            });
+            };
+            done.entry(&lead.name).or_default().push((name, task));
         }
         for done in done.values_mut() {
-            done.sort_by(|a, b| b.from.total_cmp(&a.from));
+            done.sort_by(|(_, a), (_, b)| b.from.total_cmp(&a.from));
         }
         done
     }
@@ -755,11 +781,9 @@ impl Source<'_> {
             words,
             time,
             kind: agent.kind.clone(),
+            name: short(&agent.name, repository).to_owned(),
             id: id.map(str::to_owned),
-            title: match file {
-                Some(file) => file.title.clone(),
-                None => short(&agent.name, repository).to_owned(),
-            },
+            title: file.map(|file| file.title.clone()).unwrap_or_default(),
             topic: topic(self.panel, agent),
             now,
             file: file.map(|file| file.path.clone()),
@@ -845,10 +869,20 @@ impl Source<'_> {
                 .map(|(agent, state)| self.row(agent, *state, group))
                 .partition(|row| Some(row.who.name.as_str()) == *lead);
             newest_first(&mut rows);
+            let done = lead.and_then(|lead| done.remove(lead)).unwrap_or_default();
+            let mut on: HashMap<String, usize> = HashMap::new();
+            let ended = done.iter().map(|(_, done)| &done.id);
+            for id in ended.chain(rows.iter().filter_map(|row| row.id.as_ref())) {
+                *on.entry(id.clone()).or_default() += 1;
+            }
+            let done = done.into_iter().map(|(name, done)| match on[&done.id] {
+                1 => done,
+                _ => Done { id: name, ..done },
+            });
             Block {
                 name,
                 lead: heads.into_iter().next(),
-                done: lead.and_then(|lead| done.remove(lead)).unwrap_or_default(),
+                done: done.collect(),
                 rows,
             }
         };
@@ -1000,23 +1034,19 @@ pub fn page_with(
         now,
     };
     let blocks = local.blocks();
-    // Where each is, and whether it is its block's controller.
-    let mut places: HashMap<&str, (&str, bool)> = HashMap::new();
+    // What each is called by itself, and in a line that says where it is.
+    let mut names: HashMap<&str, (String, String)> = HashMap::new();
     for block in &blocks {
-        for (rows, lead) in [(block.lead.as_slice(), true), (&block.rows, false)] {
-            for row in rows {
-                places.insert(&row.who.name, (&block.name, lead));
-            }
+        if let Some(row) = &block.lead {
+            names.insert(&row.who.name, (block.name.clone(), block.name.clone()));
+        }
+        for row in &block.rows {
+            let name = block.called(row);
+            let there = format!("{name} in {}", block.name);
+            names.insert(&row.who.name, (name.to_owned(), there));
         }
     }
-    // What each is called by itself, and in a line that says where it is.
-    let called = |agent: &Agent| match places[agent.name.as_str()] {
-        (block, true) => (block.to_owned(), block.to_owned()),
-        (block, false) => {
-            let name = task(&agent.labels).unwrap_or_else(|| short(&agent.name, here.group(agent)));
-            (name.to_owned(), format!("{name} in {block}"))
-        }
-    };
+    let called = |agent: &Agent| names[agent.name.as_str()].clone();
     let mut asks = local.asks(|agent| called(agent).1);
     let mut all = local.count(|agent| called(agent).0);
     let mut machines = Vec::new();

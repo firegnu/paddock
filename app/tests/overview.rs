@@ -379,7 +379,11 @@ fn a_task_file_gives_its_title_from_the_agents_repository_or_its_controllers() {
         std::fs::write(tasks.join(file), text).unwrap();
         tasks.join(file)
     };
-    let orb = tasks("a", "P5-206-orb.md", "# 任务：Desktop voice orb\n");
+    let orb = tasks(
+        "a",
+        "P5-206-orb.md",
+        "# 任务：`Desktop` voice orb（P5-206）\n",
+    );
     let own = tasks("b", "R61-own.md", "# 任务：Started by\n");
     let at = |name: &str, repo: &str, more: Value| {
         let mut agent = agent(name, repo, "working", more);
@@ -400,15 +404,25 @@ fn a_task_file_gives_its_title_from_the_agents_repository_or_its_controllers() {
         .iter()
         .map(|row| {
             let id = row.id.as_deref().unwrap();
-            (id, row.title.as_str(), row.file.as_deref())
+            (
+                row.name.as_str(),
+                id,
+                row.title.as_str(),
+                row.file.as_deref(),
+            )
         })
         .collect();
     assert_eq!(
         rows,
         [
-            ("R99", "b/none", None),
-            ("P5-206", "Desktop voice orb", Some::<&Path>(orb.as_path())),
-            ("R61", "Started by", Some(own.as_path())),
+            ("b/none", "R99", "", None),
+            (
+                "b/orb",
+                "P5-206",
+                "Desktop voice orb",
+                Some::<&Path>(orb.as_path())
+            ),
+            ("b/own", "R61", "Started by", Some(own.as_path())),
         ]
     );
 }
@@ -888,6 +902,32 @@ fn a_task_that_ended_is_on_its_controllers_line_if_it_has_one() {
         (stretch.from, stretch.to, stretch.now),
         (900.0, 400.0, false)
     );
+}
+
+/// Two agents on one task are told apart by their names; one alone goes by the task.
+#[test]
+fn agents_on_the_same_task_go_by_their_own_names() {
+    let of = |id: &str| json!({"labels": {"task": id}, "started_by": {"name": "p/main"}});
+    let ask = |name: &str, id: &str| agent(name, "p", "blocked", of(id));
+    let panel = panel(vec![
+        controller("p/main", "p", "idle"),
+        ask("p/dev-1", "P5-1"),
+        ask("p/review-1", "P5-1"),
+        ask("p/dev-2", "P5-2"),
+    ]);
+    let ended = |name: &str, from: f64, id: &str| run(name, (from, 300.0), &[], of(id));
+    let past = past(json!([
+        ended("p/dev-3", 900.0, "P5-3"),
+        ended("p/review-3", 800.0, "P5-3"),
+        ended("p/dev-4", 700.0, "P5-4"),
+        ended("p/old-2", 600.0, "P5-2"),
+    ]));
+    let page = with_past(&panel, &past);
+    let done: Vec<_> = page.blocks[0].done.iter().map(|d| d.id.as_str()).collect();
+    assert_eq!(done, ["dev-3", "review-3", "P5-4", "old-2"]);
+    let mut labels: Vec<_> = page.asks.iter().map(|ask| ask.label.as_str()).collect();
+    labels.sort();
+    assert_eq!(labels, ["P5-2 in p", "dev-1 in p", "review-1 in p"]);
 }
 
 #[test]
