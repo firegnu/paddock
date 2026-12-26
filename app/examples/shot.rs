@@ -4,22 +4,27 @@
 //! user's agents, settings or layout, and no window opens. `--look FOLDER` puts a copy of a folder of
 //! pictures with its `look.json` (id P1-1) in the repository, for the user's row, card and window.
 //! `--asks` picks what the agent that waits asks, `--limits` what is left of the agents' limits, and
-//! `--mouse` where the mouse is, in points of the window drawn.
+//! `--mouse` where the mouse is, in points of the window drawn. Repeat `--do` to try the
+//! change in that window, keeping a picture after each step (P5-226).
 //!
 //! ```sh
 //! cargo run --example shot -- --out after.png --layer kanban --light --size 1440x900
 //! ```
 use anyhow::{Context as _, Result, anyhow, bail, ensure};
-use gpui::{AnyWindowHandle, AppContext as _, HeadlessAppContext, px, size};
+use gpui::{
+    AnyWindowHandle, AppContext as _, Focusable, HeadlessAppContext, Keystroke, Modifiers,
+    ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
+    PlatformInput, Point, ScrollDelta, ScrollWheelEvent, point, px, size,
+};
 use paddock::{
-    config::Config,
+    config::{self, Config},
     fonts::UiFont,
     layout_state::{Content, Layout, SavedNode, SavedTab, Store},
     menu,
-    menubar_view::{self, PanelView},
+    menubar_view::{self, PanelEvent, PanelView},
     right_panel::{self, Tab},
     theme::Theme,
-    view::{Launch, Options},
+    view::{Launch, OpenLink, Options, TerminalView},
     window::{NewShell, PaddockWindow},
     windows,
 };
@@ -34,7 +39,66 @@ use std::{
 
 const HELP: &str = "shot --out FILE.png [--layer none|overview|menubar|kanban|inbox|settings|look] [--look FOLDER] [--light] \
 [--asks command|long|wide|question|questions|nothing] [--limits plenty|low|used-up|old|unknown|missing] [--mouse X,Y] \
-[--size WIDTHxHEIGHT] [--ui-size PX]";
+[--size WIDTHxHEIGHT] [--ui-size PX] [--do 'STEP']...
+Steps run after --layer and --mouse in the front window (coordinates in points):
+  click X,Y | drag X,Y X,Y | move X,Y | scroll X,Y DY (points, negative scrolls down)
+  key cmd-shift-a | type TEXT | wait SECONDS
+Use --do 'key cmd' before a click for a Command-click, e.g. on a terminal link.
+Each step saves FILE-01.png, FILE-02.png, ... and the last also saves FILE.png.";
+
+#[derive(Debug, PartialEq)]
+enum Step {
+    Click(Point<Pixels>),
+    Drag(Point<Pixels>, Point<Pixels>),
+    Move(Point<Pixels>),
+    Scroll(Point<Pixels>, f32),
+    Key(Keystroke),
+    Type(String),
+    Wait(Duration),
+}
+
+fn step(text: &str) -> Result<Step> {
+    fn number(s: &str) -> Result<f32> {
+        let value = s.parse::<f32>()?;
+        ensure!(value.is_finite(), "expected a finite number");
+        Ok(value)
+    }
+    fn position(s: &str) -> Result<Point<Pixels>> {
+        let (x, y) = s.split_once(',').context("expected X,Y")?;
+        let (x, y) = (number(x)?, number(y)?);
+        ensure!(x >= 0.0 && y >= 0.0, "negative window position");
+        Ok(point(px(x), px(y)))
+    }
+    if let Some(words) = text.strip_prefix("type ") {
+        ensure!(!words.is_empty(), "expected text to type");
+        return Ok(Step::Type(words.into()));
+    }
+    let parts: Vec<_> = text.split_whitespace().collect();
+    Ok(match parts.as_slice() {
+        ["click", at] => Step::Click(position(at)?),
+        ["drag", start, end] => Step::Drag(position(start)?, position(end)?),
+        ["move", at] => Step::Move(position(at)?),
+        ["scroll", at, dy] => Step::Scroll(position(at)?, number(dy)?),
+        ["key", name] => {
+            let key = Keystroke::parse(name)?;
+            let bare = Keystroke {
+                key: key.key.clone(),
+                ..Default::default()
+            };
+            ensure!(
+                key.key.chars().count() == 1
+                    || matches!(key.key.as_str(), "space" | "tab" | "platform")
+                    || paddock::keys::key_event(&bare).is_some(),
+                "unknown key {name}"
+            );
+            Step::Key(key)
+        }
+        ["wait", seconds] => Step::Wait(Duration::try_from_secs_f64(seconds.parse()?)?),
+        _ => bail!(
+            "expected click, drag, move, scroll, key, type or wait and its arguments (see --help)"
+        ),
+    })
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Layer {
@@ -57,13 +121,13 @@ struct Ask {
     /// What `corral quota` and `canter` say, by its name in [`limits`].
     limits: String,
     mouse: Option<(f32, f32)>,
+    steps: Vec<(String, Step)>,
     light: bool,
     size: (f32, f32),
     ui_size: Option<f32>,
 }
 
-fn ask() -> Result<Ask> {
-    let mut args = std::env::args().skip(1);
+fn ask(mut args: impl Iterator<Item = String>) -> Result<Ask> {
     let mut out = None;
     let mut ask = Ask {
         out: PathBuf::new(),
@@ -72,6 +136,7 @@ fn ask() -> Result<Ask> {
         asks: "command".into(),
         limits: "plenty".into(),
         mouse: None,
+        steps: Vec::new(),
         light: false,
         size: (1440.0, 900.0),
         ui_size: None,
@@ -82,6 +147,12 @@ fn ask() -> Result<Ask> {
             "--out" => out = Some(std::path::absolute(value()?)?),
             "--look" => ask.look = Some(std::path::absolute(value()?)?),
             "--light" => ask.light = true,
+            "--do" => {
+                let n = ask.steps.len() + 1;
+                let text = value().with_context(|| format!("step {n}"))?;
+                let action = step(&text).with_context(|| format!("step {n} ({text:?})"))?;
+                ask.steps.push((text, action));
+            }
             "--asks" => {
                 ask.asks = value()?;
                 waiting(&ask.asks)?;
@@ -118,6 +189,45 @@ fn ask() -> Result<Ask> {
     }
     ask.out = out.context(HELP)?;
     Ok(ask)
+}
+
+#[test]
+fn steps_are_checked_in_order_before_drawing() {
+    let parse = |steps: &[&str]| {
+        let args = ["--out", "out.png"].into_iter();
+        ask(args
+            .chain(steps.iter().flat_map(|s| ["--do", *s]))
+            .map(str::to_owned))
+    };
+    let valid = parse(&[
+        "click 1,2",
+        "drag 1,2 3,4",
+        "move 3.5,4",
+        "scroll 3,4 -24",
+        "key cmd-shift-a",
+        "type 你好  世界",
+        "wait 0.25",
+    ]);
+    let steps = valid.unwrap().steps;
+    assert_eq!(steps.len(), 7);
+    assert_eq!(steps[3].1, Step::Scroll(point(px(3.0), px(4.0)), -24.0));
+    assert_eq!(steps[5].1, Step::Type("你好  世界".into()));
+    assert_eq!(steps[6].1, Step::Wait(Duration::from_millis(250)));
+    for bad in [
+        "click 1",
+        "drag 1,2",
+        "move NaN,2",
+        "scroll 1,2 x",
+        "key cmd-",
+        "type",
+        "wait -1",
+        "tap 1,2",
+    ] {
+        let Err(error) = parse(&["key up", bad]) else {
+            panic!("accepted {bad:?}");
+        };
+        assert!(error.to_string().contains("step 2"), "{error:#}");
+    }
 }
 
 /// What the waiting agent asks, as `corral status` says it: `,"command":…` or `,"questions":…`.
@@ -255,6 +365,7 @@ impl Stage {
     fn set(look: Option<&Path>, asks: &str, limits: (String, Option<String>)) -> Result<Stage> {
         let home = std::env::temp_dir().join(format!("paddock-shot-{}", std::process::id()));
         fs::create_dir(&home)?;
+        fs::set_permissions(&home, fs::Permissions::from_mode(0o700))?;
         let stage = Stage {
             home: home.canonicalize()?,
         };
@@ -264,16 +375,34 @@ impl Stage {
         unsafe {
             for (key, _) in std::env::vars_os() {
                 let name = key.to_string_lossy();
-                if ["CORRAL", "PADDOCK", "SADDLE", "CLAUDE", "XDG_", "GIT_"]
-                    .iter()
-                    .any(|own| name.starts_with(own))
+                // Settings can edit each agent's instructions, including at the
+                // environment overrides in instructions::path.
+                if [
+                    "CORRAL",
+                    "PADDOCK",
+                    "SADDLE",
+                    "CLAUDE",
+                    "XDG_",
+                    "GIT_",
+                    "CODEX_HOME",
+                    "PI_CODING_AGENT_DIR",
+                    "KIMI_CODE_HOME",
+                    "CANTER_HOME",
+                ]
+                .iter()
+                .any(|own| name.starts_with(own))
                 {
                     std::env::remove_var(&key);
                 }
             }
             std::env::set_var("HOME", &stage.home);
+            std::env::set_var("XDG_RUNTIME_DIR", &stage.home);
             std::env::set_var("XDG_STATE_HOME", stage.home.join("state"));
-            std::env::set_var("PATH", format!("{}:/usr/bin:/bin", bin.display()));
+            std::env::set_var("CORRAL_HOME", stage.home.join(".corral"));
+            std::env::set_var("PADDOCK_NO_ACTIVATE", "1");
+            std::env::remove_var("BASH_ENV");
+            std::env::remove_var("ENV");
+            std::env::set_var("PATH", std::env::join_paths([&bin])?);
         }
         let repo = stage.repo();
         fs::create_dir_all(repo.join("docs/任务"))?;
@@ -296,18 +425,86 @@ impl Stage {
                 fs::copy(entry.path(), folder.join(entry.file_name()))?;
             }
         }
-        let corral = bin.join("corral");
-        fs::write(&corral, stage.corral(asks, &limits.0)?)?;
-        fs::set_permissions(&corral, fs::Permissions::from_mode(0o755))?;
+        let script = |name: &str, text: &str| -> Result<()> {
+            let path = bin.join(name);
+            fs::write(&path, text)?;
+            fs::set_permissions(path, fs::Permissions::from_mode(0o755))?;
+            Ok(())
+        };
+        script("corral", &stage.corral(asks, &limits.0)?)?;
         if let Some(said) = limits.1 {
-            let canter = bin.join("canter");
             let text = format!(
                 "#!/bin/sh\n[ \"$*\" = 'balance --json' ] || exit 1\nprintf '%s\\n' '{said}'\n"
             );
-            fs::write(&canter, text)?;
-            fs::set_permissions(&canter, fs::Permissions::from_mode(0o755))?;
+            script("canter", &text)?;
         }
+        // No system commands on PATH, even 'open' (view/links.rs) and 'ssh'. Record
+        // attempts here as the caller may suppress a failed command's error.
+        for program in ["open", "ssh", "ranch", "cairn"] {
+            script(
+                program,
+                r#"#!/bin/sh
+printf 'cannot run %s %s in shot\n' "${0##*/}" "$*" >> "$HOME/blocked"
+exit 1
+"#,
+            )?;
+        }
+        // kanban::delete_draft requires a successful check of this individual path on
+        // main before it calls NSFileManager. Listing the whole directory is read-only.
+        script(
+            "git",
+            r#"#!/bin/sh
+case "$*" in
+  *"ls-tree -z --name-only refs/heads/main -- docs/任务/"?*)
+    echo 'cannot move a draft to the system Trash in shot' >> "$HOME/blocked"
+    exit 1 ;;
+esac
+case "$PWD/" in
+  "$HOME/"*) ;;
+  *) [ "$*" = --version ] || { echo 'cannot run git outside the sample in shot' >> "$HOME/blocked"; exit 1; } ;;
+esac
+exec /usr/bin/git "$@"
+"#,
+        )?;
+        // Reading::start must open this as a writable file before creating any audio.
+        fs::create_dir_all(config::default_path().with_file_name("voice.lock"))?;
+        fs::write(stage.home.join("calls"), "")?;
+        fs::write(stage.home.join("blocked"), "")?;
         Ok(stage)
+    }
+
+    fn check(&self, cx: &mut HeadlessAppContext) -> Result<()> {
+        let blocked = fs::read_to_string(self.home.join("blocked"))?;
+        ensure!(blocked.is_empty(), "{}", blocked.trim());
+        let config = Config::load(&config::default_path())?;
+        ensure!(
+            !config.read_replies_aloud,
+            "cannot use the microphone or play audio in shot"
+        );
+        ensure!(
+            config.open_files_with.trim().is_empty(),
+            "cannot use an external file opener in shot"
+        );
+        ensure!(
+            cx.update(|cx| cx.read_from_clipboard().is_none()),
+            "cannot copy to the system clipboard in shot"
+        );
+        if let Some(reason) = cx.update(|cx| cx.try_global::<Blocked>().map(|b| b.0)) {
+            bail!(reason);
+        }
+        Ok(())
+    }
+
+    // Each call is argc followed by its arguments, NUL-separated so spaces, line
+    // breaks and empty arguments survive. Show the same grouping on the command line.
+    fn report(&self) -> Result<()> {
+        let calls = fs::read_to_string(self.home.join("calls"))?;
+        let mut fields = calls.split_terminator('\0');
+        while let Some(count) = fields.next() {
+            let args = fields.by_ref().take(count.parse()?);
+            println!("corral {}", shell_words::join(args));
+        }
+        Ok(())
     }
 
     fn repo(&self) -> PathBuf {
@@ -327,6 +524,7 @@ impl Stage {
             "user.email=sample@example.com",
         ];
         let output = Command::new("/usr/bin/git")
+            .env("PATH", "/usr/bin:/bin")
             .args(who)
             .args(args)
             .current_dir(self.repo())
@@ -384,11 +582,24 @@ impl Stage {
         Ok(format!(
             r#"#!/bin/sh
 case "$1 $2" in
+"ls "*|"status "*|"reply "*|"quota "*|"history "*|"read "*|"wait "*|"--version "*|"integration status") ;;
+*) printf '%s\0' "$#" "$@" >> "$HOME/calls" ;;
+esac
+case "$1 $2" in
 "ls "*) printf '%s\n' '{{"ok":true,"agents":[{}]}}' ;;
 {}
 "reply "*) echo '{{"ok":true,"text":"The icons are drawn and the tests pass.","at":{now}}}' ;;
 quota*) printf '%s\n' '{limits}' ;;
 "history --since") echo '{{"ok":true,"now":{now},"agents":[]}}' ;;
+"send "*) echo '{{"ok":true}}' ;;
+"attach paddock/main"|"attach paddock/icons"|"attach paddock/search")
+    printf '\033[1;32m%s\033[0m\r\n' "$2"
+    case "$2" in
+        paddock/main) printf 'Reviewing P1-1\r\nThe icons are drawn and the tests pass.\r\n' ;;
+        paddock/icons) printf 'Drawing the new icons\r\nRunning cargo test...\r\n' ;;
+        paddock/search) printf 'Search in the sidebar\r\nWaiting for your answer.\r\n' ;;
+    esac
+    exec /bin/cat ;;
 *) echo '{{"ok":false,"error":"sample","message":"not in the sample"}}'; exit 1 ;;
 esac
 "#,
@@ -434,8 +645,8 @@ fn shell(stage: &Stage) -> Result<String> {
     Ok(path.display().to_string())
 }
 
-/// Lets what runs beside the window go on for `time`, drawing it as it goes.
-fn go_on(cx: &mut HeadlessAppContext, window: AnyWindowHandle, time: Duration) -> Result<()> {
+/// A step may open a window or close the one the input went to.
+fn go_on(cx: &mut HeadlessAppContext, time: Duration) -> Result<()> {
     let began = Instant::now();
     let mut last = began;
     while began.elapsed() < time {
@@ -445,21 +656,172 @@ fn go_on(cx: &mut HeadlessAppContext, window: AnyWindowHandle, time: Duration) -
         cx.advance_clock(now - last);
         last = now;
         cx.run_until_parked();
-        cx.update_window(window, |_, window, _| window.refresh())?;
+        for handle in cx.update(|cx| cx.windows()) {
+            cx.update_window(handle, |_, window, _| window.refresh())?;
+        }
         cx.run_until_parked();
     }
     Ok(())
 }
 
+/// TestPlatform remembers explicit raises but doesn't raise new windows or restore the
+/// previous one on close. Keep the open windows in order, with the front one last.
+fn front(cx: &mut HeadlessAppContext, stack: &mut Vec<AnyWindowHandle>) -> Result<AnyWindowHandle> {
+    let (open, active) = cx.update(|cx| (cx.windows(), cx.active_window()));
+    stack.retain(|w| open.contains(w));
+    if let Some(active) = active.filter(|w| stack.contains(w)) {
+        stack.retain(|w| *w != active);
+        stack.push(active);
+    }
+    for window in open {
+        if !stack.contains(&window) {
+            stack.push(window);
+        }
+    }
+    let shown = *stack.last().context("no window left open")?;
+    if Some(shown) != active {
+        cx.update_window(shown, |_, window, _| window.activate_window())?;
+        cx.run_until_parked();
+    }
+    Ok(shown)
+}
+
+fn perform(cx: &mut HeadlessAppContext, shown: AnyWindowHandle, action: &Step) -> Result<()> {
+    let event = |cx: &mut HeadlessAppContext, input| -> Result<()> {
+        cx.update_window(shown, |_, window, cx| {
+            window.dispatch_event(input, cx);
+        })?;
+        cx.run_until_parked();
+        Ok(())
+    };
+    let (area, modifiers) =
+        cx.update_window(shown, |_, w, _| (w.viewport_size(), w.modifiers()))?;
+    let inside = |at: &Point<Pixels>| at.x < area.width && at.y < area.height;
+    let movement = |position, pressed_button| {
+        PlatformInput::MouseMove(MouseMoveEvent {
+            position,
+            pressed_button,
+            modifiers,
+        })
+    };
+    if let Step::Click(at) | Step::Drag(at, _) | Step::Move(at) | Step::Scroll(at, _) = action {
+        ensure!(
+            inside(at) && !matches!(action, Step::Drag(_, end) if !inside(end)),
+            "position outside the front window"
+        );
+        event(cx, movement(*at, None))?;
+    }
+    match action {
+        Step::Wait(time) => return go_on(cx, *time),
+        Step::Key(key) if key.key == "platform" => {
+            event(
+                cx,
+                PlatformInput::ModifiersChanged(ModifiersChangedEvent {
+                    modifiers: Modifiers::command(),
+                    ..Default::default()
+                }),
+            )?;
+        }
+        Step::Key(key) => {
+            ensure!(
+                !(key.modifiers.platform && matches!(key.key.as_str(), "c" | "v" | "x")),
+                "cannot use the system clipboard in shot"
+            );
+            cx.update_window(shown, |_, window, cx| -> Result<()> {
+                if window
+                    .context_stack()
+                    .iter()
+                    .any(|c| c.contains(menu::BROWSER))
+                    && (key.key == "enter" || key.modifiers.platform && key.key == "r")
+                {
+                    bail!("cannot load web pages in shot");
+                }
+                window.dispatch_keystroke(key.clone(), cx);
+                Ok(())
+            })??;
+        }
+        Step::Type(words) => {
+            // A single text commit, including spaces and non-Latin text. No clipboard.
+            let input = Keystroke {
+                key_char: Some(words.clone()),
+                ..Default::default()
+            };
+            let accepted =
+                cx.update_window(shown, |_, window, cx| window.dispatch_keystroke(input, cx))?;
+            ensure!(accepted, "no text input has focus");
+        }
+        Step::Move(_) => {}
+        Step::Scroll(at, dy) => {
+            event(
+                cx,
+                PlatformInput::ScrollWheel(ScrollWheelEvent {
+                    position: *at,
+                    delta: ScrollDelta::Pixels(point(px(0.0), px(*dy))),
+                    modifiers,
+                    ..Default::default()
+                }),
+            )?;
+        }
+        Step::Click(at) | Step::Drag(at, _) => {
+            if modifiers.platform {
+                // Terminal file links are checked off the UI thread on hover.
+                go_on(cx, Duration::from_millis(150))?;
+            }
+            event(
+                cx,
+                PlatformInput::MouseDown(MouseDownEvent {
+                    position: *at,
+                    click_count: 1,
+                    modifiers,
+                    ..Default::default()
+                }),
+            )?;
+            let end = if let Step::Drag(_, end) = action {
+                event(cx, movement((*at + *end) * 0.5, Some(MouseButton::Left)))?;
+                event(cx, movement(*end, Some(MouseButton::Left)))?;
+                *end
+            } else {
+                *at
+            };
+            event(
+                cx,
+                PlatformInput::MouseUp(MouseUpEvent {
+                    position: end,
+                    click_count: 1,
+                    modifiers,
+                    ..Default::default()
+                }),
+            )?;
+            if modifiers.platform {
+                event(cx, PlatformInput::ModifiersChanged(Default::default()))?;
+            }
+        }
+    }
+    go_on(cx, Duration::from_millis(500))
+}
+
+struct Blocked(&'static str);
+impl gpui::Global for Blocked {}
+
 fn main() -> Result<()> {
-    let ask = ask()?;
+    let ask = ask(std::env::args().skip(1))?;
     let stage = Stage::set(ask.look.as_deref(), &ask.asks, limits(&ask.limits)?)?;
-    let mut config = Config::parse(if ask.light {
-        "theme = \"lagoon-light\"\nmascot_enabled = false\n"
-    } else {
-        "theme = \"lagoon\"\nmascot_enabled = false\n"
-    })?;
-    config.ui_font_size = ask.ui_size.unwrap_or(config.ui_font_size);
+    let result = draw(&ask, &stage);
+    if !ask.steps.is_empty() {
+        stage.report()?;
+    }
+    result
+}
+
+fn draw(ask: &Ask, stage: &Stage) -> Result<()> {
+    let theme = if ask.light { "lagoon-light" } else { "lagoon" };
+    let mut text = format!("theme = \"{theme}\"\nmascot_enabled = false\n");
+    if let Some(px) = ask.ui_size {
+        text += &format!("ui_font_size = {px:?}\n");
+    }
+    // Settings reads the file again when a step changes something in it.
+    fs::write(config::default_path(), &text)?;
+    let mut config = Config::parse(&text)?;
     config.corral = stage.home.join("bin/corral").display().to_string();
     let options = Options {
         launch: Launch::Empty,
@@ -478,12 +840,12 @@ fn main() -> Result<()> {
         stats: false,
     };
     let new_shell = NewShell {
-        program: shell(&stage)?,
+        program: shell(stage)?,
         cwd: stage.repo().display().to_string(),
         instance: String::new(),
         ctl_problem: None,
     };
-    let saved = layout(&stage, &ask);
+    let saved = layout(stage, ask);
     let text = gpui_platform::current_platform(true).text_system();
     let mut cx = HeadlessAppContext::with_platform(
         text,
@@ -494,6 +856,19 @@ fn main() -> Result<()> {
         cx.set_global(UiFont::from_config(&config));
         cx.bind_keys(menu::bindings());
         cx.bind_keys(paddock::text_input::bindings());
+        cx.bind_keys(paddock::remote_agent_view::bindings());
+        cx.on_action(|_: &menu::OpenSettings, cx| cx.defer(windows::open_settings));
+        cx.on_action(|_: &menu::About, cx| cx.defer(windows::open_about));
+        cx.on_action(|_: &menu::NewAgent, cx| {
+            cx.defer(|cx| windows::open_new_agent(paddock::new_agent::Place::Current, cx))
+        });
+        cx.observe_new::<TerminalView>(|_, _, cx| {
+            cx.subscribe_self(|_, _: &OpenLink, cx| {
+                cx.set_global(Blocked("cannot open terminal links in shot"));
+            })
+            .detach();
+        })
+        .detach();
     });
     let theme = Theme::from_config(&config)?;
     let main = cx.open_window(size(px(ask.size.0), px(ask.size.1)), |window, cx| {
@@ -512,7 +887,7 @@ fn main() -> Result<()> {
     cx.update(|cx| windows::set_main(main, cx));
     let mut shown: AnyWindowHandle = main.into();
     // The agents, then Git of their directories, then the pictures (every 3 seconds).
-    go_on(&mut cx, shown, Duration::from_secs(8))?;
+    go_on(&mut cx, Duration::from_secs(8))?;
     let read = Instant::now();
     while ask.look.is_some()
         && cx.read_window(&main, |main, cx| main.read(cx).looks_waiting())? == 0
@@ -521,7 +896,7 @@ fn main() -> Result<()> {
             read.elapsed() < Duration::from_secs(30),
             "paddock did not find the pictures"
         );
-        go_on(&mut cx, shown, Duration::from_secs(1))?;
+        go_on(&mut cx, Duration::from_secs(1))?;
     }
     match ask.layer {
         Layer::None | Layer::Kanban => {}
@@ -547,7 +922,7 @@ fn main() -> Result<()> {
             shown = settings.context("Settings did not open")?;
         }
     }
-    go_on(&mut cx, shown, Duration::from_secs(3))?;
+    go_on(&mut cx, Duration::from_secs(3))?;
     let mut tall = None;
     if ask.layer == Layer::Menubar {
         let (look, width) = cx.update(|cx| {
@@ -556,34 +931,101 @@ fn main() -> Result<()> {
         })?;
         let most = px(ask.size.1);
         let panel = cx.open_window(size(px(width), most), |window, cx| {
-            cx.new(|cx| PanelView::new(look, most, window, cx))
+            let panel = cx.new(|cx| PanelView::new(look, most, window, cx));
+            if !ask.steps.is_empty() {
+                window.focus(&panel.read(cx).focus_handle(cx), cx);
+                cx.subscribe(&panel, |_, event: &PanelEvent, cx| {
+                    if matches!(
+                        event,
+                        PanelEvent::Go(_) | PanelEvent::Quit | PanelEvent::Close
+                    ) {
+                        cx.set_global(Blocked("the system menu bar is unavailable in shot"));
+                    }
+                })
+                .detach();
+            }
+            panel
         })?;
         shown = panel.into();
-        go_on(&mut cx, shown, Duration::from_secs(1))?;
+        go_on(&mut cx, Duration::from_secs(1))?;
         tall = cx.read_window(&panel, |panel, cx| panel.read(cx).height())?;
     }
     if let Some((x, y)) = ask.mouse {
-        let to = gpui::MouseMoveEvent {
-            position: gpui::point(px(x), px(y)),
+        let to = MouseMoveEvent {
+            position: point(px(x), px(y)),
             ..Default::default()
         };
         cx.update_window(shown, |_, window, cx| {
-            window.dispatch_event(gpui::PlatformInput::MouseMove(to), cx);
+            window.dispatch_event(PlatformInput::MouseMove(to), cx);
         })?;
-        go_on(&mut cx, shown, Duration::from_millis(300))?;
+        go_on(&mut cx, Duration::from_millis(300))?;
     }
+    if ask.steps.is_empty() {
+        let picture = capture(&mut cx, shown, tall)?;
+        picture.save(&ask.out)?;
+        println!(
+            "{} {}x{}",
+            ask.out.display(),
+            picture.width(),
+            picture.height()
+        );
+        return Ok(());
+    }
+    let layer = shown;
+    let mut stack = vec![main.into()];
+    let stem = ask
+        .out
+        .file_stem()
+        .context("expected an output file name")?
+        .to_string_lossy();
+    for (index, (text, action)) in ask.steps.iter().enumerate() {
+        let n = index + 1;
+        let path = ask.out.with_file_name(format!("{stem}-{n:02}.png"));
+        let run = || -> Result<()> {
+            shown = front(&mut cx, &mut stack)?;
+            perform(&mut cx, shown, action)?;
+            shown = front(&mut cx, &mut stack)?;
+            stage.check(&mut cx)?;
+            let picture = capture(&mut cx, shown, tall.filter(|_| shown == layer))?;
+            picture
+                .save(&path)
+                .with_context(|| format!("saving {}", path.display()))?;
+            if n == ask.steps.len() {
+                fs::copy(&path, &ask.out)
+                    .with_context(|| format!("saving {}", ask.out.display()))?;
+            }
+            Ok(())
+        };
+        // Some test-platform services (e.g. open_with_system) panic when requested.
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(run))
+            .map_err(|panic| {
+                let why = panic.downcast_ref::<String>().map(String::as_str)
+                    .or_else(|| panic.downcast_ref::<&str>().copied())
+                    .unwrap_or("unknown panic");
+                anyhow!("headless GPUI failed (system actions such as opening files are unavailable): {why}")
+            })
+            .flatten()
+            .with_context(|| format!("step {n} ({text:?})"))?;
+        let last = if n == ask.steps.len() {
+            format!(" (also {})", ask.out.display())
+        } else {
+            String::new()
+        };
+        println!("step {n} {text:?} -> {}{last}", path.display());
+    }
+    Ok(())
+}
+
+fn capture(
+    cx: &mut HeadlessAppContext,
+    shown: AnyWindowHandle,
+    tall: Option<Pixels>,
+) -> Result<image::RgbaImage> {
     let mut picture = cx.capture_screenshot(shown)?;
     if let Some(tall) = tall {
         // Two pixels to the point.
         let tall = (2.0 * f32::from(tall)) as u32;
         picture = image::imageops::crop_imm(&picture, 0, 0, picture.width(), tall).to_image();
     }
-    picture.save(&ask.out)?;
-    println!(
-        "{} {}x{}",
-        ask.out.display(),
-        picture.width(),
-        picture.height()
-    );
-    Ok(())
+    Ok(picture)
 }
