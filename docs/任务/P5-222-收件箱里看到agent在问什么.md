@@ -43,7 +43,7 @@ Last reply · 6m ago
 - `app/src/inbox.rs` 的 `line`、`composer`；`app/src/window_inbox.rs` 的 `Reading`、`inbox_showing`、`inbox_reply`；`app/src/overview.rs` 的 `questions`、`Ask`；`app/src/window_overview.rs` 的 `command_lines`；`app/src/corral.rs` 的 `Questions`、`Command`。
 
 ## 在哪里干活
-- worktree：`/Users/firegnu/Developer/personal_projs/paddock-worktrees/p5-222-inbox-asks`，分支 `p5-222-inbox-asks`（派活时从 main 建）。
+- worktree：`/Users/firegnu/Developer/personal_projs/paddock-worktrees/p5-222-inbox-asks`，分支 `p5-222-inbox-asks`（已从 main 建好）。
 - 编译目录：`CARGO_TARGET_DIR=$HOME/Developer/personal_projs/paddock-worktrees/.target/p5-222-inbox-asks`，在 `app/` 下跑 cargo。
 
 ## 要做的
