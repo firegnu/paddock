@@ -37,6 +37,8 @@ pub struct Config {
     pub mascot_enabled: bool,
     /// Which pet: `clawd`, `cat` or `capybara`.
     pub mascot: crate::pet::Pet,
+    /// Whether paddock has its icon in the menu bar, with how many agents need the user (P5-217).
+    pub menu_bar_icon: bool,
     /// How often corral is asked about the agents, in milliseconds.
     pub refresh_ms: u64,
     /// The corral program; `--corral` overrides it for one run.
@@ -215,6 +217,7 @@ impl Default for Config {
             line_height: 1.3,
             mascot_enabled: true,
             mascot: crate::pet::Pet::Clawd,
+            menu_bar_icon: true,
             refresh_ms: 1000,
             corral: "corral".into(),
             read_replies_aloud: false,

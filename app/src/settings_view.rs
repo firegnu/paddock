@@ -220,7 +220,10 @@ fn percent_at(x: f32, left: f32, width: f32) -> u8 {
 
 /// General's settings by heading, in display order.
 const GENERAL: [(&str, &[&str]); 4] = [
-    ("Interface", &["ui_font", "ui_font_size", "sidebar_width"]),
+    (
+        "Interface",
+        &["ui_font", "ui_font_size", "sidebar_width", "menu_bar_icon"],
+    ),
     (
         "Translucency",
         &["sidebar_opacity", "frame_opacity", "material_opacity"],

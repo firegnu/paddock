@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="556" height="556" viewBox="234 232 556 556">
+  <!-- The menu bar's: the stirrup of `paddock-small.svg` alone, without the square. Only its shape
+       counts: the menu bar gives it its colour. -->
+  <path fill="#000000" fill-rule="evenodd" d="
+    M512 240 C572 240 604 274 608 320 C686 372 744 470 762 590 Q770 650 766 718 Q762 780 706 780 L318 780 Q262 780 258 718 Q254 650 262 590 C280 470 338 372 416 320 C420 274 452 240 512 240 Z
+    M512 384 C440 384 398 452 382 526 Q372 590 372 664 L652 664 Q652 590 642 526 C626 452 584 384 512 384 Z"/>
+</svg>

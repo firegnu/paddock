@@ -767,15 +767,30 @@ impl PaddockWindow {
             return;
         };
         open.wanted = wanted.clone();
-        open.reading = Some(cx.spawn(async move |this, cx| {
+        open.reading = Some(Self::read_titles(wanted, cx));
+    }
+
+    /// The same for the menu bar's panel while it is open (P5-217).
+    pub(super) fn read_menubar_titles(&mut self, cx: &mut Context<Self>) {
+        let wanted = overview::wanted(self.local_sidebar().read(cx).panel());
+        let last = self.menubar_titles.as_ref();
+        if last.is_none_or(|(last, _)| *last != wanted) {
+            let reading = Self::read_titles(wanted.clone(), cx);
+            self.menubar_titles = Some((wanted, reading));
+        }
+    }
+
+    fn read_titles(wanted: Wanted, cx: &mut Context<Self>) -> Task<()> {
+        cx.spawn(async move |this, cx| {
             let read = cx.background_spawn(async move { overview::read_files(&wanted) });
             let files: Files = read.await;
             this.update(cx, |this, cx| {
                 this.task_files = files;
+                this.tell_menubar(cx);
                 cx.notify();
             })
             .ok();
-        }));
+        })
     }
 
     /// Reads what each machine's agents have done, off the UI thread: as the page opens, every
@@ -878,7 +893,7 @@ impl PaddockWindow {
     }
 
     /// What the page says now.
-    fn overview_page(&self, cx: &gpui::App) -> Page {
+    pub(super) fn overview_page(&self, cx: &gpui::App) -> Page {
         let past = |machine: Option<&str>| {
             let open = self.overview.as_ref()?;
             open.pasts.get(&machine.map(str::to_owned))?.past.as_ref()
