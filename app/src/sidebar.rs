@@ -251,8 +251,8 @@ const CHEVRON: f32 = 9.0;
 /// words.
 const HEADING_Y: f32 = 4.0;
 /// A working agent's spinner, drawn as a mask: the faint track and the arc that turns.
-const SPIN_TRACK: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12"><circle cx="6" cy="6" r="4.5" fill="none" stroke="#000" stroke-width="2"/></svg>"##;
-const SPIN_ARC: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12"><path d="M6 1.5a4.5 4.5 0 0 1 4.5 4.5" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round"/></svg>"##;
+pub(crate) const SPIN_TRACK: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12"><circle cx="6" cy="6" r="4.5" fill="none" stroke="#000" stroke-width="2"/></svg>"##;
+pub(crate) const SPIN_ARC: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12"><path d="M6 1.5a4.5 4.5 0 0 1 4.5 4.5" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round"/></svg>"##;
 /// The strip's own line icons for This Mac and another machine (P5-192).
 const THIS_MAC: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 14"><rect x="2.5" y="2" width="11" height="7.5" rx="1.3" fill="none" stroke="#000" stroke-width="1.3"/><path d="M1 11.5H15" fill="none" stroke="#000" stroke-width="1.3" stroke-linecap="round"/></svg>"##;
 const OTHER_MACHINE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 14"><rect x="2" y="1.5" width="12" height="4.5" rx="1.2" fill="none" stroke="#000" stroke-width="1.2"/><rect x="2" y="8" width="12" height="4.5" rx="1.2" fill="none" stroke="#000" stroke-width="1.2"/><circle cx="4.6" cy="3.75" r="0.8" fill="#000"/><circle cx="4.6" cy="10.25" r="0.8" fill="#000"/></svg>"##;
@@ -700,6 +700,8 @@ pub struct Sidebar {
     /// This machine is the one on show: its active pane's agent is what the user sees, and a
     /// new reply there is read. Another machine's, waiting, reads nothing (DESIGN §13 P5-90).
     on_show: bool,
+    /// The Overview lies over the panes: a reply there is not seen (P5-216).
+    covered: bool,
     /// Every agent open in this window's panes.
     here: Vec<String>,
     /// Written `~` in directories.
@@ -829,6 +831,7 @@ impl Sidebar {
             machines: Vec::new(),
             selected: None,
             on_show,
+            covered: false,
             here: Vec::new(),
             note: None,
             collapsed: false,
@@ -901,6 +904,11 @@ impl Sidebar {
         if !on_show && self.note.as_ref().is_some_and(|note| note.offer.is_some()) {
             self.note = None;
         }
+    }
+
+    /// Whether the Overview lies over the window (P5-216).
+    pub fn set_covered(&mut self, covered: bool) {
+        self.covered = covered;
     }
 
     /// Collapsed to the strip, or expanded.
@@ -2199,7 +2207,7 @@ impl Sidebar {
                 self.read_at = Some(now);
                 self.listed_at = Some(began);
             }
-            let looking = looking_at(self.selected.as_deref(), self.on_show);
+            let looking = looking_at(self.selected.as_deref(), self.on_show && !self.covered);
             if let Ok(agents) = &update
                 && let Some(voice) = crate::voice_ui::reading(cx)
             {

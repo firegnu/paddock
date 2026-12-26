@@ -114,6 +114,8 @@ pub enum Icon {
     Chat,
     /// A sound wave: Settings' Voice (P5-205a).
     Voice,
+    /// A node over three, a line to each: the title bar's Overview (P5-216).
+    Overview,
 }
 
 /// How far an icon's parts are from where they rest, for its hover motion (`motion.rs`), in the
@@ -306,6 +308,26 @@ fn shapes(icon: Icon, pose: Pose, bounds: Bounds<Pixels>, scale: f32) -> Vec<Pat
             plus.move_to(at(2.5, 7.0));
             plus.line_to(at(11.5, 7.0));
             vec![plus]
+        }
+        Icon::Overview => {
+            let mut lines = stroke();
+            lines.move_to(at(7.0, 4.75));
+            lines.line_to(at(7.0, 9.25));
+            lines.move_to(at(2.75, 9.25));
+            lines.line_to(at(2.75, 7.0));
+            lines.line_to(at(11.25, 7.0));
+            lines.line_to(at(11.25, 9.25));
+            let mut nodes = stroke();
+            rounded_rect(&mut nodes, at(5.25, 1.5), at(8.75, 4.75), scale);
+            for x in [2.75, 7.0, 11.25] {
+                rounded_rect(
+                    &mut nodes,
+                    at(x - 1.4, 9.25),
+                    at(x + 1.4, 12.25),
+                    0.9 * scale,
+                );
+            }
+            vec![lines, nodes]
         }
         Icon::Split => {
             let by = match pose {

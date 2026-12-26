@@ -54,6 +54,65 @@ pub struct Agent {
     /// What its pen can do, from `corral status` (ranch R57b: `steer`); empty from `corral ls` and
     /// an older corral.
     pub capabilities: serde_json::Map<String, Value>,
+    /// The agent that ran `corral start` for it (ranch R60); none when a person did, or from an
+    /// older corral.
+    #[serde(deserialize_with = "known")]
+    pub started_by: Option<StartedBy>,
+    /// What it asks while it waits, from `corral status`.
+    #[serde(deserialize_with = "known")]
+    pub questions: Option<Questions>,
+    /// The shell command it wants approved while it waits, from `corral status`.
+    #[serde(deserialize_with = "known")]
+    pub command: Option<Command>,
+}
+
+/// Who started an agent. corral gives its instance too, which paddock has no use for: a controller
+/// started again keeps its agents (DESIGN §13 P5-216).
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct StartedBy {
+    pub name: String,
+}
+
+/// The questions an agent asks, as much of them as corral kept.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct Questions {
+    pub items: Vec<Question>,
+    /// corral cut them short.
+    #[serde(default)]
+    pub truncated: bool,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Question {
+    pub header: String,
+    pub question: String,
+    pub options: Vec<Choice>,
+}
+
+/// An answer a question offers.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct Choice {
+    pub label: String,
+}
+
+/// A shell command waiting for approval, as much of it as corral kept.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct Command {
+    pub text: String,
+    /// corral cut it short.
+    #[serde(default)]
+    pub truncated: bool,
+}
+
+/// A field for show only: `null`, or a shape paddock does not know, is as if it were left out, and
+/// never makes the whole answer unreadable.
+fn known<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    Ok(serde_json::from_value(Value::deserialize(deserializer)?).ok())
 }
 
 /// A field that is there, `null` or not: told apart from one left out, which `#[serde(default)]`

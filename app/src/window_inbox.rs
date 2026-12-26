@@ -160,7 +160,7 @@ struct Reading {
 
 impl PaddockWindow {
     /// The machine named `machine` (`None` for this Mac): its place among the seats.
-    fn machine_seat(&self, machine: Option<&str>) -> Option<usize> {
+    pub(super) fn machine_seat(&self, machine: Option<&str>) -> Option<usize> {
         match machine {
             None => Some(0),
             Some(name) => self.machines.seat_of(name),

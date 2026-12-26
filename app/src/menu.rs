@@ -55,6 +55,8 @@ actions!(
         CreateAgent,
         /// Open or close the Inbox, the bell's panel (the Attention list before P5-87).
         ShowAttention,
+        /// Open or close the Overview of every agent, over the window (P5-216).
+        ShowOverview,
         MuteMicrophone,
         /// Show the voice hub, kept off the list while the ear stands for it (P5-209).
         ShowVoiceHub,
@@ -173,6 +175,7 @@ pub fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("cmd-w", CloseWindow, Some(crate::about::CONTEXT)),
         KeyBinding::new("cmd-shift-n", NewAgent, None),
         KeyBinding::new("cmd-shift-a", ShowAttention, None),
+        KeyBinding::new("cmd-shift-o", ShowOverview, None),
         KeyBinding::new("cmd-b", ToggleSidebar, None),
         KeyBinding::new("alt-cmd-b", ToggleRightSidebar, None),
         KeyBinding::new("cmd-p", Search, None),
@@ -333,6 +336,8 @@ pub fn menus(fold: bool, by_name: bool, collapsed: bool, right_open: bool) -> Ve
         Menu::new("Window").items([
             MenuItem::action("Minimize", Minimize),
             MenuItem::action("Zoom", Zoom),
+            MenuItem::separator(),
+            MenuItem::action("Overview", ShowOverview),
             MenuItem::separator(),
             MenuItem::action("Next Tab", NextTab),
             MenuItem::action("Previous Tab", PreviousTab),

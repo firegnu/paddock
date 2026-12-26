@@ -57,6 +57,7 @@ pub mod models;
 pub mod motion;
 pub mod new_agent;
 pub mod new_agent_view;
+pub mod overview;
 pub mod palette;
 pub mod pause;
 pub mod pet;
