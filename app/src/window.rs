@@ -8505,6 +8505,161 @@ esac
         });
     }
 
+    /// Over a waiting agent's last reply the Inbox shows what it asks: every question, or the
+    /// command to its twelfth line, a long line's folds counted; and the way to its pane stays in
+    /// the panel however much that is and however small the window (P5-222). An agent whose corral
+    /// says neither has none of it, nor has one that no longer waits. In a child process, as the
+    /// tests above.
+    #[gpui::test]
+    fn the_inbox_shows_what_is_asked_and_keeps_the_way_to_the_pane(cx: &mut gpui::TestAppContext) {
+        const CHILD: &str = "PADDOCK_INBOX_ASKS_TEST";
+        if std::env::var_os(CHILD).is_none() {
+            use std::os::unix::fs::PermissionsExt;
+            let dir =
+                std::env::temp_dir().join(format!("paddock-inbox-asks-{}", std::process::id()));
+            std::fs::create_dir(&dir).unwrap();
+            let long: Vec<String> = (1..=40).map(|n| format!("echo {n}")).collect();
+            let options = serde_json::json!([{"label": "One"}, {"label": "Another"}]);
+            let words = "Where should it sit, and why there? ".repeat(40);
+            let item = serde_json::json!({"header": "Orb", "question": words, "options": options});
+            let command =
+                |text: String| serde_json::json!({"command": {"text": text, "truncated": true}});
+            for (name, more) in [
+                ("lines", command(long.join("\n"))),
+                ("wide", command("word ".repeat(600))),
+                ("short", command("cargo test".into())),
+                (
+                    "many",
+                    serde_json::json!({"questions": {"items": [&item, &item, &item]}}),
+                ),
+                ("none", serde_json::json!({})),
+            ] {
+                let mut status =
+                    serde_json::json!({"ok": true, "kind": "claude", "state": "blocked"});
+                for (key, value) in more.as_object().unwrap() {
+                    status[key] = value.clone();
+                }
+                std::fs::write(dir.join(name), status.to_string()).unwrap();
+            }
+            let corral = dir.join("corral");
+            std::fs::write(
+                &corral,
+                r#"#!/bin/sh
+case "$1 $2" in
+"ls "*) echo '{"ok":true,"agents":[{"name":"p/lines"},{"name":"p/wide"},{"name":"p/short"},{"name":"p/many"},{"name":"p/none"}]}' ;;
+"status "*) cat "$HOME/${2#p/}" ;;
+*) echo '{"ok":true}' ;;
+esac
+"#,
+            )
+            .unwrap();
+            std::fs::set_permissions(&corral, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let result = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "window::tests::the_inbox_shows_what_is_asked_and_keeps_the_way_to_the_pane",
+                    "--nocapture",
+                ])
+                .env(CHILD, &corral)
+                .env("HOME", &dir)
+                .env("XDG_STATE_HOME", dir.join("state"))
+                .env("PATH", format!("{}:/usr/bin:/bin", dir.display()))
+                .current_dir(&dir)
+                .output()
+                .unwrap();
+            std::fs::remove_dir_all(&dir).unwrap();
+            assert!(
+                result.status.success(),
+                "{}\n{}",
+                String::from_utf8_lossy(&result.stdout),
+                String::from_utf8_lossy(&result.stderr),
+            );
+            return;
+        }
+        cx.update(|cx| cx.bind_keys(menu::bindings()));
+        let config = Config {
+            mascot_enabled: false,
+            ..Config::default()
+        };
+        let options = Options {
+            corral: std::env::var(CHILD).unwrap(),
+            ..crate::view::tests::shell_options()
+        };
+        let (root, cx) = cx.add_window_view(|window, cx| {
+            PaddockWindow::new(
+                &config,
+                Theme::from_config(&config).unwrap(),
+                options,
+                NewShell {
+                    program: "/bin/cat".into(),
+                    cwd: "/".into(),
+                    instance: String::new(),
+                    ctl_problem: None,
+                },
+                (Store::skip(None), None),
+                window,
+                cx,
+            )
+        });
+        // corral is read on a thread of its own.
+        let until = |cx: &mut gpui::VisualTestContext, state: &str, count: usize| {
+            let began = Instant::now();
+            while root.read_with(cx, |root, cx| {
+                let agents = &root.sidebar.read(cx).panel().agents;
+                let of = agents.iter().filter(|a| a.state.as_deref() == Some(state));
+                of.count() < count
+            }) {
+                assert!(began.elapsed() < Duration::from_secs(20), "never {state}");
+                std::thread::sleep(Duration::from_millis(20));
+                cx.executor().advance_clock(Duration::from_millis(100));
+                cx.run_until_parked();
+            }
+        };
+        until(cx, "blocked", 5);
+        cx.simulate_keystrokes("cmd-shift-a");
+        let select = |cx: &mut gpui::VisualTestContext, name: &str| {
+            root.update_in(cx, |root, window, cx| {
+                root.select_in_inbox(name, window, cx)
+            });
+            cx.run_until_parked();
+        };
+        let there =
+            |cx: &mut gpui::VisualTestContext, what: &'static str| cx.debug_bounds(what).is_some();
+        for (wide, high) in [(1440.0, 900.0), (700.0, 480.0), (480.0, 340.0)] {
+            cx.simulate_resize(size(px(wide), px(high)));
+            for name in ["p/lines", "p/wide", "p/short", "p/many"] {
+                select(cx, name);
+                let panel = cx.debug_bounds("inbox").expect("the panel");
+                let button = cx.debug_bounds("inbox-open-prompt").expect("the button");
+                let case = format!("{name} at {wide}x{high}: {button:?} in {panel:?}");
+                assert!(panel.contains(&button.origin), "{case}");
+                assert!(panel.contains(&button.bottom_right()), "{case}");
+                assert!(button.size.height >= px(20.0), "{case}");
+                assert!(there(cx, "inbox-asked"), "{case}");
+            }
+            select(cx, "p/lines");
+            assert!(there(cx, "inbox-command-11") && !there(cx, "inbox-command-12"));
+            assert!(there(cx, "inbox-command-more"));
+            select(cx, "p/wide");
+            assert!(there(cx, "inbox-command-11") && !there(cx, "inbox-command-12"));
+            assert!(there(cx, "inbox-command-more"));
+            select(cx, "p/short");
+            assert!(there(cx, "inbox-command-0") && !there(cx, "inbox-command-1"));
+            assert!(!there(cx, "inbox-command-more"));
+            select(cx, "p/many");
+            assert!(there(cx, "inbox-question-2") && !there(cx, "inbox-command-0"));
+            select(cx, "p/none");
+            assert!(!there(cx, "inbox-asked") && there(cx, "inbox-open-prompt"));
+        }
+        // Answered in its pane, it works on: nothing is asked any more.
+        select(cx, "p/short");
+        let file = std::path::Path::new(&std::env::var("HOME").unwrap()).join("short");
+        let said = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(&file, said.replace("blocked", "working")).unwrap();
+        until(cx, "working", 1);
+        assert!(!there(cx, "inbox-asked") && !there(cx, "inbox-open-prompt"));
+    }
+
     /// Under the Overview nothing is drawn once it is all there, but a pane that never was
     /// (P5-206); closing, all is back at once. In a child process, as the test above.
     #[gpui::test]

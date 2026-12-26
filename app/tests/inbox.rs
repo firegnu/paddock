@@ -642,3 +642,58 @@ fn what_the_kanban_loop_says_has_rows_of_its_own_while_it_says_it() {
         Some(finished)
     );
 }
+
+/// What a waiting agent asks is on its row (P5-222): the question's words or the command, in one
+/// line; without either, what the row always said; and once it no longer waits, nothing of it.
+#[test]
+fn a_waiting_row_says_what_its_agent_asks() {
+    let line = |state: &str, more: serde_json::Value| {
+        let mut json = serde_json::json!({"name": "p/dev", "instance": "1", "state": state});
+        for (key, value) in more.as_object().unwrap() {
+            json[key] = value.clone();
+        }
+        let mut panel = Panel::default();
+        panel.absorb(vec![serde_json::from_value(json).unwrap()], None, 10.0);
+        let row = Row {
+            group: Group::Needs,
+            agent: Some("p/dev".into()),
+            machine: None,
+            notice: None,
+        };
+        let line = inbox::line(&panel, &row, None, None, 10.0);
+        (line.text, line.tone)
+    };
+    let waits = |text: &str| (text.to_owned(), inbox::Tone::Waiting);
+    let question = serde_json::json!({"questions": {"items": [
+        {"header": "Orb", "question": "Where should\nthe orb sit?", "options": [{"label": "Here"}]},
+        {"header": "Size", "question": "How large?", "options": []},
+    ]}});
+    let command = |text: &str, truncated: bool| serde_json::json!({"command": {"text": text, "truncated": truncated}});
+    assert_eq!(
+        line("blocked", question.clone()),
+        waits("Where should the orb sit?")
+    );
+    assert_eq!(
+        line(
+            "blocked",
+            command("cargo test \\\n  --all-targets\n", false)
+        ),
+        waits("Wants to run cargo test \\ --all-targets")
+    );
+    assert_eq!(
+        line("blocked", command("cat <<END", true)),
+        waits("Wants to run cat <<END…")
+    );
+    for nothing in [
+        serde_json::json!({}),
+        serde_json::json!({"questions": null, "command": null}),
+        serde_json::json!({"questions": {"items": []}}),
+        serde_json::json!({"questions": "?", "command": 3}),
+    ] {
+        assert_eq!(line("blocked", nothing), waits("Waiting for input"));
+    }
+    assert_eq!(
+        line("working", question),
+        ("Working".to_owned(), inbox::Tone::Working)
+    );
+}

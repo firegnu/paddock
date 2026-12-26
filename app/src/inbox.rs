@@ -8,7 +8,7 @@ use crate::{
     attention::{self, Item},
     corral::{Agent, Refused, Role},
     markdown::{self, Block},
-    search,
+    overview, search,
 };
 
 /// The list's groups, the most urgent first.
@@ -462,7 +462,10 @@ pub fn line(
         return say("No longer running", Tone::Quiet);
     };
     match status(panel, a, sent, now) {
-        Status::Waiting => say("Waiting for input", Tone::Waiting),
+        Status::Waiting => match overview::asked(a) {
+            Some(asked) => say(&asked.line, Tone::Waiting),
+            None => say("Waiting for input", Tone::Waiting),
+        },
         Status::Error | Status::Failed => match attention::problem(a) {
             Some(problem) => say(&problem, Tone::Problem),
             None => say("Error", Tone::Problem),
