@@ -39,7 +39,7 @@ button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 
 /* needs you */
 .needs{display:flex;gap:12px;flex-shrink:0}
-.ask{flex:1;max-width:680px;background:linear-gradient(180deg,rgba(224,189,112,.15),rgba(224,189,112,.07));border:1px solid rgba(224,189,112,.42);border-radius:14px;padding:13px 16px 14px}
+.ask{flex:1;max-width:calc(50% - 6px);background:linear-gradient(180deg,rgba(224,189,112,.15),rgba(224,189,112,.07));border:1px solid rgba(224,189,112,.42);border-radius:14px;padding:13px 16px 14px}
 .ask .who{display:flex;align-items:center;gap:8px;color:var(--wait);font-weight:600}
 .ask .who em{margin-left:auto;font-style:normal;font-weight:500;font-variant-numeric:tabular-nums}
 .ask .q{font-size:15px;color:var(--bright);margin:7px 0 10px}
@@ -115,26 +115,22 @@ button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .chip{display:flex;align-items:center;gap:8px;border:1px solid var(--rule);background:rgba(16,29,28,.8);border-radius:9px;padding:5px 11px;color:var(--dim)}
 .chip b{font-weight:600;color:var(--text)}.chip:hover{border-color:var(--dimmer)}
 
-/* B: map */
-.map{flex:1;min-height:0;position:relative}
-.map svg{width:100%;height:100%;display:block}
-.map text{font-family:inherit}
-.flow{stroke-dasharray:3 9;animation:flow 1s linear infinite}
 @keyframes flow{to{stroke-dashoffset:-12}}
-.ring{animation:turn 2.4s linear infinite;transform-box:fill-box;transform-origin:center}
-@keyframes turn{to{transform:rotate(1turn)}}
-.halo{animation:halo 1.8s ease-in-out infinite}
-@keyframes halo{0%,100%{opacity:.12}50%{opacity:.4}}
 @media (prefers-reduced-motion:reduce){*{animation:none!important}}
+#box{margin:0 auto 28px}
+.win{margin:0;transform-origin:0 0}
+.repo.rest{background:rgba(20,37,36,.42)}
+.repo.rest .lead,.repo.rest .kids,.repo.rest .wires{opacity:.84}
+.repo.rest:hover .lead,.repo.rest:hover .kids{opacity:1}
 </style>
 </head>
 <body>
 <div class="mock">
-  <span>Layout</span><div class="seg" id="lay"></div>
+  <span>Window</span><div class="seg" id="siz"></div>
   <span>Scene</span><div class="seg" id="scn"></div>
   <span>Sample data</span>
 </div>
-<main class="win" id="win"></main>
+<div id="box"><main class="win" id="win"></main></div>
 
 <script>
 const S={
@@ -202,10 +198,21 @@ const S={
       {who:"C38 · cairn",t:"1m",q:"Wants to run",c:"cargo test summarize"}],
     idle:[["global-mesh","1h"],["docs-site","3d"]], remote:[["work","web/main","8m"],["work","web/w-12","5m"],["idle","web/test-1","1h"]] }
 };
+// the user's own screen on 12-26: four agents, all of them idle
+S.now={ repos:[
+    {n:"global-mesh",s:"idle",t:"4m",now:"Mesh setup notes",sub:"Notes are up to date.",kind:"Claude",kids:[]},
+    {n:"paddock",s:"idle",t:"2m",now:"Overview page",sub:"Installed. Quit paddock and open it again to see it.",kind:"Claude",kids:[
+      {id:"P5-216",ti:"Overview page",s:"idle",t:"14m",kind:"Claude",act:"The Overview is done and committed on its branch."}]},
+    {n:"ranch",s:"idle",t:"28s",now:"Record who started an agent",sub:"R60 is deployed.",kind:"Claude",kids:[]}],
+  asks:[], idle:[], remote:[] };
+// a repository is a block as long as an agent runs in it, idle or not; blocks go by name
+const SAID={cairn:"Summaries caught up.",rein:"Reminders shipped.",pasture:"Import is split.",ranch:"R60 is deployed.",canter:"Resume works after a restart.","paddock-voice":"Two approaches compared.","global-mesh":"Notes are up to date.","docs-site":"Pages rebuilt."};
+Object.values(S).forEach(d=>{d.repos.push(...d.idle.map(([n,t])=>({n,s:"idle",t,now:"",sub:SAID[n]||"No reply yet",kind:"Claude",kids:[]})));d.idle=[];
+  d.repos.sort((a,b)=>a.n.localeCompare(b.n));});
 const C={work:"#7fa8f0",wait:"#e0bd70",idle:"#93c79a",quiet:"#e39e72",err:"#ec7f7a",reply:"#c38ae8"};
 const W={work:"Working",wait:"Needs you",idle:"Idle",quiet:"No output",err:"Error",reply:"New reply"};
 const crown='<svg class="crown" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" aria-label="Controller" role="img"><path d="M2.5 12.5h11l1-7.5-3.6 2.6L8 3.5 5.100 7.600 1.5 5z"/></svg>';
-let lay="A",scene="needs";
+let size="you",scene="now";
 
 // every agent once: its state, the row it is drawn in, and its name
 function counts(d){const all=[...d.repos.flatMap((r,i)=>[{s:r.s,k:"r"+i,l:r.n},...r.kids.map((k,j)=>({s:k.s,k:`r${i}k${j}`,l:k.id+" "+k.ti}))]),
@@ -220,20 +227,19 @@ function head(d){const c=counts(d),ord=["wait","err","quiet","work","reply","idl
 function needs(d){if(d.asks.length>2)return `<div class="lines">${d.asks.map(a=>`<button class="line ${a.e?"bad":""}"><i class="m ${a.e?"err":"wait"}"></i><span class="w">${a.who}</span><span class="qq">${a.q}</span>${a.c?`<code>${a.c}</code>`:""}<span class="tt">${a.t}</span><span class="go" style="margin-left:4px">Open pane</span></button>`).join("")}</div>`;
   return d.asks.length?`<div class="needs">${d.asks.map(a=>`<section class="ask ${a.e?"bad":""}"><div class="who"><i class="m ${a.e?"err":"wait"}"></i>${a.who}<em>${a.t}</em></div><div class="q">${a.q}</div><div class="opts">${a.c?`<code>${a.c}</code>`:a.o.map(o=>`<span>${o}</span>`).join("")}<button class="go">Open pane</button></div></section>`).join("")}</div>`
   :`<div class="calm"><i></i>Nobody is waiting for you.</div>`;}
-function foot(d){return `<div class="foot"><div class="row"><label>Idle repositories</label>${d.idle.map(([n,t],i)=>`<button class="chip" data-k="i${i}"><b>${n}</b>${t}</button>`).join("")}</div>
-  ${d.remote.length?`<div class="row"><label>Remote · linux-box</label>${d.remote.map(([s,n,t],i)=>`<button class="chip" data-k="m${i}"><i class="m ${s}"></i><b>${n}</b>${t}</button>`).join("")}</div>`:""}</div>`;}
+function foot(d){return d.remote.length?`<div class="foot"><div class="row"><label>Remote · linux-box</label>${d.remote.map(([s,n,t],i)=>`<button class="chip" data-k="m${i}"><i class="m ${s}"></i><b>${n}</b>${t}</button>`).join("")}</div></div>`:"";}
 function block(r,i){const has=s=>[r,...r.kids].some(x=>x.s==s);
-  return `<article class="repo ${has("wait")?"hot":has("err")?"hurt":""}">
-  <button class="lead" data-k="r${i}"><div class="l1">${crown}<h2>${r.n}</h2><span class="kind">${r.kind}</span><span class="st c-${r.s}"><i class="m ${r.s}"></i>${W[r.s]} ${r.t}</span></div><div class="now">${r.now}</div><div class="sub">${r.sub}</div></button>
+  return `<article class="repo ${has("wait")?"hot":has("err")?"hurt":[r,...r.kids].every(x=>x.s=="idle")?"rest":""}">
+  <button class="lead" data-k="r${i}"><div class="l1">${crown}<h2>${r.n}</h2><span class="kind">${r.kind}</span><span class="st c-${r.s}"><i class="m ${r.s}"></i>${W[r.s]} ${r.t}</span></div>${r.now?`<div class="now">${r.now}</div>`:""}<div class="sub">${r.sub}</div></button>
   ${r.kids.length?`<div class="kids">${r.kids.map((k,j)=>`<div class="kid" tabindex="0" data-k="r${i}k${j}" data-s="${k.s}"><div class="k1"><i class="m ${k.s}"></i><span class="id">${k.id}</span><span class="ti">${k.ti}</span><span class="rest"><span class="kind">${k.kind}</span><span class="tm c-${k.s}">${k.t}</span></span><span class="acts"><button>Open pane</button><button>Task file</button></span></div><div class="k2">${k.act}</div></div>`).join("")}</div>`:""}</article>`;}
 // blocks keep their order whatever happens in them; each goes to the column that is shortest so far
 function blocks(d){const cols=[[],[],[]],h=[0,0,0];
   d.repos.forEach((r,i)=>{const c=h.indexOf(Math.min(...h));cols[c].push(block(r,i));h[c]+=110+r.kids.length*53;});
   return `<div class="scroll"><div class="blocks">${cols.map(c=>`<div class="col">${c.join("")}</div>`).join("")}</div></div>`;}
 // the line from a controller's crown to each agent it started; it runs while that agent works
-function wire(){document.querySelectorAll(".repo").forEach(el=>{const kids=[...el.querySelectorAll(".kid")];if(!kids.length)return;
-  const o=el.getBoundingClientRect(),c=el.querySelector(".crown").getBoundingClientRect(),x=c.left+c.width/2-o.left-el.clientLeft,y0=c.bottom-o.top+4,r=10;
-  const p=kids.map(k=>{const m=k.querySelector(".m").getBoundingClientRect();return {s:k.dataset.s,k:k.dataset.k,y:m.top+m.height/2-o.top-el.clientTop,x:m.left-o.left-el.clientLeft-5};});
+function wire(z){const box=e=>{const b=e.getBoundingClientRect();return {left:b.left/z,top:b.top/z,bottom:b.bottom/z,width:b.width/z,height:b.height/z}};document.querySelectorAll(".repo").forEach(el=>{const kids=[...el.querySelectorAll(".kid")];if(!kids.length)return;
+  const o=box(el),c=box(el.querySelector(".crown")),x=c.left+c.width/2-o.left-el.clientLeft,y0=c.bottom-o.top+4,r=10;
+  const p=kids.map(k=>{const m=box(k.querySelector(".m"));return {s:k.dataset.s,k:k.dataset.k,y:m.top+m.height/2-o.top-el.clientTop,x:m.left-o.left-el.clientLeft-5};});
   const arm=a=>`V${a.y-r}Q${x} ${a.y} ${x+r} ${a.y}H${a.x}`,last=p[p.length-1];
   el.insertAdjacentHTML("beforeend",`<svg class="wires" aria-hidden="true"><path d="M${x} ${y0}V${last.y-r}" stroke="#263f3b" stroke-width="1.6"/>
     ${p.map(a=>`<path class="arm" data-arm="${a.k}" d="M${x} ${a.y-r}${arm(a).replace(/^V[\d.]+/,"")}" stroke="${a.s=="idle"?"#38564f":C[a.s]}" stroke-opacity="${a.s=="work"?.3:1}"/>`).join("")}
@@ -243,30 +249,16 @@ function wire(){document.querySelectorAll(".repo").forEach(el=>{const kids=[...e
   document.querySelectorAll("[data-to]").forEach(e=>{e.onmouseenter=()=>mark(e.dataset.to,true);e.onmouseleave=()=>mark(e.dataset.to,false);});
   document.querySelectorAll(".kid").forEach(e=>{const a=document.querySelector(`[data-arm="${e.dataset.k}"]`);e.onmouseenter=()=>a.classList.add("on");e.onmouseleave=()=>a.classList.remove("on");});
   if(hover)mark(hover,true);}
-function map(d){const n=d.repos.length,cols=n==1?1:n==3?3:2,rows=Math.ceil(n/cols),VW=1372,VH=n>3||d.asks.length?430:560,cw=VW/cols,rh=VH/rows;let o="";
-  const cut=(s,m)=>s.length>m?s.slice(0,m-1)+"…":s;
-  d.repos.forEach((r,i)=>{const x=(i%cols)*cw+(cols==1?VW/2-60:86),y=Math.floor(i/cols)*rh+rh/2-12,R=36,c=C[r.s],gap=Math.min(62,(rh-20)/Math.max(r.kids.length,1));
-    r.kids.forEach((k,j)=>{const kx=x+128,ky=y+(j-(r.kids.length-1)/2)*gap,kc=C[k.s],p=`M${x+R} ${y}C${x+R+48} ${y} ${kx-56} ${ky} ${kx-11} ${ky}`;
-      o+=`<path d="${p}" fill="none" stroke="${k.s=="idle"?"#263f3b":kc}" stroke-opacity="${k.s=="work"?.35:.7}" stroke-width="1.6"/>`;
-      if(k.s=="work")o+=`<path class="flow" d="${p}" fill="none" stroke="${kc}" stroke-width="2.2" stroke-linecap="round"/>`;
-      if(k.s=="wait")o+=`<circle class="halo" cx="${kx}" cy="${ky}" r="19" fill="${kc}"/>`;
-      o+=`<circle cx="${kx}" cy="${ky}" r="9" fill="${kc}" fill-opacity="${k.s=="idle"?.55:1}"/>
-      <text x="${kx+20}" y="${ky-1}" font-size="13" fill="#e8f3ef"><tspan fill="#83a098">${k.id}</tspan> ${cut(k.ti,cols==3?24:40)}</text>
-      <text x="${kx+20}" y="${ky+16}" font-size="12" fill="#668580"><tspan fill="${kc}">${k.t}</tspan>  ${k.kind} · ${cut(k.act,cols==3?28:44)}</text>`;});
-    if(r.s=="wait")o+=`<circle class="halo" cx="${x}" cy="${y}" r="52" fill="${c}"/>`;
-    o+=`<circle cx="${x}" cy="${y}" r="${R}" fill="#142524" stroke="${c}" stroke-opacity="${r.s=="work"?.28:.95}" stroke-width="3"/>`;
-    if(r.s=="work")o+=`<circle class="ring" cx="${x}" cy="${y}" r="${R}" fill="none" stroke="${c}" stroke-width="3" stroke-linecap="round" stroke-dasharray="62 165"/>`;
-    o+=`<g transform="translate(${x-12} ${y-13}) scale(1.5)" fill="none" stroke="${c}" stroke-width="1.300" stroke-linejoin="round"><path d="M2.5 12.5h11l1-7.5-3.6 2.6L8 3.5 5.100 7.600 1.5 5z"/></g>
-    <text x="${x}" y="${y+58}" text-anchor="middle" font-size="15" font-weight="650" fill="#e8f3ef">${r.n}</text>
-    <text x="${x}" y="${y+75}" text-anchor="middle" font-size="12" fill="${c}">${W[r.s]} ${r.t}</text>`;
-    if(!r.kids.length)o+=`<text x="${x+56}" y="${y-2}" font-size="13" fill="#d6e6e1">${r.now}</text><text x="${x+56}" y="${y+16}" font-size="12" fill="#668580">${r.sub}</text>`;});
-  return `<div class="map"><svg viewBox="0 0 ${VW} ${VH}" role="img" aria-label="Controllers and the agents they started">${o}</svg></div>`;}
 function seg(el,opts,cur,set){el.innerHTML="";opts.forEach(([v,l])=>{const b=document.createElement("button");b.textContent=l;b.setAttribute("aria-pressed",v==cur);b.onclick=()=>{set(v);draw()};el.append(b)})}
-function draw(){const d=S[scene];
-  seg(document.getElementById("lay"),[["A","A  Blocks with live lines"],["B","B  Map"]],lay,v=>lay=v);
-  seg(document.getElementById("scn"),[["needs","Someone is waiting"],["busy","Busy"],["many","Many agents"],["quiet","Quiet"]],scene,v=>scene=v);
-  document.getElementById("win").innerHTML=head(d)+`<div class="body">${needs(d)}${lay=="A"?blocks(d):map(d)}${foot(d)}</div>`;wire();}
-const q=new URLSearchParams(location.search);lay=q.get("l")||lay;scene=q.get("s")||scene;const hover=q.get("h");draw();
+// the page is drawn at 1440 × 880 and grows with the window, by 1.4 at most
+const SIZE={you:[2045,1275],small:[1440,880]};
+function draw(){const d=S[scene],[w,h]=SIZE[size],grow=Math.max(1,Math.min(1.4,w/1440,h/880)),fit=Math.min(1,(innerWidth-40)/w,(innerHeight-90)/h);
+  seg(document.getElementById("siz"),[["you","Yours, 2045 × 1275"],["small","1440 × 880"]],size,v=>size=v);
+  seg(document.getElementById("scn"),[["now","Your screenshot"],["needs","Someone is waiting"],["busy","Busy"],["many","Many agents"]],scene,v=>scene=v);
+  const win=document.getElementById("win"),box=document.getElementById("box");
+  box.style.cssText=`width:${w*fit}px;height:${h*fit}px`;win.style.cssText=`width:${w/grow}px;height:${h/grow}px;transform:scale(${grow*fit})`;
+  win.innerHTML=head(d)+`<div class="body">${needs(d)}${blocks(d)}${foot(d)}</div>`;wire(grow*fit);}
+const q=new URLSearchParams(location.search);size=q.get("w")||size;scene=q.get("s")||scene;const hover=q.get("h");onresize=draw;draw();
 </script>
 </body>
 </html>
