@@ -1,0 +1,13 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>P5-224 Limits: how much is left</title>
+<style>*{box-sizing:border-box}html,body{height:100%}body{margin:0;background:#050909;color:#8d9b98;font:12px/1.45 -apple-system,"SF Pro Text","PingFang SC",sans-serif;display:flex;flex-direction:column}
+nav{display:flex;gap:18px;align-items:center;justify-content:center;flex-wrap:wrap;padding:12px}.seg{display:flex;background:#111a1a;border-radius:8px;padding:3px}button{font:inherit;color:#aab8b4;background:none;border:0;padding:5px 12px;border-radius:6px;cursor:pointer}button[aria-pressed=true]{background:#22403a;color:#e8f3ef}
+p{margin:0 0 10px;text-align:center;font-size:13px;color:#aab8b4}iframe{flex:1;border:0;width:100%}</style></head>
+<body><nav><span>Where</span><div class="seg" id="w"></div><span>Limits</span><div class="seg" id="q"></div></nav><p id="say"></p><iframe id="f" title="Mockup"></iframe>
+<script>
+const W=[["overview","Overview"],["menubar","Menu bar"]],Q=[["ok","Plenty left"],["low","Running low"],["out","Used up"],["old","Old number"],["none","Not known yet"]];
+const SAY={ok:"平时：总览页右下角、菜单栏面板下方，安静的一行。鼠标停上去看每个时间窗。",low:"快用完：Claude 用到 80% 以上、DeepSeek 余额低于 ¥20，变琥珀色。",out:"用完了：变红，写几点恢复；总览页最上面那句话下面也会提一句。",old:"数字旧了：Codex 三小时没干活，数字变淡，写明是多久以前的。",none:"还不知道：Codex 今天还没有回复过，或者刚过重置时间，不写成 0。"};
+const u=new URLSearchParams(location.search);let w=u.get("w")||"overview",q=u.get("q")||"ok";
+function seg(id,list,now,set){const e=document.getElementById(id);e.innerHTML="";list.forEach(([v,l])=>{const b=document.createElement("button");b.textContent=l;b.setAttribute("aria-pressed",v==now);b.onclick=()=>{set(v);draw()};e.append(b)})}
+function draw(){seg("w",W,w,v=>w=v);seg("q",Q,q,v=>q=v);document.getElementById("say").textContent=SAY[q];document.getElementById("f").src=w+".html?q="+q+(w=="menubar"?"&s=busy":"")}
+draw();</script></body></html>
