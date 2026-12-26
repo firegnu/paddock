@@ -5,12 +5,15 @@
 use super::*;
 use crate::{
     crown::crown,
-    overview::{self, Ask, Away, Block, Files, Page, Resting, Row, State, Wanted, Who},
+    overview::{self, Ask, Away, Block, Files, Page, Row, State, Wanted, Who},
     reduce_motion,
     sidebar::{SPIN_ARC, SPIN_TRACK},
 };
 use gpui::{FontFeatures, Transformation, WeakFocusHandle, percentage, svg};
 
+/// The window the mock-up is drawn for, and the most the page grows in a larger one.
+const DRAWN: (f32, f32) = (1440.0, 880.0);
+const GROWN: f32 = 1.4;
 /// Sizes of the mock-up, at the base interface size. The page's sides; the blocks' columns.
 const SIDE: f32 = 34.0;
 const COLUMNS: usize = 3;
@@ -39,6 +42,10 @@ const UNDER: f32 = 24.0;
 const CORNER: f32 = 10.0;
 const DASH: f32 = 3.0;
 const DASH_EVERY: f32 = 12.0;
+/// How opaque what a block with nothing going on holds is, and its ground beside another's.
+const RESTING: f32 = 0.84;
+const GROUND: f32 = 0.035;
+const GROUND_RESTING: f32 = 0.018;
 /// How many are listed as cards before they take a line each; and how much of the window what
 /// waits may take before it scrolls, so that the blocks keep some room.
 const CARDS: usize = 2;
@@ -63,6 +70,11 @@ impl Open {
     fn lit(&self, who: &Who) -> bool {
         self.hovered.as_ref() == Some(who)
     }
+}
+
+/// How much larger than drawn for the page is in a window `width` by `height`.
+fn growth(width: f32, height: f32) -> f32 {
+    (width / DRAWN.0).min(height / DRAWN.1).clamp(1.0, GROWN)
 }
 
 /// Digits all as wide as each other.
@@ -300,9 +312,14 @@ impl PaddockWindow {
         self.read_task_files(cx);
         let page = self.overview_page(cx);
         let open = self.overview.as_ref()?;
-        let ui = UiFont::get(cx);
+        let window_size = window.viewport_size().map(f32::from);
+        let base = UiFont::get(cx);
+        let ui = UiFont {
+            size: base.size * growth(window_size.width, window_size.height),
+            ..base.clone()
+        };
         let ground = hsla(self.theme.bg(|t| t.agents_bg), 1.0);
-        let most = f32::from(window.viewport_size().height) * ASKS_MOST;
+        let most = window_size.height * ASKS_MOST;
         let body = div()
             .flex_1()
             .min_h(px(0.0))
@@ -364,19 +381,23 @@ impl PaddockWindow {
         );
         Some(
             panel
-                .child(self.overview_bar(window.is_fullscreen(), &ui, cx))
+                .child(self.overview_bar(window.is_fullscreen(), &base, &ui, cx))
                 .child(self.overview_pulse(&page, open, &ui, cx))
                 .child(body),
         )
     }
 
-    /// Its title bar: the window is moved by it, and the way back at its right.
+    /// Its title bar: the window is moved by it, and the way back at its right. Its height and where
+    /// its title starts go by the traffic lights, so by the interface font as it is, `base`; what
+    /// the bar would have grown is left under it.
     fn overview_bar(
         &self,
         full_screen: bool,
+        base: &UiFont,
         ui: &UiFont,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
+        let pet = self.pet.is_some();
         let cap = self.fg(|t| t.agents_text).opacity(0.1);
         let lit = self.fg(|t| t.agents_text).opacity(0.06);
         div()
@@ -384,8 +405,9 @@ impl PaddockWindow {
             .flex_shrink_0()
             .flex()
             .items_center()
-            .h(px(title_bar_height(ui, self.pet.is_some())))
-            .pl(px(sidebar::head_start(full_screen)))
+            .h(px(title_bar_height(base, pet)))
+            .mb(px(title_bar_height(ui, pet) - title_bar_height(base, pet)))
+            .pl(px(sidebar::title_start(full_screen, base)))
             .pr(ui.px(18.0))
             .on_mouse_down(
                 MouseButton::Left,
@@ -427,7 +449,14 @@ impl PaddockWindow {
                     .text_size(ui.px(11.5))
                     .text_color(self.fg(|t| t.agents_dim))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(self.keycaps(&["esc".to_owned()], ui, 18.0, cap))
+                    .child(
+                        div()
+                            .px(ui.px(6.0))
+                            .rounded(ui.px(5.0))
+                            .bg(cap)
+                            .text_size(ui.px(11.0))
+                            .child("esc"),
+                    )
                     .child("Back to panes")
                     .on_click(
                         cx.listener(|this, _: &ClickEvent, window, cx| {
@@ -607,6 +636,8 @@ impl PaddockWindow {
                 .items_start()
                 .gap(ui.px(12.0))
                 .children(cards)
+                // One alone is as wide as each of two.
+                .when(asks.len() == 1, |area| area.child(div().flex_1()))
                 .into_any_element();
         }
         let amber = self.fg(State::Waiting.color());
@@ -736,7 +767,6 @@ impl PaddockWindow {
             .id(("overview-ask", index))
             .flex_1()
             .min_w(px(0.0))
-            .max_w(ui.px(680.0))
             .flex()
             .flex_col()
             .gap(ui.px(9.0))
@@ -992,6 +1022,9 @@ impl PaddockWindow {
         cx: &mut Context<Self>,
     ) -> Div {
         let text = self.fg(|t| t.agents_text);
+        // Fainter with nothing going on, until the mouse is on it or on one of its cells.
+        let rests = block.rests() && !block.members().any(|row| open.lit(&row.who));
+        let group: SharedString = format!("overview-block-{index}").into();
         let border = if block.has(State::Error) {
             self.fg(State::Error.color()).opacity(0.5)
         } else if block.has(State::Waiting) {
@@ -1019,17 +1052,28 @@ impl PaddockWindow {
             .border_1()
             .border_color(border)
             .rounded(ui.px(16.0))
-            .bg(text.opacity(0.035))
-            .pt(ui.px(BLOCK_TOP))
-            .px(ui.px(BLOCK_PAD))
-            .when(block.lead.is_some() && !block.rows.is_empty(), |card| {
-                card.child(self.overview_wires(index, block, open, ui))
-            })
-            .child(head.h(ui.px(head_height(block) - BLOCK_TOP)))
+            .bg(text.opacity(if rests { GROUND_RESTING } else { GROUND }))
+            .group(group.clone())
             .child(
                 div()
-                    .when(block.lead.is_some(), |rows| rows.pl(ui.px(INDENT)))
-                    .children(rows),
+                    .relative()
+                    .size_full()
+                    .pt(ui.px(BLOCK_TOP))
+                    .px(ui.px(BLOCK_PAD))
+                    .when(rests, |inside| {
+                        inside
+                            .opacity(RESTING)
+                            .group_hover(group, |style| style.opacity(1.0))
+                    })
+                    .when(block.lead.is_some() && !block.rows.is_empty(), |inside| {
+                        inside.child(self.overview_wires(index, block, open, ui))
+                    })
+                    .child(head.h(ui.px(head_height(block) - BLOCK_TOP)))
+                    .child(
+                        div()
+                            .when(block.lead.is_some(), |rows| rows.pl(ui.px(INDENT)))
+                            .children(rows),
+                    ),
             )
     }
 
@@ -1350,7 +1394,7 @@ impl PaddockWindow {
             .into_any_element()
     }
 
-    /// The foot: the repositories with nothing going on, and the other machines, a line each.
+    /// The foot: the other machines, a line each; nothing without one.
     fn overview_foot(
         &self,
         page: &Page,
@@ -1359,15 +1403,6 @@ impl PaddockWindow {
         cx: &mut Context<Self>,
     ) -> Option<Div> {
         let mut lines: Vec<Div> = Vec::new();
-        if !page.resting.is_empty() {
-            let chips: Vec<_> = page
-                .resting
-                .iter()
-                .enumerate()
-                .map(|(index, chip)| self.resting_chip(index, chip, open, ui, cx))
-                .collect();
-            lines.push(self.foot_line("Idle repositories".into(), chips, ui));
-        }
         for (at, machine) in page.machines.iter().enumerate() {
             let chips: Vec<_> = machine
                 .rows
@@ -1437,46 +1472,6 @@ impl PaddockWindow {
             })
     }
 
-    fn resting_chip(
-        &self,
-        index: usize,
-        chip: &Resting,
-        open: &Open,
-        ui: &UiFont,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        let lit = chip.members.iter().any(|row| open.lit(&row.who));
-        let names: Vec<&str> = chip.members.iter().map(|r| r.who.name.as_str()).collect();
-        let tip = BarTip {
-            text: names.join(", ").into(),
-            keys: String::new(),
-            size: ui.px(11.5),
-            color: self.fg(|t| t.agents_text),
-            dim: self.fg(|t| t.agents_dim),
-            background: hsla(self.theme.bg(|t| t.agents_bg), 1.0),
-            border: self.fg(|t| t.agents_rule),
-        };
-        // Its controller, which comes first.
-        let who = chip.members[0].who.clone();
-        self.foot_chip(format!("overview-resting-{index}").into(), lit, ui)
-            .tooltip(move |_, cx| cx.new(|_| tip.clone()).into())
-            .on_click(self.overview_go(who, cx))
-            .child(
-                div()
-                    .min_w(px(0.0))
-                    .truncate()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(self.fg(|t| t.agents_text))
-                    .child(chip.name.clone()),
-            )
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .font_features(even())
-                    .child(chip.time.clone()),
-            )
-    }
-
     fn remote_chip(
         &self,
         (machine, index): (usize, usize),
@@ -1517,6 +1512,23 @@ impl PaddockWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_page_grows_with_the_window_to_a_point_and_never_shrinks() {
+        for (width, height, grown) in [
+            (1440.0, 880.0, 1.0),
+            (1000.0, 1200.0, 1.0),
+            (1728.0, 1100.0, 1.2),
+            (2560.0, 968.0, 1.1),
+            (2045.0, 1275.0, 1.4),
+            (5120.0, 2880.0, 1.4),
+        ] {
+            assert!(
+                (growth(width, height) - grown).abs() < 1e-3,
+                "{width} × {height}"
+            );
+        }
+    }
 
     #[test]
     fn a_block_goes_in_the_shortest_column() {

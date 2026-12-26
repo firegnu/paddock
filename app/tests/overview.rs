@@ -190,7 +190,7 @@ fn blocks_stand_by_name_with_their_agents_by_task_and_every_agent_is_there_once(
     ];
     let mut panel = panel(agents);
     let with_hub = page(&panel);
-    assert_eq!(with_hub.resting.len(), 1);
+    assert_eq!(with_hub.blocks.len(), 5);
     panel.tucked = true;
     let page = page(&panel);
     assert_eq!(
@@ -202,7 +202,6 @@ fn blocks_stand_by_name_with_their_agents_by_task_and_every_agent_is_there_once(
             ("z · two", Some("z/two"), vec![]),
         ]
     );
-    assert!(page.resting.is_empty());
     assert_eq!(page.strip.len(), 7);
     let labels: Vec<String> = page.blocks[1].rows.iter().map(|r| r.label()).collect();
     assert_eq!(labels, ["P5-9 nine", "P5-10 ten", "bare"]);
@@ -278,37 +277,47 @@ fn the_longest_wait_comes_first_after_a_corral_that_cannot_be_read() {
 }
 
 #[test]
-fn a_repository_with_nothing_going_on_folds_to_a_chip() {
-    let since = |s: f64| json!({"state_started": NOW - s});
+fn a_repository_stays_a_block_in_its_place_while_an_agent_runs_in_it() {
     let mut panel = panel(vec![
-        agent("a/dev", "a", "idle", since(600.0)),
+        agent("b/dev", "b", "idle", json!({})),
+        agent("a/dev", "a", "idle", json!({})),
         controller("a/main", "a", "idle"),
-        agent("b/dev", "b", "idle", since(7200.0)),
         controller("c/main", "c", "idle"),
+        agent("d/gone", "d", "exited", json!({})),
     ]);
-    let quiet = page(&panel);
-    assert!(quiet.blocks.is_empty() && quiet.asks.is_empty());
-    let chips: Vec<_> = quiet
-        .resting
-        .iter()
-        .map(|chip| {
-            let names: Vec<_> = chip.members.iter().map(|r| r.who.name.as_str()).collect();
-            (chip.name.as_str(), chip.time.as_str(), names)
-        })
-        .collect();
-    assert_eq!(
-        chips,
-        [
-            ("a", "4m", vec!["a/main", "a/dev"]),
-            ("b", "2.0h", vec!["b/dev"]),
-            ("c", "4m", vec!["c/main"]),
-        ]
-    );
-    // A reply to read, or an agent at work, brings the whole block back.
+    let blocks = [
+        ("a", Some("a/main"), vec!["a/dev"]),
+        ("b", None, vec!["b/dev"]),
+        ("c", Some("c/main"), vec![]),
+    ];
+    assert_eq!(shape(&page(&panel)), blocks);
     panel.unread.insert("c/main".into());
     panel.agents[0].state = Some("working".into());
-    let names: Vec<_> = page(&panel).blocks.into_iter().map(|b| b.name).collect();
-    assert_eq!(names, ["a", "c"]);
+    assert_eq!(shape(&page(&panel)), blocks);
+}
+
+#[test]
+fn a_block_rests_while_all_its_agents_are_idle_and_have_nothing_new() {
+    let rests = |state: &str, more: Value, unread: bool| {
+        let mut panel = panel(vec![
+            controller("p/main", "p", "idle"),
+            agent("p/dev", "p", state, more),
+        ]);
+        if unread {
+            panel.unread.insert("p/dev".into());
+        }
+        page(&panel).blocks[0].rests()
+    };
+    assert!(rests("idle", json!({}), false));
+    assert!(!rests("idle", json!({}), true));
+    assert!(!rests("blocked", json!({}), false));
+    assert!(!rests("working", json!({}), false));
+    assert!(!rests(
+        "working",
+        json!({"last_output": NOW - 1080.0}),
+        false
+    ));
+    assert!(!rests("idle", json!({"error": "status failed"}), false));
 }
 
 #[test]

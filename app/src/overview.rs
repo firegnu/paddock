@@ -126,15 +126,11 @@ impl Block {
     pub fn has(&self, state: State) -> bool {
         self.members().any(|row| row.state == state)
     }
-}
 
-/// A repository with nothing going on: its agents, its controller first, and how long since the
-/// last of them stopped.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Resting {
-    pub name: String,
-    pub time: String,
-    pub members: Vec<Row>,
+    /// Whether nothing goes on in it and nothing in it is new.
+    pub fn rests(&self) -> bool {
+        self.members().all(|row| row.state == State::Idle)
+    }
 }
 
 /// Someone waiting for the user.
@@ -178,7 +174,6 @@ pub struct Page {
     pub strip: Vec<Cell>,
     pub asks: Vec<Ask>,
     pub blocks: Vec<Block>,
-    pub resting: Vec<Resting>,
     pub machines: Vec<Machine>,
 }
 
@@ -482,8 +477,8 @@ impl Source<'_> {
             .collect()
     }
 
-    /// The blocks by name, and the repositories with nothing going on.
-    fn blocks(&self) -> (Vec<Block>, Vec<Resting>) {
+    /// The blocks, by name whatever goes on in them.
+    fn blocks(&self) -> Vec<Block> {
         // By the controller at the head, or by the repository where there is none.
         let mut held: BTreeMap<Head, Vec<(&Agent, State)>> = BTreeMap::new();
         for (agent, state) in self.agents() {
@@ -503,14 +498,11 @@ impl Source<'_> {
         for (group, _, lead) in held.keys() {
             *leads.entry(group).or_default() += usize::from(lead.is_some());
         }
-        let (mut blocks, mut resting) = (Vec::new(), Vec::new());
-        for ((group, _, lead), agents) in &held {
+        let block = |((group, _, lead), agents): (&Head, &Vec<(&Agent, State)>)| {
             let name = match lead {
                 Some(lead) if leads[group] > 1 => format!("{group} · {}", short(lead, group)),
                 _ => (*group).to_owned(),
             };
-            let ages = agents.iter().filter_map(|(agent, _)| self.age(agent));
-            let latest = ages.min_by(f64::total_cmp);
             let (heads, mut rows): (Vec<Row>, Vec<Row>) = agents
                 .iter()
                 .map(|(agent, state)| self.row(agent, *state, group))
@@ -522,22 +514,13 @@ impl Source<'_> {
                 };
                 ids.then_with(|| a.who.name.cmp(&b.who.name))
             });
-            let block = Block {
+            Block {
                 name,
                 lead: heads.into_iter().next(),
                 rows,
-            };
-            if block.members().all(|row| row.state == State::Idle) {
-                resting.push(Resting {
-                    time: latest.map_or_else(String::new, |age| short_time(Some(age))),
-                    members: block.members().cloned().collect(),
-                    name: block.name,
-                });
-            } else {
-                blocks.push(block);
             }
-        }
-        (blocks, resting)
+        };
+        held.iter().map(block).collect()
     }
 
     /// Whether `agent` is among those shown.
@@ -572,7 +555,7 @@ pub fn page(here: &Panel, error: Option<&str>, away: &[Away], files: &Files, now
         }
     };
     strip(&local, &mut page);
-    (page.blocks, page.resting) = local.blocks();
+    page.blocks = local.blocks();
     for machine in away {
         let source = Source {
             machine: Some(machine.name),

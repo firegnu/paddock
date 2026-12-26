@@ -385,6 +385,16 @@ pub fn head_start(full_screen: bool) -> f32 {
     if full_screen { FULL_SCREEN } else { LIGHTS }
 }
 
+/// Where the header row's `Agents` starts, past the collapse button; at the edge in full screen.
+/// The Overview's title starts there (P5-216).
+pub fn title_start(full_screen: bool, ui: &UiFont) -> f32 {
+    if full_screen {
+        FULL_SCREEN
+    } else {
+        LIGHTS + ui.scale(TOGGLE + TITLE_GAP)
+    }
+}
+
 /// The expand button and the room after it, collapsed to the strip, past [`head_start`].
 pub fn toggle_room(ui: &UiFont) -> f32 {
     ui.scale(TOGGLE + TOGGLE_GAP)
