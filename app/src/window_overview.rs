@@ -2601,6 +2601,7 @@ mod tests {
         assert_eq!(command_lines("cargo test"), (vec!["cargo test"], 0));
         let ask = |code: &str| Ask {
             who: None,
+            look: None,
             label: String::new(),
             error: false,
             time: String::new(),
