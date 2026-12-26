@@ -31,18 +31,14 @@ use objc2_app_kit::{
     NSStatusItem, NSVariableStatusItemLength,
 };
 use objc2_foundation::{
-    NSAppleEventManager, NSArray, NSAttributedString, NSDictionary, NSPoint, NSRect, NSSize,
-    NSString, ns_string,
+    NSArray, NSAttributedString, NSDictionary, NSPoint, NSRect, NSSize, NSString, ns_string,
 };
 use std::{ptr::NonNull, time::Instant};
 
+mod reopen;
+
 /// The icon's side, in points.
 const SIDE: u32 = 16;
-
-// kCoreEventClass and kAEReopenApplication (Dock or Finder). GPUI's on_reopen skips the event
-// while Settings or About is visible, even with the main window put away (P5-220).
-const CORE: u32 = u32::from_be_bytes(*b"aevt");
-const REOPEN: u32 = u32::from_be_bytes(*b"rapp");
 
 /// What AppKit tells: put on a channel, and taken by GPUI outside AppKit's call.
 enum Told {
@@ -84,11 +80,6 @@ define_class!(
         fn released(&self, _nothing: Option<&AnyObject>) {
             let _ = self.ivars().try_send(Told::Released);
         }
-
-        #[unsafe(method(reopen:withReplyEvent:))]
-        fn reopen(&self, _event: &AnyObject, _reply: &AnyObject) {
-            let _ = self.ivars().try_send(Told::Reopen);
-        }
     }
 );
 
@@ -97,7 +88,7 @@ struct StatusItem {
     item: Retained<NSStatusItem>,
     button: Retained<NSStatusBarButton>,
     /// The button does not keep it.
-    target: Retained<Target>,
+    _target: Retained<Target>,
     main: MainThreadMarker,
 }
 
@@ -120,7 +111,7 @@ impl StatusItem {
         Some(StatusItem {
             item,
             button,
-            target,
+            _target: target,
             main,
         })
     }
@@ -293,6 +284,7 @@ struct Open {
 
 struct Shown {
     item: StatusItem,
+    reopen: Option<reopen::Watch>,
     icon: Icon,
     open: Option<Open>,
     /// When the panel last closed because something else was pressed.
@@ -330,9 +322,6 @@ pub(crate) fn apply(config: &Config, cx: &mut App) {
         return;
     }
     if !wanted {
-        if windows::hidden(cx) {
-            watch_reopen(false, cx);
-        }
         close(None, cx);
         cx.global_mut::<MenuBar>().shown = None;
         return;
@@ -351,6 +340,7 @@ pub(crate) fn apply(config: &Config, cx: &mut App) {
     });
     cx.global_mut::<MenuBar>().shown = Some(Shown {
         item,
+        reopen: None,
         icon: Icon::Plain,
         open: None,
         closed: None,
@@ -370,29 +360,13 @@ pub(crate) fn state(cx: &App) -> Option<bool> {
     shown.item.item.isVisible().then_some(shown.open.is_some())
 }
 
-/// Take reopen events only while the main window is put away. The icon's target passes them on
-/// just as it passes on a click, outside AppKit's call.
+/// Restoring the window or dropping the icon gives reopen events back to AppKit.
 pub(crate) fn watch_reopen(hidden: bool, cx: &mut App) {
     let Some(shown) = shown(cx) else { return };
-    let manager = NSAppleEventManager::sharedAppleEventManager();
-    // SAFETY: the two event codes are UInt32. The target takes the event and reply descriptors
-    // and stays with the icon until the handler is removed.
-    unsafe {
-        if hidden {
-            let _: () = msg_send![
-                &*manager,
-                setEventHandler: &*shown.item.target,
-                andSelector: sel!(reopen:withReplyEvent:),
-                forEventClass: CORE,
-                andEventID: REOPEN,
-            ];
-        } else {
-            let _: () = msg_send![
-                &*manager,
-                removeEventHandlerForEventClass: CORE,
-                andEventID: REOPEN,
-            ];
-        }
+    if !hidden {
+        shown.reopen = None;
+    } else if shown.reopen.is_none() {
+        shown.reopen = reopen::Watch::new(shown.tell.clone());
     }
 }
 

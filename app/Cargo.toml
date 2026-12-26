@@ -129,11 +129,10 @@ objc2-speech = { version = "=0.3.2", default-features = false, features = [
 ] }
 # The right sidebar's Browser (`browser.rs`, DESIGN P5-28): the system's WKWebView over GPUI's
 # view, and the Foundation types it takes, at the versions the AppKit bindings above lock; and
-# the file manager for Kanban drafts (P5-86), and reopen events and full-screen exit (P5-220).
+# the file manager for Kanban drafts (P5-86), and full-screen exit notifications (P5-220).
 objc2-foundation = { version = "=0.3.2", default-features = false, features = [
     "std",
     "block2",
-    "NSAppleEventManager",
     "NSArray",
     "NSAttributedString",
     "NSBundle",

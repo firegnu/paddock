@@ -9,18 +9,23 @@ use crate::{
     window::{PaddockWindow, traffic_lights},
 };
 use gpui::{
-    App, AppContext as _, Bounds, Entity, Focusable, Global, Render, Task, TitlebarOptions, Window,
-    WindowBounds, WindowHandle, WindowOptions, px, size,
+    App, AppContext as _, Bounds, Entity, Focusable, FutureExt as _, Global, Render, Task,
+    TitlebarOptions, Window, WindowBounds, WindowHandle, WindowOptions, px, size,
 };
 use objc2::MainThreadOnly as _;
 use objc2_app_kit::{NSApplication, NSWindowDidExitFullScreenNotification};
 use objc2_foundation::NSNotificationCenter;
+use std::{
+    rc::{Rc, Weak},
+    time::Duration,
+};
 
 #[derive(Default)]
 struct Windows {
     main: Option<WindowHandle<PaddockWindow>>,
     /// Put away by closing it, independently of ⌘H, minimizing or covering the window.
-    hidden: bool,
+    /// A fresh token per close so an earlier full-screen transition cannot affect a later one.
+    hidden: Option<Rc<()>>,
     settings: Option<WindowHandle<SettingsView>>,
     about: Option<WindowHandle<AboutView>>,
     /// A quit is waiting on Settings' answer.
@@ -48,7 +53,7 @@ pub(crate) fn close_main(window: &Window, icon: Option<bool>, cx: &mut App) {
     if hidden(cx) || quitting(cx) {
         return;
     }
-    cx.default_global::<Windows>().hidden = true;
+    let request = begin_close(cx);
     if let Some(Some(view)) = window.root::<PaddockWindow>() {
         view.update(cx, |view, cx| view.save_layout(cx));
     }
@@ -75,21 +80,46 @@ pub(crate) fn close_main(window: &Window, icon: Option<bool>, cx: &mut App) {
                 )
             };
             native.toggleFullScreen(None);
-            let _ = told.recv().await;
+            wait_for_exit(told, &request, cx).await;
             // SAFETY: the observer just registered with this center.
             unsafe { center.removeObserver((*observer).as_ref()) };
         }
         // A reopen or a change in Settings may have overtaken the transition.
-        if cx.update(|cx| hidden(cx)) {
+        if request.upgrade().is_some() {
             native.orderOut(None);
         }
     })
     .detach();
 }
 
+fn begin_close(cx: &mut App) -> Weak<()> {
+    Rc::downgrade(cx.default_global::<Windows>().hidden.insert(Rc::new(())))
+}
+
+fn cancel_close(cx: &mut App) {
+    if cx.default_global::<Windows>().hidden.take().is_some() {
+        crate::menubar_item::watch_reopen(false, cx);
+    }
+}
+
+/// AppKit only posts didExit on success. A missing notification must never authorize orderOut.
+async fn wait_for_exit(
+    told: async_channel::Receiver<()>,
+    request: &Weak<()>,
+    cx: &mut gpui::AsyncApp,
+) {
+    let result = told
+        .recv()
+        .with_timeout(Duration::from_secs(3), cx.background_executor())
+        .await;
+    if !matches!(result, Ok(Ok(()))) && request.upgrade().is_some() {
+        cx.update(cancel_close);
+    }
+}
+
 pub(crate) fn hidden(cx: &App) -> bool {
     cx.try_global::<Windows>()
-        .is_some_and(|windows| windows.hidden)
+        .is_some_and(|windows| windows.hidden.is_some())
 }
 
 pub(crate) fn reopen(cx: &mut App) {
@@ -108,14 +138,11 @@ pub(crate) fn main(cx: &App) -> Option<WindowHandle<PaddockWindow>> {
 /// Brings paddock to the front with `window` first, also when paddock is hidden or the window in
 /// the Dock.
 pub(crate) fn bring_forward(window: &mut Window, cx: &mut App) -> Task<()> {
-    let hidden = std::mem::take(&mut cx.default_global::<Windows>().hidden);
+    cancel_close(cx);
     window.refresh();
     let Some(native) = crate::window::native_window(window) else {
         return Task::ready(());
     };
-    if hidden {
-        crate::menubar_item::watch_reopen(false, cx);
-    }
     // Outside GPUI's turn: AppKit calls the window back as it changes.
     cx.spawn(async move |cx| {
         let app = NSApplication::sharedApplication(native.mtm());
@@ -427,5 +454,27 @@ pub fn announce(window: &Window) {
             msg_send![ns_window, windowNumber]
         };
         eprintln!("window-id: {number}");
+    }
+}
+
+#[gpui::test]
+fn missing_fullscreen_exit_does_not_leave_the_window_hidden(cx: &mut gpui::TestAppContext) {
+    for close_again in [false, true] {
+        let (_tell, told) = async_channel::bounded(1);
+        cx.update(|cx| {
+            let request = begin_close(cx);
+            cx.spawn(async move |cx| wait_for_exit(told, &request, cx).await)
+                .detach();
+        });
+        cx.run_until_parked();
+        assert!(cx.read(hidden));
+        if close_again {
+            // A timeout for the first close must not undo a later one.
+            cx.update(cancel_close);
+            cx.update(begin_close);
+        }
+        cx.executor().advance_clock(Duration::from_secs(5));
+        cx.run_until_parked();
+        assert_eq!(cx.read(hidden), close_again);
     }
 }
