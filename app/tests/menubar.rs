@@ -212,6 +212,41 @@ fn the_panel_lists_who_waits_new_replies_and_those_at_work() {
 }
 
 #[test]
+fn two_on_the_same_task_go_by_their_own_names() {
+    let on = |name: &str, id: &str| agent(name, "p", "working", json!({"labels": {"task": id}}));
+    let here = agents(vec![
+        lead("p", "working", "Merging"),
+        on("p/dev-1", "P5-1"),
+        on("p/review-1", "P5-1"),
+        on("p/dev-2", "P5-2"),
+    ]);
+    let title = |title: &str| TaskFile {
+        title: title.into(),
+        path: "/r/p/docs/任务/x.md".into(),
+    };
+    let files = Files::from([
+        (("/r/p".into(), "P5-1".into()), title("Quota")),
+        (("/r/p".into(), "P5-2".into()), title("Icons")),
+    ]);
+    let panel = listed(&here, None, &[], &files);
+    let mut lines: Vec<_> = panel
+        .working
+        .iter()
+        .map(|l| (l.name.as_str(), l.task, l.title.as_str()))
+        .collect();
+    lines.sort();
+    assert_eq!(
+        lines,
+        [
+            ("P5-2", true, "Icons"),
+            ("dev-1", false, "Quota"),
+            ("p", false, "Merging"),
+            ("review-1", false, "Quota"),
+        ]
+    );
+}
+
+#[test]
 fn what_the_sentence_leaves_to_the_foot_is_not_said_twice() {
     let quiet = alone(&agents(vec![
         lead("ranch", "idle", ""),
