@@ -11,7 +11,7 @@ use crate::{
     integrations, kind_icon,
     overview::{self, Ask, Away, Done, Files, Page, Past, Row, SPAN, State, Wanted, Who},
     overview_motion::{self, CALM, Clock, Pace, QUICK, Seen, TAILS, Way},
-    reduce_motion, voice_ui,
+    quota, reduce_motion, voice_ui,
     voice_wave::{self, Shade, Signals, Strip, Wave},
 };
 use gpui::{
@@ -33,6 +33,8 @@ const SENTENCE: f32 = 72.0;
 const OVER_ASKS: f32 = 24.0;
 const OVER_DAY: f32 = 24.0;
 const FOOT: f32 = 47.0;
+/// How much more the foot takes with the limits in it (P5-224).
+const FOOT_LIMITS: f32 = 8.5;
 /// The page's sides, and a line's inside them.
 const SIDE: f32 = 40.0;
 const PAD: f32 = 16.0;
@@ -483,7 +485,12 @@ fn fit(page: &Page, (width, height): (f32, f32), base: f32) -> (f32, usize) {
         let s = grown * base;
         let (width, height) = (width / s, height / s);
         let asks = asks_height(&page.asks).min(OVER_ASKS + ASKS_MOST * height);
-        let around = ABOVE + SENTENCE + asks + OVER_DAY + FOOT;
+        let limits = if page.limits.is_empty() {
+            0.0
+        } else {
+            FOOT_LIMITS
+        };
+        let around = ABOVE + SENTENCE + asks + OVER_DAY + FOOT + limits;
         around + Plan::new(page, &ROOMS[room], width).height <= height
     };
     tries.into_iter().find(fits).unwrap_or(tries[4])
@@ -794,6 +801,8 @@ impl PaddockWindow {
             wave: None,
         });
         self.popup = Some(Popup::Overview);
+        self.quotas.over = None;
+        self.read_quotas(cx);
         cx.notify();
     }
 
@@ -1031,7 +1040,7 @@ impl PaddockWindow {
                 })
             })
             .collect();
-        overview::page_with(
+        let page = overview::page_with(
             here.panel(),
             here.read_error(),
             past(None),
@@ -1039,7 +1048,11 @@ impl PaddockWindow {
             &self.task_files,
             &self.looks.pictures(),
             now(),
-        )
+        );
+        Page {
+            limits: self.quotas.limits(),
+            ..page
+        }
     }
 
     /// ↑ or ↓: the next line, or the one before, brought into view.
@@ -1203,7 +1216,7 @@ impl PaddockWindow {
                     cx,
                 ))
                 .child(self.overview_day(&plan, open, ground, &ui, cx))
-                .child(self.overview_keys(&ui)),
+                .child(self.overview_foot(&page, plan.width, &ui, window, cx)),
         )
     }
 
@@ -1269,6 +1282,7 @@ impl PaddockWindow {
 
     /// The sentence, `above` under the bar, and the smaller line under it.
     fn overview_sentence(&self, page: &Page, open: &Open, above: f32, ui: &UiFont) -> Div {
+        let (under, colored) = self.overview_under(page);
         // Each part by itself, for one that changed to come up alone.
         let parts = overview_motion::clauses(&page.sentence.pieces);
         let parts = parts.into_iter().enumerate().map(|(nth, pieces)| {
@@ -1307,8 +1321,30 @@ impl PaddockWindow {
                     .min_h(ui.px(21.0))
                     .text_size(ui.px(14.5))
                     .text_color(self.fg(|t| t.agents_dim))
-                    .child(page.sentence.under.clone()),
+                    .child(StyledText::new(under).with_highlights(colored)),
             )
+    }
+
+    /// The smaller line: what it says, and which limits are used up, which stand out (P5-224).
+    fn overview_under(
+        &self,
+        page: &Page,
+    ) -> (String, Vec<(std::ops::Range<usize>, HighlightStyle)>) {
+        let mut under = page.sentence.under.clone();
+        let mut colored = Vec::new();
+        let color = HighlightStyle {
+            color: Some(self.fg(State::Error.color())),
+            ..HighlightStyle::default()
+        };
+        for (who, until) in quota::used_up(&page.limits) {
+            if !under.is_empty() {
+                under.push(' ');
+            }
+            colored.push((under.len()..under.len() + who.len(), color));
+            under.push_str(&who);
+            under.push_str(&until);
+        }
+        (under, colored)
     }
 
     /// The voice, right of the sentence on a page `width` wide: its wave, and a word for what it
@@ -1334,7 +1370,7 @@ impl PaddockWindow {
                 wide(&text, 37.0, FontWeight::SEMIBOLD)
             })
             .sum();
-        let under = wide(&page.sentence.under, 14.5, FontWeight::NORMAL);
+        let under = wide(&self.overview_under(page).0, 14.5, FontWeight::NORMAL);
         let word = wide(wave.word(), 12.5, FontWeight::NORMAL);
         let states = Track::new(width).now + STATUS_GAP;
         let words = SIDE + PAD + sentence.max(under);
@@ -1379,14 +1415,28 @@ impl PaddockWindow {
         Tint(self.theme.is_light().then(|| self.fg(|t| t.bright)))
     }
 
-    /// What the keys do, at the foot.
-    fn overview_keys(&self, ui: &UiFont) -> Div {
+    /// What the keys do, at the foot of a page `width` wide, and right of them the limits.
+    fn overview_foot(
+        &self,
+        page: &Page,
+        width: f32,
+        ui: &UiFont,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let dim = self.fg(|t| t.agents_dim);
         let keys = [("↑ ↓", "Choose"), ("↵", "Open pane"), ("⌘↵", "Task file")];
+        let taken = keys.iter().map(|(keys, does)| {
+            let wide = |text| ui_text_width(window, ui, text, 11.5, FontWeight::NORMAL);
+            20.0 + 6.0 + (wide(keys) + wide(does)) / ui.scale(1.0)
+        });
+        let room = width - 2.0 * (SIDE + PAD) - taken.sum::<f32>() - 4.0;
+        let limits = self.overview_limits(&page.limits, room, ui, window, cx);
         div()
             .relative()
             .flex_shrink_0()
             .flex()
+            .items_end()
             .gap(ui.px(20.0))
             .pt(ui.px(12.0))
             .pb(ui.px(18.0))
@@ -1396,10 +1446,12 @@ impl PaddockWindow {
             .children(keys.map(|(keys, does)| {
                 div()
                     .flex()
+                    .flex_shrink_0()
                     .gap(ui.px(6.0))
                     .child(div().text_color(dim).child(keys))
                     .child(does)
             }))
+            .children(limits)
     }
 
     /// The mouse came onto `who`'s line, or left it.

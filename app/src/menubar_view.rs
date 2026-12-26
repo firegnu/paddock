@@ -7,6 +7,8 @@ use crate::{
     menu,
     menubar::{Asking, Go, Line, Panel},
     overview::State,
+    quota::Limit,
+    quota_view,
     theme::Theme,
     view::hsla,
 };
@@ -53,6 +55,8 @@ pub struct PanelView {
     most: Pixels,
     height: Option<Pixels>,
     list: ScrollHandle,
+    /// The limit under the mouse.
+    over: Option<usize>,
 }
 
 impl EventEmitter<PanelEvent> for PanelView {}
@@ -78,6 +82,7 @@ impl PanelView {
             most,
             height: None,
             list: ScrollHandle::new(),
+            over: None,
         }
     }
 
@@ -412,6 +417,77 @@ impl PanelView {
         )
     }
 
+    /// What is left of the agents' limits (P5-224): always on show, and only to be seen.
+    fn limits(&self, ui: &UiFont, cx: &mut Context<Self>) -> Option<Div> {
+        let limits = &self.look.panel.limits;
+        if limits.is_empty() {
+            return None;
+        }
+        let limits = limits.iter().enumerate();
+        let limits: Vec<_> = limits
+            .map(|(index, limit)| self.limit(index, limit, ui, cx))
+            .collect();
+        Some(
+            div()
+                .flex_shrink_0()
+                .pb(ui.px(2.0))
+                .child(self.heading("Limits", false, ui))
+                .children(limits),
+        )
+    }
+
+    fn limit(
+        &self,
+        index: usize,
+        limit: &Limit,
+        ui: &UiFont,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let theme = &self.look.theme;
+        let dimmer = self.fg(|t| t.agents_dimmer);
+        let row = div()
+            .id(("menubar-limit", index))
+            .debug_selector(move || format!("menubar-limit-{index}"))
+            .relative()
+            .flex()
+            .items_center()
+            .gap(ui.px(10.0))
+            .h(ui.px(24.0))
+            .px(ui.px(PAD))
+            .text_size(ui.px(12.5))
+            .whitespace_nowrap()
+            .font_features(even())
+            .child(div().w(ui.px(70.0)).child(limit.name));
+        let amount = div()
+            .text_color(quota_view::tone(theme, limit))
+            .child(limit.amount.clone());
+        let later = if limit.age.is_empty() {
+            &limit.when
+        } else {
+            &limit.age
+        };
+        let later = div().text_color(dimmer).child(later.clone());
+        let row = if limit.used.is_some() {
+            row.child(quota_view::line(theme, ui, limit).flex_1())
+                .child(amount.w(ui.px(68.0)).text_right())
+                .child(later.w(ui.px(82.0)).text_right())
+        } else {
+            row.child(div().flex_1())
+                .child(amount)
+                .when(!limit.age.is_empty(), |row| row.child(later))
+        };
+        row.on_hover(cx.listener(move |this, on: &bool, _, cx| {
+            // Another may have been told of first.
+            if *on || this.over == Some(index) {
+                this.over = on.then_some(index);
+                cx.notify();
+            }
+        }))
+        .when(self.over == Some(index), |row| {
+            row.child(quota_view::all(theme, ui, limit))
+        })
+    }
+
     fn foot(&self, ui: &UiFont, cx: &mut Context<Self>) -> Div {
         let accent = self.fg(|t| t.agents_accent);
         let idle = self.look.panel.idle;
@@ -499,6 +575,7 @@ impl Render for PanelView {
             .child(measure)
             .child(self.sentence(&ui))
             .children(self.list(&ui, cx))
+            .children(self.limits(&ui, cx))
             .child(self.foot(&ui, cx));
         ui.apply(div())
             .id("menubar-panel")
