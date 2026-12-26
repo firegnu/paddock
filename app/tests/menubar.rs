@@ -198,7 +198,7 @@ fn the_panel_lists_who_waits_new_replies_and_those_at_work() {
     assert_eq!(
         working,
         [
-            ("canter", "Review session resume", "4m", State::Working),
+            ("canter", "Working", "4m", State::Working),
             (
                 "P2-204",
                 "Resume after server restart",
@@ -209,6 +209,23 @@ fn the_panel_lists_who_waits_new_replies_and_those_at_work() {
         ]
     );
     assert_eq!(panel.more, 0);
+}
+
+/// A session keeps the title it began with, so it says nothing of what a controller does now.
+#[test]
+fn a_controller_says_what_it_does_and_not_its_sessions_title() {
+    let mut busy = lead("p", "working", "Old title");
+    busy.last_tool = Some("Bash".into());
+    let here = unread(
+        agents(vec![busy, lead("q", "idle", "Old title")]),
+        &["q/main"],
+    );
+    let panel = alone(&here);
+    let line = |l: &paddock::menubar::Line| (l.name.clone(), l.title.clone(), l.reply.clone());
+    let own = |a: &str, b: &str, c: &str| (a.to_owned(), b.to_owned(), c.to_owned());
+    assert_eq!(line(&panel.working[0]), own("p", "Bash", ""));
+    // What it said stands under its name.
+    assert_eq!(line(&panel.replies[0]), own("q", "", "No reply yet"));
 }
 
 #[test]
@@ -240,7 +257,7 @@ fn two_on_the_same_task_go_by_their_own_names() {
         [
             ("P5-2", true, "Icons"),
             ("dev-1", false, "Quota"),
-            ("p", false, "Merging"),
+            ("p", false, "Working"),
             ("review-1", false, "Quota"),
         ]
     );
