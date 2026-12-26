@@ -472,7 +472,7 @@ fn hours(now: f64) -> impl Iterator<Item = f64> {
     (0..)
         .map(move |hour| first + 3600.0 * f64::from(hour))
         .take_while(|ago| *ago < SPAN)
-        .filter(|ago| *ago > 14.0 * 60.0)
+        .filter(|ago| *ago > 20.0 * 60.0)
 }
 
 /// The colours of the timeline, from the theme's.
@@ -2476,7 +2476,7 @@ mod tests {
         let hours: Vec<f64> = hours(now).collect();
         assert!((5..=6).contains(&hours.len()), "{hours:?}");
         for ago in hours {
-            assert!(ago > 840.0 && ago < SPAN);
+            assert!(ago > 1200.0 && ago < SPAN);
             assert!(clock(now - ago).ends_with(":00"), "{}", clock(now - ago));
         }
     }
