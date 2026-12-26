@@ -7,10 +7,13 @@ use super::*;
 use crate::{
     activity::local_offset,
     corral::{Client, NoHistory},
-    overview::{self, Ask, Away, Done, Files, Lane, Page, Past, Row, SPAN, State, Wanted, Who},
+    overview::{self, Ask, Away, Done, Files, Page, Past, Row, SPAN, State, Wanted, Who},
+    overview_motion::{self, Clock, Seen, TAILS, Way},
     reduce_motion,
 };
-use gpui::{BorderStyle, FontFeatures, KeyDownEvent, PaintQuad, WeakFocusHandle, fill, quad};
+use gpui::{
+    BorderStyle, ContentMask, FontFeatures, KeyDownEvent, PaintQuad, WeakFocusHandle, fill, quad,
+};
 use std::collections::HashSet;
 
 /// The window the mock-up is drawn for, and the most the page grows in a larger one.
@@ -57,8 +60,8 @@ const THICK: f32 = 7.0;
 const THINNER: f32 = 5.5;
 const ENDED: f32 = 5.0;
 const THIN: f32 = 1.5;
-/// The light on what goes on now.
-const LIGHT: f32 = 16.0;
+/// The light down the line of now.
+const FALLING: f32 = 90.0;
 /// What fades out at the lower edge while more is below.
 const FADE: f32 = 34.0;
 
@@ -121,17 +124,31 @@ pub(super) struct Open {
     reading: Option<Task<()>>,
     /// What each machine's agents have done, `None` for this Mac.
     pasts: HashMap<Option<String>, Reading>,
+    /// When it was opened, the moment it is drawn at, what it showed last, and the timer that
+    /// has it drawn again.
+    opened: Instant,
+    clock: Clock,
+    seen: Seen,
+    beat: Option<Task<()>>,
 }
 
 impl Open {
     fn lit(&self, who: &Who) -> bool {
         self.chosen.as_ref() == Some(who)
     }
+
+    /// How much of what `machine`'s agents did before shows: it comes in, read after the page.
+    fn before(&self, machine: Option<&String>) -> f32 {
+        let past = self.pasts.get(&machine.cloned());
+        self.clock.late(past.and_then(|past| past.came))
+    }
 }
 
 /// What a machine's agents have done, and when to read it again.
 struct Reading {
     past: Option<Past>,
+    /// When the first read was done, in the page's seconds, whatever came of it.
+    came: Option<f64>,
     /// Its corral has no history: not asked again while the page is open.
     old: bool,
     due: bool,
@@ -230,6 +247,8 @@ struct Line<'a> {
     height: f32,
     /// Where its line in the timeline lies, from its top.
     middle: f32,
+    /// How many agents have a line above it.
+    nth: usize,
     what: What<'a>,
 }
 
@@ -298,10 +317,13 @@ impl<'a> Plan<'a> {
     /// Adds a line at the foot; where its line in the timeline lies.
     fn put(&mut self, height: f32, middle: f32, what: What<'a>) -> f32 {
         let top = self.height;
+        let above = self.lines.last();
+        let nth = above.map_or(0, |line| line.nth + usize::from(line.who().is_some()));
         self.lines.push(Line {
             top,
             height,
             middle,
+            nth,
             what,
         });
         self.height += height;
@@ -379,6 +401,18 @@ struct Shades {
     hour: Hsla,
     line: Hsla,
     fork: Hsla,
+    light: Hsla,
+}
+
+/// What the timeline is drawn by.
+#[derive(Clone, Copy)]
+struct Drawn {
+    track: Track,
+    shades: Shades,
+    now: f64,
+    clock: Clock,
+    /// How much of what was done before shows: it comes in when it is read after the page.
+    before: f32,
 }
 
 /// What is painted under the words, unscaled.
@@ -389,15 +423,17 @@ struct Ink {
     /// Thin level lines: from, to and how far down.
     lines: Vec<(f32, f32, f32, Hsla)>,
     /// From, the two points it bends to, and to.
-    bends: Vec<[(f32, f32); 4]>,
+    bends: Vec<([(f32, f32); 4], Hsla)>,
     bars: Vec<Bar>,
-    /// A state now: where, how large, its colour, and whether it is hollow.
-    dots: Vec<(f32, f32, f32, Hsla, bool)>,
+    /// The lights' tails: along which points, how thick, and how much shows.
+    lights: Vec<(Vec<(f32, f32)>, f32, f32)>,
+    /// The rings that go out from a dot: where, how large, and how thick.
+    rings: Vec<(f32, f32, f32, f32, Hsla)>,
     halos: Vec<(f32, f32, f32, Hsla)>,
-    /// The halos of those that wait, which breathe.
-    beats: Vec<(f32, f32, f32, Hsla)>,
-    /// What goes on now with a light on it: from, to and how far down.
-    lights: Vec<(f32, f32, f32)>,
+    /// A state now: where, how large, its colour, and how much of it shows if it is hollow.
+    dots: Vec<(f32, f32, f32, Hsla, Option<f32>)>,
+    /// How far across what goes on is drawn as the page opens; all of it with none.
+    edge: Option<f32>,
     /// What to say under the mouse: from, to and how far down.
     said: Vec<(f32, f32, f32, SharedString)>,
 }
@@ -435,24 +471,32 @@ fn round(origin: Point<Pixels>, (x, y, radius): (f32, f32, f32), color: Hsla, s:
 }
 
 impl Ink {
-    fn paint(&self, shades: Shades, origin: Point<Pixels>, s: f32, window: &mut Window) {
+    fn paint(&self, shades: Shades, bounds: Bounds<Pixels>, s: f32, window: &mut Window) {
+        let origin = bounds.origin;
         for &(x, down) in &self.hours {
             let hour = boxed(origin, (x - 0.5, 26.0, 1.0, down - 26.0), s);
             window.paint_quad(fill(hour, shades.hour));
         }
+        let mask = self.edge.map(|edge| ContentMask {
+            bounds: Bounds::new(origin, size(px(edge * s), bounds.size.height)),
+        });
+        window.with_content_mask(mask, |window| self.paint_lanes(shades, origin, s, window));
+    }
+
+    fn paint_lanes(&self, shades: Shades, origin: Point<Pixels>, s: f32, window: &mut Window) {
         for &(from, to, y, color) in &self.lines {
             let line = boxed(origin, (from, y - THIN / 2.0, to - from, THIN), s);
             window.paint_quad(fill(line, color));
         }
-        if !self.bends.is_empty() {
+        for bends in self.bends.chunk_by(|(_, one), (_, next)| one == next) {
             let mut path = gpui::PathBuilder::stroke(px(THIN * s));
-            for bend in &self.bends {
+            for (bend, _) in bends {
                 let [from, a, b, to] = bend.map(|(x, y)| place(origin, x, y, s));
                 path.move_to(from);
                 path.cubic_bezier_to(to, a, b);
             }
             if let Ok(path) = path.build() {
-                window.paint_path(path, shades.fork);
+                window.paint_path(path, bends[0].1);
             }
         }
         for bar in &self.bars {
@@ -476,49 +520,48 @@ impl Ink {
             };
             window.paint_quad(painted.corner_radii(radius));
         }
+        for (points, thick, shown) in &self.lights {
+            let color = shades.light.opacity(*shown);
+            let (from, to) = (points[0], points[points.len() - 1]);
+            // Level: a box does. Else it goes round a bend.
+            if from.1 == to.1 {
+                let bounds = (from.0, from.1 - thick / 2.0, to.0 - from.0, *thick);
+                let tail = fill(boxed(origin, bounds, s), color);
+                window.paint_quad(tail.corner_radii(px(thick.min(to.0 - from.0) / 2.0 * s)));
+                continue;
+            }
+            let mut path = gpui::PathBuilder::stroke(px(thick * s));
+            path.move_to(place(origin, from.0, from.1, s));
+            for (x, y) in &points[1..] {
+                path.line_to(place(origin, *x, *y, s));
+            }
+            if let Ok(path) = path.build() {
+                window.paint_path(path, color);
+            }
+        }
+        let ringed = |(x, y, radius): (f32, f32, f32), ground, thick: f32, color| {
+            let bounds = (x - radius, y - radius, 2.0 * radius, 2.0 * radius);
+            quad(
+                boxed(origin, bounds, s),
+                px(radius * s),
+                ground,
+                px(thick * s),
+                color,
+                BorderStyle::Solid,
+            )
+        };
+        for &(x, y, radius, thick, color) in &self.rings {
+            let ring = (x, y, radius + thick / 2.0);
+            window.paint_quad(ringed(ring, gpui::transparent_black(), thick, color));
+        }
         for &(x, y, radius, color) in &self.halos {
             window.paint_quad(round(origin, (x, y, radius), color, s));
         }
         for &(x, y, radius, color, hollow) in &self.dots {
-            if !hollow {
-                window.paint_quad(round(origin, (x, y, radius), color, s));
-                continue;
-            }
-            let bounds = boxed(
-                origin,
-                (x - radius, y - radius, 2.0 * radius, 2.0 * radius),
-                s,
-            );
-            window.paint_quad(quad(
-                bounds,
-                px(radius * s),
-                shades.ground,
-                px(2.0 * s),
-                color,
-                BorderStyle::Solid,
-            ));
-        }
-    }
-
-    /// The lights, `phase` of their way along.
-    fn paint_lights(&self, phase: f32, origin: Point<Pixels>, s: f32, window: &mut Window) {
-        for &(from, to, y) in &self.lights {
-            let at = from + phase * (to - from + LIGHT) - LIGHT;
-            let (left, right) = (at.max(from), (at + LIGHT).min(to));
-            if right > left {
-                let light = boxed(origin, (left, y - 1.0, right - left, 2.0), s);
-                window.paint_quad(fill(light, gpui::white().opacity(0.6)).corner_radii(px(s)));
-            }
-        }
-    }
-
-    /// The breathing halos, `phase` of a breath along.
-    fn paint_beats(&self, phase: f32, origin: Point<Pixels>, s: f32, window: &mut Window) {
-        let out = ease_in_out(1.0 - (2.0 * phase - 1.0).abs());
-        for &(x, y, radius, color) in &self.beats {
-            let radius = radius * (1.0 + 0.55 * out);
-            let color = color.opacity(0.32 - 0.22 * out);
-            window.paint_quad(round(origin, (x, y, radius), color, s));
+            window.paint_quad(match hollow {
+                None => round(origin, (x, y, radius), color, s),
+                Some(shown) => ringed((x, y, radius), shades.ground.opacity(shown), 2.0, color),
+            });
         }
     }
 }
@@ -549,6 +592,10 @@ impl PaddockWindow {
             wanted: Wanted::new(),
             reading: None,
             pasts: HashMap::new(),
+            opened: Instant::now(),
+            clock: Clock::default(),
+            seen: Seen::default(),
+            beat: None,
         });
         self.popup = Some(Popup::Overview);
         cx.notify();
@@ -640,6 +687,7 @@ impl PaddockWindow {
             };
             let reading = open.pasts.entry(machine.clone()).or_insert(Reading {
                 past: None,
+                came: None,
                 old: false,
                 due: true,
                 running: HashSet::new(),
@@ -659,7 +707,9 @@ impl PaddockWindow {
                 let read = cx.background_spawn(async move { Past::read(&client) });
                 let read = read.await;
                 this.update(cx, |this, cx| {
+                    let now = this.overview.as_ref().map(|open| open.opened.elapsed());
                     if let Some(reading) = this.overview_reading(&machine) {
+                        reading.came = reading.came.or(now.map(|now| now.as_secs_f64()));
                         match read {
                             Ok(past) => reading.past = Some(past),
                             Err(NoHistory::Old) => reading.old = true,
@@ -683,6 +733,38 @@ impl PaddockWindow {
 
     fn overview_reading(&mut self, machine: &Option<String>) -> Option<&mut Reading> {
         self.overview.as_mut()?.pasts.get_mut(machine)
+    }
+
+    /// Moves the page on to this moment, `page` what it shows, and has it drawn again soon if
+    /// anything on it moves: one timer for all of it, and none once it is closed.
+    fn beat_overview(&mut self, page: &Page, cx: &mut Context<Self>) {
+        let on_show = self.popup == Some(Popup::Overview);
+        let Some(open) = &mut self.overview else {
+            return;
+        };
+        let now = open.opened.elapsed().as_secs_f64();
+        let ready = open
+            .pasts
+            .get(&None)
+            .is_some_and(|past| past.came.is_some());
+        open.clock.tick(now, ready, reduce_motion::on());
+        open.seen.note(page, now);
+        let lively = !page.asks.is_empty() || page.rows().next().is_some();
+        if !on_show || !open.clock.moves(lively) {
+            open.beat = None;
+        } else if open.beat.is_none() {
+            open.beat = Some(cx.spawn(async move |this, cx| {
+                let frame = Duration::from_secs_f64(1.0 / overview_motion::FPS);
+                cx.background_executor().timer(frame).await;
+                this.update(cx, |this, cx| {
+                    if let Some(open) = &mut this.overview {
+                        open.beat = None;
+                        cx.notify();
+                    }
+                })
+                .ok();
+            }));
+        }
     }
 
     /// What the page says now.
@@ -749,6 +831,7 @@ impl PaddockWindow {
             self.read_pasts(cx);
         }
         let page = self.overview_page(cx);
+        self.beat_overview(&page, cx);
         let window_size = window.viewport_size().map(f32::from);
         let view = (window_size.width, window_size.height);
         let base = UiFont::get(cx);
@@ -864,8 +947,14 @@ impl PaddockWindow {
                         )),
                 )
                 .child(self.overview_bar(bar, &ui, cx))
-                .child(self.overview_sentence(&page, ui.scale(ABOVE) - bar, &ui))
-                .children(self.overview_asks(&page.asks, window_size.height * ASKS_MOST, &ui, cx))
+                .child(self.overview_sentence(&page, open, ui.scale(ABOVE) - bar, &ui))
+                .children(self.overview_asks(
+                    &page.asks,
+                    open.clock,
+                    window_size.height * ASKS_MOST,
+                    &ui,
+                    cx,
+                ))
                 .child(self.overview_day(&plan, open, ground, &ui, cx))
                 .child(self.overview_keys(&ui)),
         )
@@ -932,35 +1021,41 @@ impl PaddockWindow {
     }
 
     /// The sentence, `above` under the bar, and the smaller line under it.
-    fn overview_sentence(&self, page: &Page, above: f32, ui: &UiFont) -> Div {
-        let mut text = String::new();
-        let mut colored = Vec::new();
-        for (piece, state) in &page.sentence.pieces {
-            let from = text.len();
-            text.push_str(piece);
-            if let Some(state) = state {
-                let color = HighlightStyle {
-                    color: Some(self.fg(state.color())),
-                    ..HighlightStyle::default()
-                };
-                colored.push((from..text.len(), color));
+    fn overview_sentence(&self, page: &Page, open: &Open, above: f32, ui: &UiFont) -> Div {
+        // Each part by itself, for one that changed to come up alone.
+        let parts = overview_motion::clauses(&page.sentence.pieces);
+        let parts = parts.into_iter().enumerate().map(|(nth, pieces)| {
+            let mut text = String::new();
+            let mut colored = Vec::new();
+            for (piece, state) in pieces {
+                let from = text.len();
+                text.push_str(&piece);
+                if let Some(state) = state {
+                    let color = HighlightStyle {
+                        color: Some(self.fg(state.color())),
+                        ..HighlightStyle::default()
+                    };
+                    colored.push((from..text.len(), color));
+                }
             }
-        }
+            let up = open.clock.clause(open.seen.clause(nth));
+            risen(div().max_w_full(), up, ui).child(StyledText::new(text).with_highlights(colored))
+        });
         div()
             .relative()
             .flex_shrink_0()
             .pt(px(above.max(0.0)))
             .px(ui.px(SIDE + PAD))
             .child(
-                div()
+                risen(div().flex().flex_wrap(), open.clock.rise(0.0), ui)
                     .text_size(ui.px(37.0))
                     .line_height(relative(1.18))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(self.fg(|t| t.bright))
-                    .child(StyledText::new(text).with_highlights(colored)),
+                    .children(parts),
             )
             .child(
-                div()
+                risen(div(), open.clock.rise(0.07), ui)
                     .mt(ui.px(7.0))
                     .min_h(ui.px(21.0))
                     .text_size(ui.px(14.5))
@@ -1030,6 +1125,7 @@ impl PaddockWindow {
     fn overview_asks(
         &self,
         asks: &[Ask],
+        clock: Clock,
         most: f32,
         ui: &UiFont,
         cx: &mut Context<Self>,
@@ -1037,14 +1133,15 @@ impl PaddockWindow {
         if asks.is_empty() {
             return None;
         }
-        let area = div()
+        let glow = 0.13 * clock.glow();
+        let area = risen(div(), clock.rise(0.12), ui)
             .id("overview-asks")
             .max_h(px(most))
             .overflow_y_scroll();
         let area = if asks.len() <= CARDS {
             let cards = asks.iter().enumerate();
             let cards: Vec<_> = cards
-                .map(|(index, ask)| self.overview_card(index, ask, ui, cx))
+                .map(|(index, ask)| self.overview_card(index, ask, glow, ui, cx))
                 .collect();
             area.flex()
                 .items_start()
@@ -1060,7 +1157,11 @@ impl PaddockWindow {
             area.px(ui.px(8.0))
                 .py(ui.px(7.0))
                 .rounded(ui.px(16.0))
-                .bg(wash(self.fg(State::Waiting.color()), 0.13, 0.045))
+                .bg(wash(
+                    self.fg(State::Waiting.color()),
+                    0.13 + glow,
+                    0.045 + glow,
+                ))
                 .children(lines)
         };
         Some(
@@ -1126,6 +1227,7 @@ impl PaddockWindow {
         &self,
         index: usize,
         ask: &Ask,
+        glow: f32,
         ui: &UiFont,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
@@ -1198,7 +1300,7 @@ impl PaddockWindow {
             .px(ui.px(18.0))
             .pb(ui.px(16.0))
             .rounded(ui.px(16.0))
-            .bg(wash(tone, 0.15, 0.05))
+            .bg(wash(tone, 0.15 + glow, 0.05 + glow))
             .child(
                 div()
                     .flex()
@@ -1303,6 +1405,17 @@ impl PaddockWindow {
             hour: toward(0.13),
             line: toward(0.35),
             fork: toward(0.5),
+            light: self.light(self.fg(State::Working.color())),
+        }
+    }
+
+    /// The light on something of `color`: nearly white, or on a light ground nearly as dark as
+    /// the text.
+    fn light(&self, color: Hsla) -> Hsla {
+        if self.theme.is_light() {
+            crate::motion::mix(color, self.fg(|t| t.bright), 0.55)
+        } else {
+            crate::motion::mix(color, gpui::white(), 0.7)
         }
     }
 
@@ -1322,13 +1435,14 @@ impl PaddockWindow {
         stretches: &[overview::Stretch],
         (from, to): (f32, f32),
         (y, thick): (f32, f32),
-        track: Track,
-        (shades, now): (Shades, f64),
+        drawn: Drawn,
     ) {
+        let Drawn { track, now, .. } = drawn;
         for stretch in stretches {
             let mut left = track.at(stretch.from).clamp(from, to);
             let mut right = track.at(stretch.to).clamp(from, to);
-            let color = self.before(stretch.state, shades.ground);
+            let shown = if stretch.now { 1.0 } else { drawn.before };
+            let color = self.before(stretch.state, drawn.shades.ground);
             if stretch.now {
                 left = left.min(right - 7.0);
             } else if track.at(stretch.to) <= from || track.at(stretch.from) >= to {
@@ -1342,12 +1456,9 @@ impl PaddockWindow {
                 to: right,
                 y,
                 thick,
-                color,
+                color: color.opacity(shown),
                 end: stretch.now.then(|| self.fg(stretch.state.color())),
             });
-            if stretch.now && stretch.state == State::Working && right - left > 26.0 {
-                ink.lights.push((left, right, y));
-            }
             let did = match stretch.state {
                 State::Waiting => "Waited for you",
                 State::Quiet => "No output",
@@ -1365,53 +1476,92 @@ impl PaddockWindow {
         }
     }
 
-    /// An agent's line in the timeline, from `left` on.
+    /// `row`'s line in the timeline, from `left` on, `nth` from the top; `way` is the one its
+    /// light goes. It is a controller's with `lead`.
     fn overview_lane(
         &self,
         ink: &mut Ink,
-        (lane, state): (&Lane, State),
+        (row, nth, lead): (&Row, usize, bool),
         (left, y): (f32, f32),
-        lead: bool,
-        track: Track,
-        (shades, now): (Shades, f64),
+        way: Way,
+        open: &Open,
+        drawn: Drawn,
     ) {
+        let Drawn { track, clock, .. } = drawn;
+        let (lane, state) = (&row.lane, row.state);
         for (index, (from, to)) in lane.runs.iter().enumerate() {
             let from = if index == 0 { left } else { track.at(*from) };
             let to = track.at(*to);
             if to > from {
-                ink.lines.push((from, to, y, shades.line));
+                ink.lines.push((from, to, y, drawn.shades.line));
             }
         }
         let thick = if lead { THICK } else { THINNER };
         let within = (left.min(track.now), track.now);
-        let drawn = (shades, now);
-        self.overview_stretches(ink, &lane.stretches, within, (y, thick), track, drawn);
+        self.overview_stretches(ink, &lane.stretches, within, (y, thick), drawn);
         let color = self.fg(state.color());
         let radius = if lead { 6.5 } else { 5.0 };
-        let halo = 2.1 * radius;
-        match state {
-            State::Waiting if !reduce_motion::on() => ink.beats.push((track.now, y, halo, color)),
-            State::Waiting | State::Error | State::Working => {
-                ink.halos.push((track.now, y, halo, color.opacity(0.2)))
+        let (seen, changed) = open.seen.of(&row.who);
+        let mut ring = |thick: f32, (large, shown): (f32, f32)| {
+            let color = color.opacity(shown);
+            let ring = (track.now, y, radius * large, thick * large, color);
+            ink.rings.push(ring);
+        };
+        if state == State::Working {
+            clock.ring(seen).into_iter().for_each(|out| ring(1.6, out));
+            if let Some((share, shown)) = clock.light(seen) {
+                for (long, strength, wide) in TAILS {
+                    let tail = way.tail(share, long);
+                    ink.lights
+                        .extend(tail.map(|tail| (tail, thick * wide, strength * shown)));
+                }
             }
-            _ => {}
         }
-        let hollow = state == State::Idle;
+        let burst = clock.burst(changed);
+        burst.into_iter().for_each(|out| ring(2.0, out));
+        let (large, landed) = clock.land(nth);
+        let radius = radius * large;
+        let (halo, shown) = match state {
+            State::Waiting => clock.halo(),
+            State::Error | State::Working => (1.0, 0.2),
+            _ => (0.0, 0.0),
+        };
+        if shown > 0.0 {
+            let color = color.opacity(shown * landed);
+            ink.halos.push((track.now, y, 2.1 * radius * halo, color));
+        }
+        let breath = clock.breath(seen) * landed;
+        let hollow = (state == State::Idle).then_some(breath);
+        let color = color.opacity(hollow.unwrap_or(landed));
         ink.dots.push((track.now, y, radius, color, hollow));
     }
 
     /// Everything of the timeline but its words.
-    fn overview_ink(&self, plan: &Plan, shades: Shades, now: f64) -> Ink {
-        let track = plan.track;
-        let mut ink = Ink::default();
+    fn overview_ink(&self, plan: &Plan, open: &Open, shades: Shades, now: f64) -> Ink {
+        let (track, clock) = (plan.track, open.clock);
+        let sweep = clock.sweep();
+        let mut ink = Ink {
+            edge: sweep.map(|swept| swept * (plan.width + SIDE)),
+            ..Ink::default()
+        };
+        // Where the line of the controller above begins.
+        let mut lead = track.left;
         for ago in hours(now) {
             ink.hours.push((track.at(ago), plan.height));
         }
-        let drawn = (shades, now);
+        let drawn = |row: &Row| Drawn {
+            track,
+            shades,
+            now,
+            clock,
+            before: open.before(row.who.machine.as_ref()),
+        };
         for line in &plan.lines {
             let y = line.top + line.middle;
             match &line.what {
                 What::Lead(_, row, done) => {
+                    let drawn = drawn(row);
+                    let fork = shades.fork.opacity(drawn.before);
                     for (level, done) in done {
                         let (from, to) = track.ends(done);
                         let low = y + LOOP_DROP + LOOP_EVERY * *level as f32;
@@ -1422,38 +1572,38 @@ impl PaddockWindow {
                         let flat = (if whole { from + reach } else { from }, to - reach);
                         if whole {
                             let (a, b) = (from + 16.0 * bent, from + 6.0 * bent);
-                            ink.bends.push([(from, y), (a, y), (b, low), (flat.0, low)]);
+                            ink.bends
+                                .push(([(from, y), (a, y), (b, low), (flat.0, low)], fork));
                         }
                         let (a, b) = (to - 6.0 * bent, to - 16.0 * bent);
-                        ink.bends.push([(flat.1, low), (a, low), (b, y), (to, y)]);
-                        ink.lines.push((flat.0, flat.1, low, shades.fork));
+                        ink.bends
+                            .push(([(flat.1, low), (a, low), (b, y), (to, y)], fork));
+                        ink.lines.push((flat.0, flat.1, low, fork));
                         let stretches = &done.stretches;
-                        self.overview_stretches(
-                            &mut ink,
-                            stretches,
-                            flat,
-                            (low, ENDED),
-                            track,
-                            drawn,
-                        );
+                        self.overview_stretches(&mut ink, stretches, flat, (low, ENDED), drawn);
                     }
                     let left = row.lane.began().map_or(track.now, |ago| track.at(ago));
-                    let lane = (&row.lane, row.state);
-                    self.overview_lane(&mut ink, lane, (left, y), true, track, drawn);
+                    lead = left;
+                    let way = Way::new(None, left, (left, track.now, y));
+                    let lane = (*row, line.nth, true);
+                    self.overview_lane(&mut ink, lane, (left, y), way, open, drawn);
                 }
                 What::Agent(row, from) => {
                     let began = row.lane.began();
                     let mut left = began.map_or(track.now, |ago| track.at(ago));
+                    let mut bend = None;
                     if let Some(from) = from
                         && began.is_some_and(|ago| ago < SPAN)
                     {
                         let x = left.min(track.now - FORK_LAST);
                         left = x + FORK;
-                        ink.bends
-                            .push([(x, *from), (x + 22.0, *from), (x + 8.0, y), (left, y)]);
+                        let down = [(x, *from), (x + 22.0, *from), (x + 8.0, y), (left, y)];
+                        ink.bends.push((down, shades.fork));
+                        bend = Some(down);
                     }
-                    let lane = (&row.lane, row.state);
-                    self.overview_lane(&mut ink, lane, (left, y), false, track, drawn);
+                    let way = Way::new(bend, lead, (left, track.now, y));
+                    let lane = (*row, line.nth, false);
+                    self.overview_lane(&mut ink, lane, (left, y), way, open, drawn(row));
                 }
                 What::Repository(_) | What::Machine(_) => {}
             }
@@ -1477,37 +1627,16 @@ impl PaddockWindow {
         let s = ui.scale(1.0);
         let time = now();
         let shades = self.shades(ground);
-        let ink = Rc::new(self.overview_ink(plan, shades, time));
-        let layer = || div().absolute().top_0().left_0().size_full();
-        let still = ink.clone();
+        let ink = Rc::new(self.overview_ink(plan, open, shades, time));
+        let painted = ink.clone();
         let drawn = canvas(
             |_, _, _| {},
-            move |bounds, _, window, _| still.paint(shades, bounds.origin, s, window),
+            move |bounds, _, window, _| painted.paint(shades, bounds, s, window),
         )
+        .absolute()
+        .top_0()
+        .left_0()
         .size_full();
-        type Paint = fn(&Ink, f32, Point<Pixels>, f32, &mut Window);
-        let moving = |id: &'static str, every: u64, paint: Paint| {
-            let ink = ink.clone();
-            layer().with_animation(
-                id,
-                Animation::new(Duration::from_millis(every))
-                    .repeat_synced()
-                    .with_max_fps(30.0),
-                move |layer, phase| {
-                    let ink = ink.clone();
-                    layer.child(
-                        canvas(
-                            |_, _, _| {},
-                            move |bounds, _, window, _| {
-                                paint(&ink, phase, bounds.origin, s, window)
-                            },
-                        )
-                        .size_full(),
-                    )
-                },
-            )
-        };
-        let moves = !reduce_motion::on();
         let track = plan.track;
         let label = |x: f32, y: f32| {
             div()
@@ -1524,6 +1653,21 @@ impl PaddockWindow {
         };
         let marks = hours(time).map(|ago| label(track.at(ago), 2.0).child(clock(time - ago)));
         let accent = self.fg(|t| t.agents_accent);
+        let long = plan.height - 24.0;
+        let falling = self.light(accent);
+        let falling = open.clock.fall().map(|(share, shown)| {
+            div()
+                .absolute()
+                .top(ui.px(share * (long + FALLING) - FALLING))
+                .left_0()
+                .w_full()
+                .h(ui.px(FALLING))
+                .opacity(shown)
+                .bg(wash_down(falling, 0.0, 1.0))
+        });
+        // As the page opens the names come with what they stand under.
+        let edge = ink.edge.unwrap_or(f32::INFINITY);
+        let before = open.before(None);
         let names = plan.lines.iter().flat_map(|line| {
             let done = match &line.what {
                 What::Lead(_, _, done) => done.as_slice(),
@@ -1535,7 +1679,10 @@ impl PaddockWindow {
                 ((from + to) / 2.0, y + LOOP_EVERY * *level as f32, &done.id)
             })
         });
-        let names = names.map(|(x, y, id)| label(x, y).child(id.clone()));
+        let names = names.map(|(x, y, id)| {
+            let shown = ((edge - x) / LOOP).clamp(0.0, 1.0) * before;
+            label(x, y).opacity(shown).child(id.clone())
+        });
         let words: Vec<AnyElement> = plan
             .lines
             .iter()
@@ -1600,23 +1747,27 @@ impl PaddockWindow {
                         .w_full()
                         .h(ui.px(plan.height))
                         .children(words)
-                        .child(layer().child(drawn))
-                        .when(moves && !ink.lights.is_empty(), |day| {
-                            day.child(moving("overview-lights", 2800, Ink::paint_lights))
-                        })
-                        .when(moves && !ink.beats.is_empty(), |day| {
-                            day.child(moving("overview-beats", 2200, Ink::paint_beats))
-                        })
-                        // Now: from its clock down through every line.
+                        // Now: from its clock down behind every line, and the light on it.
                         .child(
                             div()
                                 .absolute()
                                 .left(ui.px(track.now - 0.5))
                                 .top(ui.px(24.0))
                                 .w(ui.px(1.0))
-                                .h(ui.px(plan.height - 24.0))
+                                .h(ui.px(long))
                                 .bg(wash_down(accent, 0.75, 0.08)),
                         )
+                        .child(
+                            div()
+                                .absolute()
+                                .left(ui.px(track.now - 1.0))
+                                .top(ui.px(24.0))
+                                .w(ui.px(2.0))
+                                .h(ui.px(long))
+                                .overflow_hidden()
+                                .children(falling),
+                        )
+                        .child(drawn)
                         .children(marks)
                         .child(
                             label(track.now, 2.0)
@@ -1666,18 +1817,21 @@ impl PaddockWindow {
         ui: &UiFont,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let clock = open.clock;
+        let (shown, down) = clock.words(line.nth);
         let at = |x: f32, y: f32| div().absolute().left(ui.px(x)).top(ui.px(y));
+        let words_at = |x: f32, y: f32| at(x, y + down).opacity(shown);
         let (name, row) = match &line.what {
             What::Lead(name, row, _) => (Some(*name), *row),
             What::Agent(row, _) => (None, *row),
             What::Repository(name) => {
-                return at(SIDE + PAD, line.top)
+                return words_at(SIDE + PAD, line.top)
                     .w(ui.px(words_end(plan.width) - SIDE - PAD))
                     .child(self.overview_name(name, true, plan.room, ui).truncate())
                     .into_any_element();
             }
             What::Machine(name) => {
-                return at(SIDE + PAD, line.top + 4.0)
+                return words_at(SIDE + PAD, line.top + 4.0)
                     .text_size(ui.px(12.0))
                     .text_color(self.fg(|t| t.agents_dimmer))
                     .child(format!("On {name}"))
@@ -1692,7 +1846,10 @@ impl PaddockWindow {
         let idle = row.state == State::Idle;
         let accent = self.fg(|t| t.agents_accent);
         let lit = open.lit(&row.who);
-        let lit_ground = accent.opacity(0.065);
+        // Lit a while too when its state has changed.
+        let resting = if lit { 0.065 } else { 0.0 };
+        let changed = clock.wash(open.seen.of(&row.who).1);
+        let lit_ground = accent.opacity(resting + (0.17 - resting) * changed);
         let start = SIDE + PAD + if name.is_some() { 0.0 } else { INDENT };
         let width = words_end(plan.width) - start;
         let text = if idle {
@@ -1840,11 +1997,11 @@ impl PaddockWindow {
             .h(ui.px(line.height - 2.0))
             .rounded(ui.px(12.0))
             .cursor_pointer()
-            .when(lit, |line| line.bg(lit_ground))
+            .when(lit || changed > 0.0, |line| line.bg(lit_ground))
             .on_hover(self.overview_hover(row.who.clone(), cx))
             .on_click(self.overview_go(row.who.clone(), cx))
             .child(
-                at(start - SIDE, line.middle - half)
+                words_at(start - SIDE, line.middle - half)
                     .w(ui.px(width))
                     .child(first)
                     .children(second)
@@ -1852,6 +2009,7 @@ impl PaddockWindow {
             )
             .child(
                 at(plan.track.now + 22.0 - SIDE, line.middle - 9.0)
+                    .opacity(clock.status(line.nth))
                     .text_size(ui.px(12.5))
                     .line_height(ui.px(18.0))
                     .whitespace_nowrap()
@@ -1894,6 +2052,11 @@ impl PaddockWindow {
     }
 }
 
+/// `element` as much of it shows and as far under its place as `up` says.
+fn risen(element: Div, (shown, down): (f32, f32), ui: &UiFont) -> Div {
+    element.relative().top(ui.px(down)).opacity(shown)
+}
+
 /// `color` across what waits, fainter to the right.
 fn wash(color: Hsla, from: f32, to: f32) -> gpui::Background {
     gpui::linear_gradient(
@@ -1915,6 +2078,7 @@ fn wash_down(color: Hsla, from: f32, to: f32) -> gpui::Background {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use overview::Lane;
 
     #[test]
     fn the_page_grows_with_the_window_to_a_point_and_never_shrinks() {

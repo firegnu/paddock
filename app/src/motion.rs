@@ -530,7 +530,7 @@ fn millis(duration: Duration) -> f32 {
 
 /// The value `t` (0 to 1) of the way through `frames`, `(time, value)` pairs from 0 to 1, eased
 /// along each step between two of them as CSS keyframes are.
-fn keyframes(t: f32, frames: &[(f32, f32)], ease: Bezier) -> f32 {
+pub fn keyframes(t: f32, frames: &[(f32, f32)], ease: Bezier) -> f32 {
     for step in frames.windows(2) {
         let ((t0, from), (t1, to)) = (step[0], step[1]);
         if t <= t1 {
@@ -542,11 +542,11 @@ fn keyframes(t: f32, frames: &[(f32, f32)], ease: Bezier) -> f32 {
 
 /// A CSS `cubic-bezier(x1, y1, x2, y2)` timing curve.
 #[derive(Clone, Copy, Debug)]
-struct Bezier(f32, f32, f32, f32);
+pub struct Bezier(pub f32, pub f32, pub f32, pub f32);
 
 impl Bezier {
     /// The curve's value `x` (0 to 1) of the way through the time.
-    fn at(self, x: f32) -> f32 {
+    pub fn at(self, x: f32) -> f32 {
         if x <= 0.0 {
             return 0.0;
         } else if x >= 1.0 {
