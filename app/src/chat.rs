@@ -405,6 +405,28 @@ pub struct Step {
     pub failed: bool,
 }
 
+/// A tool's name in words when it is written as code is, `likeThis`: canter names its own so. Any
+/// other is as its agent writes it.
+fn in_words(tool: &str) -> String {
+    let code = tool.starts_with(|c: char| c.is_ascii_lowercase())
+        && tool.chars().any(|c| c.is_ascii_uppercase())
+        && tool.chars().all(|c| c.is_ascii_alphanumeric());
+    if !code {
+        return tool.to_owned();
+    }
+    let mut words = String::new();
+    for (at, letter) in tool.char_indices() {
+        if letter.is_ascii_uppercase() {
+            words.push(' ');
+        }
+        words.push(match at {
+            0 => letter.to_ascii_uppercase(),
+            _ => letter.to_ascii_lowercase(),
+        });
+    }
+    words
+}
+
 /// A step in words; none for an item that is not one. Paths are given from the agent's directory
 /// or `home`.
 pub fn step(item: &Item, cwd: Option<&str>, home: Option<&str>) -> Option<Step> {
@@ -440,7 +462,7 @@ pub fn step(item: &Item, cwd: Option<&str>, home: Option<&str>) -> Option<Step> 
         Action::Run if running => "Running",
         Action::Run => "Ran",
         Action::Agent => "Agent",
-        Action::Other => tool,
+        Action::Other => &in_words(tool),
     };
     let failed = status == Progress::Failed;
     let changed = match lines {
