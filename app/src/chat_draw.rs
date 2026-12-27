@@ -1179,11 +1179,12 @@ impl ChatView {
             div().child(how_long(now() - at))
         } else if step.failed {
             let time = step.right.strip_prefix("failed").unwrap_or_default();
+            let time = Some(time.trim_start().to_owned()).filter(|time| !time.is_empty());
             div()
                 .flex()
                 .gap(ui.px(4.0))
                 .child(div().text_color(ink.red).child("failed"))
-                .child(time.trim_start().to_owned())
+                .children(time)
         } else {
             div().child(step.right.clone())
         };
