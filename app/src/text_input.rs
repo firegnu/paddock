@@ -363,6 +363,23 @@ impl TextInput {
         &self.edit.content
     }
 
+    /// Whether some of it is selected.
+    pub fn selected(&self) -> bool {
+        !self.edit.selected_range.is_empty()
+    }
+
+    /// Selects nothing, when what is selected is elsewhere now.
+    pub fn unselect(&mut self, cx: &mut Context<Self>) {
+        let end = self.edit.selected_range.end;
+        self.edit.selected_range = end..end;
+        cx.notify();
+    }
+
+    /// Whether an input method has words here that are not picked yet: its keys are its own.
+    pub fn composing(&self) -> bool {
+        self.edit.marked_range.is_some()
+    }
+
     /// Whether the cursor is after the last character, for what scrolls the field to keep up with
     /// typing there.
     pub fn at_end(&self) -> bool {

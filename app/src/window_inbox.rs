@@ -72,15 +72,15 @@ pub(super) struct Inbox {
     /// What was typed and not sent, by agent.
     drafts: HashMap<Who, String>,
     /// What was sent, by agent, until its next reply is read.
-    sent: HashMap<Who, inbox::Sent>,
+    pub(super) sent: HashMap<Who, inbox::Sent>,
     /// Why corral did not take the last reply typed, by agent.
     refused: HashMap<Who, String>,
-    /// The agents a reply is on its way to.
-    sending: HashSet<Who>,
+    /// The agents a reply is on its way to, or a message from their chat (P5-230).
+    pub(super) sending: HashSet<Who>,
     /// The agents, by instance, a reply was written into but not submitted (P5-199): their box
     /// stays shut until their pane is opened from here, since corral submits that text with the
     /// next send.
-    unsent: HashMap<Who, Option<String>>,
+    pub(super) unsent: HashMap<Who, Option<String>>,
 }
 
 pub(super) struct Open {
@@ -416,24 +416,24 @@ impl PaddockWindow {
         Some((who, agent.clone(), status))
     }
 
-    /// An agent as its card shows it, working from when a reply was sent it from here.
-    pub(super) fn inbox_status(&self, who: &Who, panel: &Panel, agent: &Agent) -> Status {
-        inbox::status(panel, agent, self.inbox.sent.get(who), now())
-    }
-
     /// How a reply to the selected row would go now; `None` when none can be typed: not for its
     /// status, not while one is on its way, and not while a reply written into its input box and
     /// not submitted waits to be looked at (P5-199).
     fn inbox_way(&self, cx: &gpui::App) -> Option<Way> {
         let (who, agent, status) = self.inbox_agent(cx)?;
+        self.way_to(&who, &agent, status)
+    }
+
+    /// How something goes to `agent` in `status` now, from here or from its chat (P5-230).
+    pub(super) fn way_to(&self, who: &Who, agent: &Agent, status: Status) -> Option<Way> {
         let way = inbox::composer(Some(status), agent.can_steer()).ok()?;
-        let free = !self.inbox.sending.contains(&who) && !self.inbox_held(&who, &agent);
+        let free = !self.inbox.sending.contains(who) && !self.inbox_held(who, agent);
         free.then_some(way)
     }
 
     /// Whether a reply to `agent` was written into its input box and not submitted, and its pane
     /// not opened from here since.
-    fn inbox_held(&self, who: &Who, agent: &Agent) -> bool {
+    pub(super) fn inbox_held(&self, who: &Who, agent: &Agent) -> bool {
         self.inbox
             .unsent
             .get(who)
@@ -507,7 +507,10 @@ impl PaddockWindow {
             return;
         };
         // Its pane is looked at: what was left unsubmitted there is the person's to deal with.
-        self.inbox.unsent.remove(&who);
+        if self.inbox.unsent.remove(&who).is_some() {
+            // It is in its terminal, not in its chat.
+            self.leave_chat(&who, cx);
+        }
         let name = who.1;
         self.popup = None;
         self.inbox.open = None;

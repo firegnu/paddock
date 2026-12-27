@@ -39,6 +39,11 @@ const MARKS: f32 = 26.0;
 const JUMPS: f32 = 310.0;
 const JUMP_ROW: f32 = 28.0;
 const JUMP_ROWS: usize = 12;
+/// Where a message is typed, and what an agent asks over it.
+const TYPED: f32 = 790.0;
+const TYPED_BESIDE: f32 = 33.0;
+const TYPED_LINES: f32 = 8.0;
+const ASKED_MOST: f32 = 300.0;
 
 /// The chat's colours.
 #[derive(Clone, Copy)]
@@ -57,12 +62,6 @@ struct Ink {
     yellow: Hsla,
     red: Hsla,
     selected: Hsla,
-}
-
-/// Seconds since the epoch, as corral counts them.
-fn now() -> f64 {
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
-    now.map_or(0.0, |now| now.as_secs_f64())
 }
 
 /// The local clock at `time`, Unix seconds: `9:05`.
@@ -136,7 +135,7 @@ impl ChatView {
             Some(before) => match before.row.kind {
                 Kind::You | Kind::Agent => 22.0,
                 Kind::Steps { .. } | Kind::Command => 20.0,
-                Kind::Note => 22.0,
+                Kind::Note | Kind::Sent(_) => 22.0,
             },
         };
         let last = at + 1 == self.entries.len();
@@ -146,6 +145,7 @@ impl ChatView {
             (None, Kind::Steps { live }) => self.steps(&entry, at, live, &ui, ink, cx),
             (None, Kind::Command) => self.command(&entry, at, &ui, ink, cx),
             (None, Kind::Note) => self.note(&entry, &ui, ink),
+            (None, Kind::Sent(at)) => self.sent(at, &ui, ink),
         };
         div()
             .w_full()
@@ -213,13 +213,7 @@ impl ChatView {
         let faint = || div().text_size(ui.px(12.5)).text_color(ink.dimmer);
         let group = SharedString::from(format!("chat-said-{at}"));
         let who = if you {
-            div()
-                .rounded_full()
-                .bg(ink.accent.opacity(0.24))
-                .text_size(ui.px(12.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(ink.accent)
-                .child("Y")
+            you_mark(ui, ink)
         } else {
             let kind = self.facts.kind.as_deref().unwrap_or_default();
             let color = hsla(self.theme.fg(card::brand(kind).color), 1.0);
@@ -277,6 +271,9 @@ impl ChatView {
                         let s = if images == 1 { "" } else { "s" };
                         said.child(faint().child(format!("{images} image{s}")))
                     })
+                    .when(self.talk.merged(&item.id), |said| {
+                        said.child(merged(ui, ink))
+                    })
                     .children(self.cut(&item, ui).map(|(words, asks)| {
                         faint()
                             .id(("chat-rest", at))
@@ -290,6 +287,45 @@ impl ChatView {
                             })
                             .child(words)
                     })),
+            )
+    }
+
+    /// What was sent and is not in the conversation yet: as a message, fainter.
+    fn sent(&self, at: usize, ui: &UiFont, ink: Ink) -> Div {
+        let sent = &self.talk.sent()[at];
+        div()
+            .debug_selector(|| format!("chat-sent-{at}"))
+            .flex()
+            .gap(ui.px(GAP))
+            .child(
+                you_mark(ui, ink)
+                    .opacity(0.5)
+                    .flex_shrink_0()
+                    .size(ui.px(AVATAR))
+                    .flex()
+                    .items_center()
+                    .justify_center(),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .h(ui.px(AVATAR))
+                            .flex()
+                            .items_center()
+                            .gap(ui.px(8.0))
+                            .text_color(ink.dimmer)
+                            .child(div().font_weight(FontWeight::SEMIBOLD).child("You"))
+                            .when(!sent.taken, |who| {
+                                who.child(div().text_size(ui.px(12.0)).child("Sending…"))
+                            }),
+                    )
+                    .child(div().text_color(ink.dim).child(sent.text.clone()))
+                    .when(sent.merged, |said| said.child(merged(ui, ink))),
             )
     }
 
@@ -934,6 +970,331 @@ impl ChatView {
             .child("Open Terminal")
     }
 
+    /// What a waiting agent asks, only to be read (P5-222): it is answered in its terminal.
+    fn asked(&self, ui: &UiFont, ink: Ink, cx: &mut Context<Self>) -> Option<Div> {
+        if self.facts.status != Some(Status::Waiting) {
+            return None;
+        }
+        let agent = called(self.facts.kind.as_deref());
+        let asked = self.facts.asked.as_ref();
+        let command = asked.and_then(|asked| asked.code.as_ref());
+        // Without a question, corral's one line for a command says no more than the title.
+        let asks: Vec<_> = asked.map_or(Vec::new(), |asked| {
+            let asks = asked.asks.iter();
+            asks.filter(|(_, options)| command.is_none() || !options.is_empty())
+                .collect()
+        });
+        let title = match (asked, asks.is_empty()) {
+            (None, _) => format!("{agent} is waiting for you"),
+            (Some(_), true) => format!("{agent} wants to run a command"),
+            (Some(_), false) => format!("{agent} is asking"),
+        };
+        let cut = asked.is_some_and(|asked| asked.cut);
+        let questions = asks.iter().map(|(question, options)| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(ui.px(3.0))
+                .child(
+                    div()
+                        .text_size(ui.px(14.5))
+                        .text_color(ink.bright)
+                        .child(question.clone()),
+                )
+                .children(options.iter().map(|option| {
+                    div()
+                        .flex()
+                        .gap(ui.px(8.0))
+                        .text_size(ui.px(13.5))
+                        .child(div().flex_shrink_0().text_color(ink.dimmer).child("–"))
+                        .child(div().min_w(px(0.0)).child(option.clone()))
+                }))
+        });
+        let count = asks.len();
+        let command = command.map(|command| {
+            let end = if cut { "…" } else { "" };
+            div()
+                .px(ui.px(12.0))
+                .py(ui.px(8.0))
+                .rounded(ui.px(8.0))
+                .bg(ink.ground)
+                .font(self.mono.clone())
+                .text_size(ui.px(CODE))
+                .child(format!("{}{end}", command.trim()))
+        });
+        let short = cut && command.is_none();
+        let card = div()
+            .debug_selector(|| "chat-asked".into())
+            .w_full()
+            .max_w(ui.px(COLUMN))
+            .flex()
+            .flex_col()
+            .gap(ui.px(10.0))
+            .px(ui.px(16.0))
+            .pt(ui.px(13.0))
+            .pb(ui.px(14.0))
+            .rounded(ui.px(12.0))
+            .bg(ink.yellow.opacity(0.1))
+            .child(
+                div()
+                    .flex()
+                    .justify_between()
+                    .text_size(ui.px(13.0))
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(ink.yellow)
+                            .child(title),
+                    )
+                    .when(count > 1, |head| {
+                        let count = div()
+                            .text_color(ink.dim)
+                            .child(format!("{count} questions"));
+                        head.child(count)
+                    }),
+            )
+            .when(count > 0 || command.is_some(), |card| {
+                card.child(
+                    div()
+                        .id("chat-asks")
+                        .max_h(ui.px(ASKED_MOST))
+                        .overflow_y_scroll()
+                        .flex()
+                        .flex_col()
+                        .gap(ui.px(12.0))
+                        .children(questions)
+                        .children(command)
+                        .when(short, |asks| {
+                            let more = "There is more: corral cut it short.";
+                            asks.child(div().text_color(ink.dim).child(more))
+                        }),
+                )
+            })
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(ui.px(12.0))
+                    .text_size(ui.px(13.0))
+                    .text_color(ink.dim)
+                    .child("Answer it in the terminal.")
+                    .child(self.to_terminal(ui, ink, cx)),
+            );
+        Some(
+            div()
+                .flex_shrink_0()
+                .flex()
+                .justify_center()
+                .px(ui.px(BESIDE))
+                .pt(ui.px(4.0))
+                .pb(ui.px(12.0))
+                .child(card),
+        )
+    }
+
+    /// Why what is in the box does not go, over it: a command, someone typing in the terminal, or
+    /// what corral said.
+    fn word(&self, ui: &UiFont, ink: Ink, cx: &mut Context<Self>) -> Option<Div> {
+        let facts = &self.facts;
+        let line = |name: &'static str, words: String| {
+            div()
+                .debug_selector(|| name.into())
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(ui.px(12.0))
+                .px(ui.px(14.0))
+                .pb(ui.px(6.0))
+                .text_size(ui.px(12.5))
+                .text_color(ink.yellow)
+                .child(div().min_w(px(0.0)).child(words))
+        };
+        if facts.held {
+            let line = line("chat-unsent", inbox::UNSENT.into());
+            return Some(line.child(self.to_terminal(ui, ink, cx)));
+        }
+        if let Some((left, _)) = &self.waits {
+            let words = format!("Someone just typed in its terminal. This goes in {left}s");
+            let cancel = div()
+                .id("chat-wait-cancel")
+                .debug_selector(|| "chat-wait-cancel".into())
+                .flex_shrink_0()
+                .px(ui.px(13.0))
+                .py(ui.px(4.0))
+                .rounded(ui.px(8.0))
+                .bg(ink.text.opacity(0.09))
+                .text_color(ink.text)
+                .cursor_pointer()
+                .hover(|button| button.bg(ink.text.opacity(0.15)))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.take_back(cx)))
+                .child("Cancel");
+            return Some(line("chat-wait", words).child(cancel));
+        }
+        if let Some(why) = &self.refused {
+            return Some(line("chat-refused", why.clone()));
+        }
+        if self.typing() && chat::command(self.input.read(cx).text()) {
+            let words = "Commands with / or ! are typed in the terminal.".into();
+            let line = line("chat-command-note", words);
+            return Some(line.child(self.to_terminal(ui, ink, cx)));
+        }
+        None
+    }
+
+    /// Where a message is typed, with what the agent runs on and where under it.
+    fn foot(&self, window: &Window, ui: &UiFont, ink: Ink, cx: &mut Context<Self>) -> Div {
+        let (facts, input) = (&self.facts, self.input.read(cx));
+        let typing = self.typing();
+        let lit = typing && input.focus_handle(cx).is_focused(window);
+        let text = input.text();
+        let ready = typing
+            && self.sending.is_none()
+            && !facts.busy
+            && !text.trim().is_empty()
+            && !chat::command(text);
+        let field = if typing {
+            div()
+                .id("chat-input")
+                .debug_selector(|| "chat-input".into())
+                .track_scroll(&self.typed)
+                .max_h(ui.px(TEXT * LINE * TYPED_LINES))
+                .overflow_y_scroll()
+                .cursor_text()
+                .child(self.input.clone())
+        } else {
+            let shut = match (&self.waits, facts.way) {
+                (Some(_), _) | (None, Some(_)) => text.to_owned(),
+                (None, None) => facts.shut.clone(),
+            };
+            div()
+                .id("chat-shut")
+                .debug_selector(|| "chat-shut".into())
+                .max_h(ui.px(TEXT * LINE * TYPED_LINES))
+                .overflow_hidden()
+                .text_color(ink.dim)
+                .child(shut)
+        };
+        let part = |icon: Option<Icon>, words: String| {
+            div()
+                .min_w(px(0.0))
+                .flex()
+                .items_center()
+                .gap(ui.px(5.0))
+                .children(icon.map(|icon| footer_icon::sized(icon, ink.dim, ui.scale(13.0))))
+                .child(
+                    div()
+                        .min_w(px(0.0))
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .child(words),
+                )
+        };
+        let dir = facts.cwd.as_deref();
+        let dir = dir.map(|dir| crate::window::short_dir(dir, facts.home.as_deref()));
+        let model = Some(facts.model.clone()).filter(|model| !model.is_empty());
+        let stop = self.can_stop().then(|| {
+            div()
+                .id("chat-stop")
+                .debug_selector(|| "chat-stop".into())
+                .flex_shrink_0()
+                .h(ui.px(30.0))
+                .px(ui.px(11.0))
+                .flex()
+                .items_center()
+                .gap(ui.px(7.0))
+                .rounded(ui.px(9.0))
+                .bg(ink.text.opacity(0.1))
+                .text_color(ink.text)
+                .map(|stop| match self.stopping {
+                    0 => stop
+                        .cursor_pointer()
+                        .hover(|stop| stop.bg(ink.text.opacity(0.16)))
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.stop_agent(cx))),
+                    _ => stop.opacity(0.5),
+                })
+                .child(footer_icon::sized(Icon::Stop, ink.text, ui.scale(12.0)))
+                .child("Stop")
+                // The key is the box's.
+                .when(typing, |stop| {
+                    stop.child(div().text_color(ink.dimmer).child("esc"))
+                })
+        });
+        let send = div()
+            .id("chat-send")
+            .debug_selector(|| "chat-send".into())
+            .flex_shrink_0()
+            .size(ui.px(30.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(ui.px(9.0))
+            .map(|send| match ready {
+                true => send
+                    .bg(ink.accent)
+                    .cursor_pointer()
+                    .hover(|send| send.opacity(0.9))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.send(cx))),
+                false => send.bg(ink.text.opacity(0.08)),
+            })
+            .child(footer_icon::sized(
+                Icon::Return,
+                if ready { ink.ground } else { ink.dimmer },
+                ui.scale(15.0),
+            ));
+        let bar = div()
+            .mt(ui.px(8.0))
+            .h(ui.px(30.0))
+            .flex()
+            .items_center()
+            .gap(ui.px(16.0))
+            .text_size(ui.px(12.5))
+            .text_color(ink.dim)
+            .whitespace_nowrap()
+            .children(model.map(|model| part(None, model).flex_shrink_0()))
+            .children(dir.map(|dir| part(Some(Icon::Folder), dir)))
+            .children(
+                facts
+                    .branch
+                    .clone()
+                    .map(|branch| part(Some(Icon::Branch), branch)),
+            )
+            .child(div().flex_1())
+            .children(stop)
+            .child(send);
+        let well = div()
+            .debug_selector(|| "chat-box".into())
+            .flex()
+            .flex_col()
+            .pt(ui.px(12.0))
+            .pr(ui.px(12.0))
+            .pb(ui.px(10.0))
+            .pl(ui.px(16.0))
+            .rounded(ui.px(14.0))
+            .border_1()
+            .border_color(if lit {
+                ink.accent.opacity(0.55)
+            } else {
+                ink.line
+            })
+            .bg(ink.up)
+            .child(field)
+            .child(bar);
+        div()
+            .flex_shrink_0()
+            .flex()
+            .justify_center()
+            .px(ui.px(TYPED_BESIDE))
+            .pb(ui.px(16.0))
+            .child(
+                div()
+                    .w_full()
+                    .max_w(ui.px(TYPED))
+                    .children(self.word(ui, ink, cx))
+                    .child(well),
+            )
+    }
+
     /// An agent whose conversation corral cannot read.
     fn unsupported(&self, ui: &UiFont, ink: Ink, cx: &mut Context<Self>) -> Div {
         div()
@@ -991,6 +1352,27 @@ fn on(ground: Hsla) -> HighlightStyle {
     }
 }
 
+/// The user's mark beside what they said.
+fn you_mark(ui: &UiFont, ink: Ink) -> Div {
+    div()
+        .rounded_full()
+        .bg(ink.accent.opacity(0.24))
+        .text_size(ui.px(12.0))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(ink.accent)
+        .child("Y")
+}
+
+/// Under a message that took with it what was left in the agent's input box.
+fn merged(ui: &UiFont, ink: Ink) -> Div {
+    let words = "What was left unsent in its terminal’s input box went with it.";
+    div()
+        .debug_selector(|| "chat-merged".into())
+        .text_size(ui.px(12.5))
+        .text_color(ink.yellow)
+        .child(words)
+}
+
 /// The room of what is between messages: in line with their words, its own words' edge.
 fn aside(ui: &UiFont, ink: Ink) -> Div {
     div()
@@ -1005,8 +1387,13 @@ fn chevron(open: bool, color: Hsla, ui: &UiFont) -> AnyElement {
 }
 
 impl Render for ChatView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (ui, ink) = (UiFont::get(cx), self.ink());
+        // The box was shut or opened, or the conversation clicked: the keys go where they belong.
+        let (keys, input) = (self.focus_handle(cx), self.input.read(cx).focus_handle(cx));
+        if !keys.is_focused(window) && (input.is_focused(window) || self.focus.is_focused(window)) {
+            window.focus(&keys, cx);
+        }
         self.drawn.clear();
         let chat = div()
             .id("chat")
@@ -1021,11 +1408,15 @@ impl Render for ChatView {
             .line_height(relative(LINE))
             .text_color(ink.text)
             .capture_action(cx.listener(Self::copy))
-            .on_action(cx.listener(Self::find));
+            .on_action(cx.listener(Self::find))
+            .on_action(cx.listener(Self::enter))
+            .on_action(cx.listener(Self::escape));
         if self.facts.reads == Some(false) {
             return chat.child(self.unsupported(&ui, ink, cx));
         }
         chat.children(self.strip(&ui, ink))
             .child(self.conversation(&ui, ink, cx))
+            .children(self.asked(&ui, ink, cx))
+            .child(self.foot(window, &ui, ink, cx))
     }
 }

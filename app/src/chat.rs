@@ -230,6 +230,8 @@ pub enum Kind {
     Command,
     /// Something that happened, in one faint line.
     Note,
+    /// What was sent from here and is not in the conversation yet, by its place in [`Talk::sent`].
+    Sent(usize),
 }
 
 /// A row on show, and the items in it, by their places in [`Talk::items`]; none for the line that
@@ -411,6 +413,31 @@ fn around(text: &str, query: &str) -> Option<String> {
     })
 }
 
+/// Something sent from here that the conversation does not have yet.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Sent {
+    pub text: String,
+    number: u64,
+    /// corral took it; it is still on its way before that.
+    pub taken: bool,
+    /// What was left in the agent's input box went with it.
+    pub merged: bool,
+}
+
+/// The seconds until corral takes a send again after it refused one because someone typed in the
+/// terminal (`human_active`), who last did at `last`, by that machine's clock.
+pub fn wait(last: Option<f64>, now: f64) -> u32 {
+    const QUIET: f64 = 30.0;
+    let since = last.map(|last| now - last);
+    let since = since.filter(|since| (0.0..QUIET).contains(since));
+    (QUIET - since.unwrap_or(0.0)).ceil() as u32
+}
+
+/// Whether `text` is a command for the agent's own terminal, `/` or `!`, not something to say.
+pub fn command(text: &str) -> bool {
+    text.trim_start().starts_with(['/', '!'])
+}
+
 /// The conversation as far as it was read.
 #[derive(Default)]
 pub struct Talk {
@@ -419,9 +446,86 @@ pub struct Talk {
     after: Option<String>,
     before: Option<String>,
     read: bool,
+    sent: Vec<Sent>,
+    sends: u64,
+    /// The message each send came in, by its number.
+    landed: HashMap<u64, String>,
+    /// The messages that what was left in the agent's input box went with.
+    merged: HashSet<String>,
 }
 
 impl Talk {
+    /// What was sent and is not in the conversation yet, in order.
+    pub fn sent(&self) -> &[Sent] {
+        &self.sent
+    }
+
+    /// `text` is on its way: it shows after all that was read. The number is for [`Self::went`] or
+    /// [`Self::back`].
+    pub fn send(&mut self, text: &str) -> u64 {
+        self.sends += 1;
+        self.sent.push(Sent {
+            text: text.to_owned(),
+            number: self.sends,
+            taken: false,
+            merged: false,
+        });
+        self.sends
+    }
+
+    /// corral took it, with what was left in the agent's input box if `merged`.
+    pub fn went(&mut self, number: u64, merged: bool) {
+        if let Some(sent) = self.sent.iter_mut().find(|sent| sent.number == number) {
+            (sent.taken, sent.merged) = (true, merged);
+        } else if let Some(id) = self.landed.get(&number).filter(|_| merged) {
+            self.merged.insert(id.clone());
+        }
+    }
+
+    /// corral did not take it: what to put back in the box; none when it got there all the same.
+    pub fn back(&mut self, number: u64) -> Option<String> {
+        let at = self.sent.iter().position(|sent| sent.number == number)?;
+        Some(self.sent.remove(at).text)
+    }
+
+    /// The agent's turn ended and all of it was read: what was taken and did not come is not to
+    /// come as it was sent.
+    pub fn over(&mut self) {
+        self.sent.retain(|sent| !sent.taken);
+    }
+
+    /// Whether what was left in the agent's input box went with the message `id`.
+    pub fn merged(&self, id: &str) -> bool {
+        self.merged.contains(id)
+    }
+
+    /// The messages `new` came: what was sent of them is no longer on its way. One can have
+    /// several, sent while the agent worked, and what was left in its input box.
+    fn land(&mut self, new: &[String]) {
+        for id in new {
+            let Some(What::User {
+                text, truncated, ..
+            }) = self.place(id).map(|at| &self.items[at].what)
+            else {
+                continue;
+            };
+            let (mut text, truncated) = (one_line(text), *truncated);
+            self.sent.retain(|sent| {
+                let words = one_line(&sent.text);
+                match text.find(&words) {
+                    Some(at) => text.replace_range(at..at + words.len(), ""),
+                    None if truncated && words.starts_with(&text) => {}
+                    None => return true,
+                }
+                if sent.merged {
+                    self.merged.insert(id.clone());
+                }
+                self.landed.insert(sent.number, id.clone());
+                false
+            });
+        }
+    }
+
     pub fn items(&self) -> &[Item] {
         &self.items
     }
@@ -503,6 +607,9 @@ impl Talk {
         }
         let places = self.items.iter().enumerate();
         self.places = places.map(|(at, item)| (item.id.clone(), at)).collect();
+        if !self.sent.is_empty() {
+            self.land(&took.new);
+        }
         took
     }
 
@@ -540,7 +647,12 @@ impl Talk {
         let end = self.items.len();
         fold(&mut steps, end, working, &mut rows);
         let live = Kind::Steps { live: true };
-        if working && rows.last().is_none_or(|row| row.kind != live) {
+        let started = rows.last().is_some_and(|row| row.kind == live);
+        rows.extend((0..self.sent.len()).map(|at| Row {
+            kind: Kind::Sent(at),
+            items: end..end,
+        }));
+        if working && !started {
             rows.push(Row {
                 kind: live,
                 items: end..end,
@@ -556,10 +668,17 @@ impl Talk {
         let mut entries = Vec::new();
         for row in self.rows(working) {
             let items = &self.items[row.items.clone()];
+            let ends = match row.kind {
+                Kind::Sent(at) => {
+                    let name = format!("sent {}", self.sent[at].number);
+                    (name.clone(), name)
+                }
+                _ => (id(items.first()), id(items.last())),
+            };
             entries.push(Entry {
                 step: None,
                 last: false,
-                ends: (id(items.first()), id(items.last())),
+                ends,
                 row: row.clone(),
             });
             if self.is_open(&row, open) {
@@ -601,6 +720,8 @@ impl Talk {
         let steps = self.steps(row);
         let before = row.items.start.checked_sub(1).map(|at| &self.items[at]);
         let asked = before
+            // Not since then when what it works on is still on its way.
+            .filter(|_| !steps.is_empty() || self.sent.is_empty())
             .filter(|item| steps.is_empty() || matches!(item.what, What::User { .. }))
             .and_then(|item| item.at);
         let began = asked.or_else(|| {

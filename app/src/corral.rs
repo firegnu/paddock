@@ -449,7 +449,7 @@ impl Client {
             return Ok(said);
         }
         let why = said["message"].as_str().or(said["error"].as_str());
-        bail!("{}", why.unwrap_or("corral transcript failed"))
+        bail!("{}", why.unwrap_or("corral did not say why"))
     }
 
     /// What agents have done since `since`, Unix seconds there (DESIGN §13 P5-216):
@@ -480,8 +480,17 @@ impl Client {
     /// --steer`, the text one argument and untouched, never forced. While it idles corral sends it
     /// as a plain send.
     pub fn steer(&self, name: &str, text: &str, cancel: &AtomicBool) -> Result<(), Refused> {
+        self.add(name, text, cancel).map(|_| ())
+    }
+
+    /// [`Client::steer`], and what corral said of a send it took, as [`Client::deliver`] tells it.
+    pub fn add(&self, name: &str, text: &str, cancel: &AtomicBool) -> Result<Taken, Refused> {
         self.sent(&["send", name, text, "--steer"], cancel)
-            .map(|_| ())
+    }
+
+    /// Presses Esc once in `name`'s terminal, which stops its turn: `corral keys <name> esc`.
+    pub fn esc(&self, name: &str, cancel: &AtomicBool) -> Result<()> {
+        self.told(&["keys", name, "esc"], cancel).map(|_| ())
     }
 
     /// [`Client::send`], and what corral said of a send it took: whether text already in the

@@ -44,6 +44,11 @@ fn ran(id: &str, at: f64, status: &str, seconds: Option<f64>) -> Value {
         "added": null, "removed": null})
 }
 
+fn after(talk: &mut Talk, items: Value) {
+    let ask = talk.next();
+    talk.take(&ask, section(items, "A", None));
+}
+
 /// The rows in words: whose each is, and the ids in it.
 fn rows(talk: &Talk, working: bool) -> Vec<String> {
     talk.rows(working)
@@ -60,6 +65,7 @@ fn rows(talk: &Talk, working: bool) -> Vec<String> {
                 Kind::Steps { live: true } => "working",
                 Kind::Command => "command",
                 Kind::Note => "note",
+                Kind::Sent(at) => return format!("sent {}", talk.sent()[at].text),
             };
             format!("{kind} {}", ids.join(" ")).trim_end().to_owned()
         })
@@ -165,6 +171,89 @@ fn items_stay_in_the_order_they_are_given_whatever_their_times() {
     let before = json!([user("u0", 95.0, "Go"), ran("c0", 40.0, "ok", Some(80.0))]);
     talk.take(&Ask::Before("B1".into()), section(before, "not ours", None));
     assert_eq!(ids(&talk), ["u0", "c0", "c1", "u1", "a1", "a3", "u2", "c2"]);
+}
+
+/// What is sent shows at once after all that was read, and the conversation's own takes its place:
+/// it is never there twice, nor missing.
+#[test]
+fn what_is_sent_shows_until_the_conversation_has_it() {
+    let mut talk = Talk::default();
+    after(
+        &mut talk,
+        json!([user("u1", 10.0, "ok"), ran("c1", 12.0, "running", None)]),
+    );
+    let ok = talk.send("ok");
+    talk.went(ok, false);
+    assert_eq!(rows(&talk, true), ["you u1", "working c1", "sent ok"]);
+    // The one read before is another.
+    after(&mut talk, json!([ran("c1", 12.0, "ok", Some(4.0))]));
+    assert_eq!(rows(&talk, true), ["you u1", "working c1", "sent ok"]);
+    // The same words again, and only one of them is there yet.
+    let again = talk.send("ok");
+    after(&mut talk, json!([user("u2", 20.0, "ok")]));
+    assert_eq!(
+        rows(&talk, true),
+        ["you u1", "worked c1", "you u2", "sent ok", "working"]
+    );
+    after(&mut talk, json!([user("u3", 21.0, "ok\n")]));
+    talk.went(again, false);
+    assert_eq!(
+        rows(&talk, false),
+        ["you u1", "worked c1", "you u2", "you u3"]
+    );
+    // Two that went into its turn come in one, with what was left in its input box before them.
+    let two = [talk.send("Also the  docs"), talk.send("And tests")];
+    talk.went(two[0], true);
+    talk.went(two[1], false);
+    let both = user("u4", 30.0, "half a line Also the docs\nAnd tests");
+    after(&mut talk, json!([both]));
+    assert_eq!(rows(&talk, false).last().unwrap(), "you u4");
+    assert!(talk.merged("u4") && !talk.merged("u3"));
+}
+
+#[test]
+fn what_was_not_taken_comes_back_and_what_never_came_goes_with_the_turn() {
+    let mut talk = Talk::default();
+    after(&mut talk, json!([user("u1", 10.0, "Go")]));
+    let refused = talk.send("Not now");
+    assert_eq!(talk.back(refused), Some("Not now".into()));
+    assert_eq!(rows(&talk, false), ["you u1"]);
+    // corral did not answer, but it is there: not to be sent again.
+    let lost = talk.send("Then this");
+    after(&mut talk, json!([user("u2", 20.0, "Then this")]));
+    assert_eq!(talk.back(lost), None);
+    // It never came as it was sent. One still on its way stays.
+    let never = talk.send("Other words");
+    talk.went(never, false);
+    talk.send("On its way");
+    talk.over();
+    assert_eq!(rows(&talk, false), ["you u1", "you u2", "sent On its way"]);
+    // A new session does not take it away either.
+    let ask = talk.next();
+    talk.take(&ask, reset(json!([user("n1", 30.0, "New")]), "A", None));
+    assert_eq!(rows(&talk, false), ["you n1", "sent On its way"]);
+}
+
+/// corral takes nothing for half a minute after someone typed; it says when that was, not how long
+/// is left.
+#[test]
+fn a_send_waits_until_nobody_typed_for_half_a_minute() {
+    assert_eq!(chat::wait(Some(100.0), 112.4), 18);
+    assert_eq!(chat::wait(Some(100.0), 100.0), 30);
+    // Not said, or said by a clock that is not this one's, or over by now though corral refused.
+    for last in [None, Some(500.0), Some(60.0)] {
+        assert_eq!(chat::wait(last, 100.0), 30);
+    }
+}
+
+#[test]
+fn commands_are_not_sent() {
+    for text in ["/clear", "!ls", "  /model opus"] {
+        assert!(chat::command(text), "{text}");
+    }
+    for text in ["See src/a.rs", "Go!", ""] {
+        assert!(!chat::command(text), "{text}");
+    }
 }
 
 #[test]

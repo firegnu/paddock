@@ -3,10 +3,13 @@
 //! goes on under its chat as it does in a tab that is not on show: attached, only not drawn.
 use super::*;
 use crate::{
-    chat_view::{self, ChatEvent, ChatView, Facts},
+    chat_view::{self, ChatEvent, ChatView, Facts, Went},
     corral::Client,
+    git::Head,
+    inbox::{self, Outcome, Way},
+    overview,
 };
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, sync::atomic::AtomicBool};
 
 /// The switch: the room around its two parts, how tall they are, the room beside their words, and
 /// how wide each is with an icon alone.
@@ -23,6 +26,9 @@ pub(super) struct Chats {
     /// The agents whose panes show their chat; saved with the layout.
     pub(super) chosen: BTreeSet<Who>,
     views: HashMap<Who, Entity<ChatView>>,
+    /// What was sent from a chat last, by agent and without its words: the agent works from then
+    /// on, before corral says so.
+    sent: HashMap<Who, inbox::Sent>,
     /// Tells the chats how things stand, once there has been one.
     beat: Option<Task<()>>,
 }
@@ -101,15 +107,29 @@ impl PaddockWindow {
         };
         let changed = match chat {
             true => self.chats.chosen.insert(who),
-            false => self.chats.chosen.remove(&who),
+            false => self.leave_chat(&who, cx),
         };
         if !changed {
             return;
         }
         self.fill_chats(window, cx);
+        self.tell_chats(window, cx);
         self.workspace.focus(pane);
         self.focus_active(window, cx);
         cx.notify();
+    }
+
+    /// Turns `who` to its terminal; whether it was on its chat. What was left in the terminal's
+    /// input box is the person's to deal with now, and nothing goes there by itself.
+    pub(super) fn leave_chat(&mut self, who: &Who, cx: &mut Context<Self>) -> bool {
+        let left = self.chats.chosen.remove(who);
+        if left {
+            self.inbox.unsent.remove(who);
+            if let Some(chat) = self.chats.views.get(who) {
+                chat.update(cx, |chat, cx| chat.take_back(cx));
+            }
+        }
+        left
     }
 
     /// Chats for the panes of the tab on show that show one and have none yet, and those of
@@ -135,6 +155,10 @@ impl PaddockWindow {
                 window,
                 move |this, _, event: &ChatEvent, window, cx| match event {
                     ChatEvent::Terminal => this.show_terminal_of(&of, window, cx),
+                    ChatEvent::Send(number, text) => {
+                        this.send_from_chat(&of, *number, text.clone(), window, cx)
+                    }
+                    ChatEvent::Stop => this.stop_from_chat(&of, window, cx),
                 },
             )
             .detach();
@@ -208,19 +232,60 @@ impl PaddockWindow {
         }
     }
 
+    /// The agent's status as the Inbox goes by it, at work too from when its chat sent it
+    /// something.
+    fn chat_status(&self, who: &Who, panel: &Panel, agent: &Agent) -> Status {
+        let sent = [self.inbox.sent.get(who), self.chats.sent.get(who)];
+        let last = sent
+            .into_iter()
+            .flatten()
+            .max_by(|a, b| a.at.total_cmp(&b.at));
+        inbox::status(panel, agent, last, now())
+    }
+
     fn chat_facts(&self, who: &Who, shown: bool, cx: &gpui::App) -> Facts {
         let seat = self.machine_seat(who.0.as_deref()).unwrap_or(0);
         let link = self.machines.link(seat);
         let panel = self.parts(seat).0.read(cx).panel();
         let agent = panel.agents.iter().find(|agent| agent.name == who.1);
+        let status = agent.map(|agent| self.chat_status(who, panel, agent));
+        let away = link.filter(|link| !link.online()).map(|link| link.label());
+        let steerable = agent.is_some_and(Agent::can_steer);
+        let way = match &away {
+            Some(machine) => Err(format!("Disconnected from {machine}")),
+            None => inbox::composer(status, steerable).map_err(str::to_owned),
+        };
+        let label = |name: &str| {
+            let label = agent.and_then(|agent| agent.labels.get(name)?.as_str());
+            label.filter(|label| !label.is_empty())
+        };
+        let model: Vec<&str> = [label("model"), label("effort")]
+            .into_iter()
+            .flatten()
+            .collect();
+        let cwd = agent.and_then(|agent| agent.cwd.as_ref());
+        let git = cwd.and_then(|cwd| panel.git.get(cwd)?.as_ref());
         Facts {
+            shut: way.as_ref().err().cloned().unwrap_or_default(),
+            way: way.ok(),
+            busy: self.inbox.sending.contains(who),
+            held: agent.is_some_and(|agent| self.inbox_held(who, agent)),
+            asked: agent
+                .filter(|_| status == Some(Status::Waiting))
+                .and_then(overview::asked),
+            typed: agent.and_then(|agent| agent.last_human_input),
+            model: model.join(" · "),
+            branch: git.and_then(|git| match &git.head {
+                Head::Branch(branch) => Some(branch.clone()),
+                _ => None,
+            }),
             kind: agent.and_then(|agent| agent.kind.clone()),
             cwd: agent.and_then(|agent| agent.cwd.clone()),
             home: match link {
                 Some(link) => link.snapshot().home,
                 None => std::env::var("HOME").ok(),
             },
-            status: agent.map(|agent| self.inbox_status(who, panel, agent)),
+            status,
             reads: agent.and_then(Agent::has_transcript),
             turn: agent
                 .map(|agent| {
@@ -228,9 +293,120 @@ impl PaddockWindow {
                     (instance, state, agent.state_started, agent.turn_started)
                 })
                 .unwrap_or_default(),
-            away: link.filter(|link| !link.online()).map(|link| link.label()),
+            away,
             shown,
         }
+    }
+
+    /// Sends what was typed in `who`'s chat, as the Inbox sends a reply (P5-87, P5-199) and by its
+    /// rules: to an agent that idles, or added to the turn of one that works. Never forced: while
+    /// someone types in the terminal the chat waits. Written but not submitted, nothing more goes
+    /// to the agent, from the Inbox either, until its terminal was looked at.
+    fn send_from_chat(
+        &mut self,
+        who: &Who,
+        number: u64,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(chat) = self.chats.views.get(who).cloned() else {
+            return;
+        };
+        let refuse = |why: &str, cx: &mut Context<Self>| {
+            let went = Went::Refused(why.to_owned());
+            chat.update(cx, |chat, cx| chat.went(number, went, cx));
+        };
+        let Some(seat) = self.machine_seat(who.0.as_deref()) else {
+            return refuse("Its machine is not in this window any more", cx);
+        };
+        let sidebar = self.parts(seat).0.clone();
+        let panel = sidebar.read(cx).panel();
+        let Some(agent) = panel.agents.iter().find(|agent| agent.name == who.1) else {
+            return refuse(inbox::composer(None, false).err().unwrap_or_default(), cx);
+        };
+        let (steerable, instance) = (agent.can_steer(), agent.instance.clone());
+        let status = self.chat_status(who, panel, agent);
+        let Some(way) = self.way_to(who, agent, status) else {
+            let why = inbox::composer(Some(status), steerable).err();
+            return refuse(why.unwrap_or("Another reply is on its way to it"), cx);
+        };
+        let client = Client {
+            program: self.template.corral.clone(),
+            remote: self.machines.link(seat).cloned(),
+        };
+        self.inbox.sending.insert(who.clone());
+        let (who, at) = (who.clone(), now());
+        cx.spawn_in(window, async move |this, cx| {
+            let to = who.1.clone();
+            let result = cx
+                .background_spawn(async move {
+                    let cancel = AtomicBool::new(false);
+                    match way {
+                        Way::Reply => client.deliver(&to, &text, &cancel),
+                        Way::Steer => client.add(&to, &text, &cancel),
+                    }
+                })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.inbox.sending.remove(&who);
+                let merged = result.as_ref().is_ok_and(|taken| taken.merged_with_draft);
+                // It waits for that only while the chat is what is on show in its pane.
+                let typing = this.chats.chosen.contains(&who)
+                    && matches!(&result, Err(refused)
+                        if refused.code.as_deref() == Some("human_active"));
+                let went = match inbox::outcome(result.map(|_| ()), way, steerable) {
+                    Outcome::Taken => Went::Taken { merged },
+                    Outcome::Unsent => Went::Unsent,
+                    Outcome::Refused(_) if typing => Went::Typing,
+                    Outcome::Refused(why) => Went::Refused(why),
+                };
+                match went {
+                    Went::Taken { .. } => {
+                        let text = String::new();
+                        let sent = inbox::Sent { text, at, instance };
+                        this.chats.sent.insert(who, sent);
+                    }
+                    Went::Unsent => {
+                        this.inbox.unsent.insert(who, instance);
+                    }
+                    _ => {}
+                }
+                sidebar.read(cx).refresh();
+                this.tell_chats(window, cx);
+                chat.update(cx, |chat, cx| chat.went(number, went, cx));
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// `Stop` in `who`'s chat.
+    fn stop_from_chat(&mut self, who: &Who, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(chat), Some(seat)) = (
+            self.chats.views.get(who).cloned(),
+            self.machine_seat(who.0.as_deref()),
+        ) else {
+            return;
+        };
+        let client = Client {
+            program: self.template.corral.clone(),
+            remote: self.machines.link(seat).cloned(),
+        };
+        let (sidebar, name) = (self.parts(seat).0.clone(), who.1.clone());
+        cx.spawn_in(window, async move |_, cx| {
+            let stopped = cx
+                .background_spawn(async move { client.esc(&name, &AtomicBool::new(false)) })
+                .await;
+            let _ = cx.update(|_, cx| {
+                if let Err(error) = stopped {
+                    let why = format!("Couldn't stop it: {error}");
+                    chat.update(cx, |chat, cx| chat.refuse(why, cx));
+                }
+                sidebar.read(cx).refresh();
+            });
+        })
+        .detach();
     }
 
     /// Every chat in the window's colours and code font.
@@ -341,6 +517,11 @@ transcript)
     *--after*) cat "$HOME/after" ;;
     *) cat "$HOME/last" ;;
     esac ;;
+send|keys)
+    echo "$*" >> "$HOME/told"
+
+    if [ "$1" = send ] && [ -f "$HOME/refuse" ]; then cat "$HOME/refuse"; exit 8; fi
+    if [ -f "$HOME/answer" ]; then cat "$HOME/answer"; else echo '{"ok":true}'; fi ;;
 *) echo '{"ok":true}' ;;
 esac
 "#;
@@ -740,6 +921,226 @@ esac
         cx.simulate_keystrokes("cmd-n");
         cx.run_until_parked();
         assert!(!there(cx, "chat-switch") && !there(cx, "chat"));
+    }
+
+    fn user(id: &str, text: &str) -> Value {
+        json!({"id": id, "kind": "user", "at": now(), "text": text, "truncated": false,
+            "images": 0})
+    }
+
+    /// The chat of demo/main, idle, with the keyboard in its box.
+    fn chatting(cx: &mut gpui::TestAppContext) -> (Entity<PaddockWindow>, &mut VisualTestContext) {
+        let (root, cx) = open((Store::skip(None), None), cx);
+        pane(&root, cx);
+        turn_to(&root, true, cx);
+        until(cx, "read", |cx| there(cx, "chat-m59"));
+        until(cx, "the box", |cx| there(cx, "chat-input"));
+        (root, cx)
+    }
+
+    #[gpui::test]
+    fn a_message_goes_to_the_agent_and_shows_once(cx: &mut gpui::TestAppContext) {
+        if !at_home("a_message_goes_to_the_agent_and_shows_once") {
+            return;
+        }
+        let (root, cx) = chatting(cx);
+        // A command is for the terminal, and nothing blank goes.
+        cx.simulate_input("/clear");
+        cx.simulate_keystrokes("enter");
+        assert!(there(cx, "chat-command-note"));
+        cx.simulate_keystrokes("cmd-a backspace enter");
+        // What was typed stays with its agent, whatever is on show.
+        cx.simulate_input("Look at");
+        turn_to(&root, false, cx);
+        turn_to(&root, true, cx);
+        cx.simulate_keystrokes("shift-enter");
+        cx.simulate_input("the docs");
+        assert_eq!(written("told"), "");
+        cx.simulate_keystrokes("enter");
+        assert!(there(cx, "chat-sent-0"), "shown at once");
+        until(cx, "sent", |_| !written("told").is_empty());
+        assert_eq!(written("told"), "send demo/main Look at\nthe docs\n");
+        let mut after = part(0..0, None);
+        after["items"] = json!([user("n1", "Look at\nthe docs")]);
+        std::fs::write(home("after"), after.to_string()).unwrap();
+        std::fs::write(home("status"), status("working").to_string()).unwrap();
+        until(cx, "in the conversation", |cx| there(cx, "chat-n1"));
+        assert!(!there(cx, "chat-sent-0"), "and not twice");
+        // At work, it is added to its turn.
+        cx.simulate_input("And the tests");
+        cx.simulate_keystrokes("enter");
+        until(cx, "added", |_| {
+            written("told").ends_with("send demo/main And the tests --steer\n")
+        });
+        assert_eq!(written("typed"), "");
+    }
+
+    /// Someone typed in the terminal: it waits, goes by itself when the time is over, never
+    /// forced, and not at all once cancelled.
+    #[gpui::test]
+    fn a_message_waits_while_someone_types_in_the_terminal(cx: &mut gpui::TestAppContext) {
+        if !at_home("a_message_waits_while_someone_types_in_the_terminal") {
+            return;
+        }
+        let refuse = r#"{"ok":false,"error":"human_active","message":"typing"}"#;
+        std::fs::write(home("refuse"), refuse).unwrap();
+        let (root, cx) = chatting(cx);
+        cx.simulate_input("Go on");
+        cx.simulate_keystrokes("enter");
+        until(cx, "held", |cx| there(cx, "chat-wait"));
+        assert!(!there(cx, "chat-sent-0"));
+        let box_says = |root: &Entity<PaddockWindow>, cx: &mut VisualTestContext| {
+            root.read_with(cx, |root, cx| {
+                let chat = root.chat_in(root.workspace.active_pane()).unwrap();
+                chat.read(cx).draft(cx)
+            })
+        };
+        assert_eq!(box_says(&root, cx), "Go on");
+        settle(cx, 5);
+        cx.simulate_keystrokes("escape");
+        assert!(!there(cx, "chat-wait"));
+        settle(cx, 40);
+        assert_eq!(written("told"), "send demo/main Go on\n", "cancelled");
+        assert_eq!(box_says(&root, cx), "Go on");
+        cx.simulate_keystrokes("enter");
+        until(cx, "held again", |cx| there(cx, "chat-wait"));
+        std::fs::remove_file(home("refuse")).unwrap();
+        settle(cx, 20);
+        assert_eq!(written("told").lines().count(), 2, "not before its time");
+        settle(cx, 15);
+        until(cx, "sent", |_| written("told").lines().count() == 3);
+        assert_eq!(written("told"), "send demo/main Go on\n".repeat(3));
+        assert_eq!(box_says(&root, cx), "");
+        assert!(!there(cx, "chat-wait"));
+    }
+
+    /// Turned to its terminal while a message was on its way, nothing goes there by itself later:
+    /// the person may be typing there.
+    #[gpui::test]
+    fn nothing_waits_to_go_once_its_terminal_is_on_show(cx: &mut gpui::TestAppContext) {
+        if !at_home("nothing_waits_to_go_once_its_terminal_is_on_show") {
+            return;
+        }
+        let refuse = r#"{"ok":false,"error":"human_active","message":"typing"}"#;
+        std::fs::write(home("refuse"), refuse).unwrap();
+        let (root, cx) = chatting(cx);
+        cx.simulate_input("Go on");
+        // Turned before the send, in the background, has run.
+        cx.update(|window, cx| {
+            window.dispatch_keystroke(gpui::Keystroke::parse("enter").unwrap(), cx);
+        });
+        root.update_in(cx, |root, window, cx| {
+            assert!(!root.inbox.sending.is_empty(), "on its way");
+            let pane = root.workspace.active_pane();
+            root.show_chat(pane, false, window, cx);
+        });
+        until(cx, "refused", |_| !written("told").is_empty());
+        settle(cx, 40);
+        assert_eq!(written("told"), "send demo/main Go on\n");
+        turn_to(&root, true, cx);
+        assert!(there(cx, "chat-refused") && !there(cx, "chat-wait"));
+    }
+
+    /// ⌘C takes what was selected last, in the conversation or in the box.
+    #[gpui::test]
+    fn copying_takes_what_was_selected_last(cx: &mut gpui::TestAppContext) {
+        if !at_home("copying_takes_what_was_selected_last") {
+            return;
+        }
+        let (_root, cx) = chatting(cx);
+        cx.simulate_input("typed here");
+        let copied = |cx: &mut VisualTestContext| {
+            cx.simulate_keystrokes("cmd-c");
+            cx.read_from_clipboard().and_then(|item| item.text())
+        };
+        let word = |cx: &mut VisualTestContext| {
+            let said = cx.debug_bounds("chat-m59").unwrap();
+            let at = gpui::point(said.left() + gpui::px(50.0), said.bottom() - gpui::px(8.0));
+            for click_count in [1, 2] {
+                let (button, modifiers) = (gpui::MouseButton::Left, Default::default());
+                cx.simulate_event(gpui::MouseDownEvent {
+                    button,
+                    position: at,
+                    modifiers,
+                    click_count,
+                    first_mouse: false,
+                });
+                cx.simulate_mouse_up(at, button, modifiers);
+            }
+        };
+        word(cx);
+        let said = copied(cx).expect("a word of the conversation");
+        assert!(!said.is_empty() && said != "typed here");
+        cx.simulate_keystrokes("cmd-a");
+        assert_eq!(copied(cx).as_deref(), Some("typed here"));
+        word(cx);
+        assert_eq!(copied(cx), Some(said));
+    }
+
+    #[gpui::test]
+    fn esc_in_the_box_stops_the_agent_once(cx: &mut gpui::TestAppContext) {
+        if !at_home("esc_in_the_box_stops_the_agent_once") {
+            return;
+        }
+        let (root, cx) = chatting(cx);
+        cx.simulate_keystrokes("escape");
+        assert!(!there(cx, "chat-stop"), "idle, there is nothing to stop");
+        std::fs::write(home("status"), status("working").to_string()).unwrap();
+        until(cx, "working", |cx| there(cx, "chat-stop"));
+        assert_eq!(written("told"), "");
+        // Picking a word in the input method, the key is its own.
+        let mark = |marked: &str, cx: &mut VisualTestContext| {
+            root.update_in(cx, |root, window, cx| {
+                let chat = root.chat_in(root.workspace.active_pane()).unwrap();
+                let input = chat.read(cx).input().clone();
+                input.update(cx, |input, cx| {
+                    use gpui::EntityInputHandler as _;
+                    input.replace_and_mark_text_in_range(None, marked, None, window, cx)
+                });
+            });
+        };
+        mark("ni", cx);
+        cx.simulate_keystrokes("escape enter");
+        assert_eq!(written("told"), "");
+        mark("", cx);
+        cx.simulate_keystrokes("escape");
+        cx.simulate_keystrokes("escape");
+        until(cx, "stopped", |_| !written("told").is_empty());
+        settle(cx, 1);
+        assert_eq!(written("told"), "keys demo/main esc\n");
+    }
+
+    /// While it waits its box is shut and what it asks is there to read; and a message written
+    /// into its input box and not submitted has to be looked at in its terminal.
+    #[gpui::test]
+    fn a_waiting_agent_is_answered_in_its_terminal(cx: &mut gpui::TestAppContext) {
+        if !at_home("a_waiting_agent_is_answered_in_its_terminal") {
+            return;
+        }
+        let (root, cx) = chatting(cx);
+        let unsent = r#"{"ok":false,"error":"draft_not_submitted","message":"left in the box"}"#;
+        std::fs::write(home("refuse"), unsent).unwrap();
+        cx.simulate_input("Hello");
+        cx.simulate_keystrokes("enter");
+        until(cx, "left there", |cx| there(cx, "chat-unsent"));
+        assert!(!there(cx, "chat-input") && !there(cx, "chat-sent-0"));
+        std::fs::remove_file(home("refuse")).unwrap();
+        click(cx, "chat-terminal");
+        turn_to(&root, true, cx);
+        assert!(there(cx, "chat-input"), "looked at");
+        let mut blocked = status("blocked");
+        blocked["command"] = json!({"text": "git push", "truncated": false});
+        std::fs::write(home("status"), blocked.to_string()).unwrap();
+        until(cx, "asking", |cx| there(cx, "chat-asked"));
+        assert!(!there(cx, "chat-input"));
+        for keys in ["1", "y", "enter", "escape"] {
+            cx.simulate_keystrokes(keys);
+        }
+        settle(cx, 1);
+        assert_eq!(written("told"), "send demo/main Hello\n");
+        assert_eq!(written("typed"), "");
+        click(cx, "chat-terminal");
+        assert!(!there(cx, "chat"));
     }
 
     /// Its agent gone, a pane closes under its chat, and the keyboard goes to what takes its place.

@@ -7,7 +7,9 @@ use crate::{
     chat::{self, Ask, Entry, Item, Jump, Kind, Line, Section, Talk, Text, What},
     chat_text::{self, Aside, Drawn, Selection, Spot},
     corral::Client,
+    inbox::{self, Way},
     markdown, menu,
+    overview::Asked,
     text_input::{self, Changed, TextInput},
     theme::Theme,
     view::hsla,
@@ -15,8 +17,8 @@ use crate::{
 use gpui::{
     AsyncApp, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, Font,
     ListAlignment, ListOffset, ListState, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels,
-    ScrollStrategy, Subscription, Task, UniformListScrollHandle, WeakEntity, Window, point,
-    prelude::*, px,
+    ScrollHandle, ScrollStrategy, Subscription, Task, UniformListScrollHandle, WeakEntity, Window,
+    point, prelude::*, px,
 };
 use std::{
     cell::Cell,
@@ -32,6 +34,35 @@ use std::{
 #[path = "chat_draw.rs"]
 mod draw;
 
+/// Seconds since the epoch, as corral counts them.
+fn now() -> f64 {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    now.map_or(0.0, |now| now.as_secs_f64())
+}
+
+/// Of its fields.
+fn colors(theme: &Theme) -> text_input::Colors {
+    let ink = |pick| hsla(theme.fg(pick), 1.0);
+    text_input::Colors {
+        text: ink(|t| t.bright),
+        placeholder: ink(|t| t.agents_dimmer),
+        cursor: ink(|t| t.focus),
+        selection: hsla(theme.fg(|t| t.focus), 0.3),
+        faded: theme.is_faded(),
+    }
+}
+
+gpui::actions!(
+    paddock,
+    [
+        /// ⏎ in the chat's box: send what it holds.
+        SendMessage,
+        /// Esc in the chat: close the list of messages, take back a send that waits, or stop the
+        /// agent.
+        Escape
+    ]
+);
+
 /// The key context of a pane that shows its chat.
 pub const CONTEXT: &str = "PaddockChat";
 
@@ -41,7 +72,8 @@ pub const BEAT: Duration = Duration::from_secs(1);
 /// or to look through.
 const SECTION: usize = 50;
 const MANY: usize = 200;
-/// The beats before it reads again after corral could not.
+/// The beats before it reads again after corral could not, and before the agent can be stopped
+/// again: Esc twice is another thing to it.
 const PAUSE: u8 = 5;
 
 /// Where an agent's turn is: its instance, its state and since when, and since when the turn runs.
@@ -49,7 +81,7 @@ const PAUSE: u8 = 5;
 pub type Turn = (Option<String>, Option<String>, Option<f64>, Option<f64>);
 
 /// What the window knows of the agent.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Default, PartialEq)]
 pub struct Facts {
     pub kind: Option<String>,
     pub cwd: Option<String>,
@@ -62,6 +94,20 @@ pub struct Facts {
     pub turn: Turn,
     /// Its machine's name while the connection is down.
     pub away: Option<String>,
+    /// How a message would go now, as from the Inbox; or why none can.
+    pub way: Option<Way>,
+    pub shut: String,
+    /// A message is on its way to it, from here or from the Inbox.
+    pub busy: bool,
+    /// One was written into its input box and not submitted, and its terminal not looked at since.
+    pub held: bool,
+    /// What it asks while it waits.
+    pub asked: Option<Asked>,
+    /// When someone last typed in its terminal, by its machine's clock.
+    pub typed: Option<f64>,
+    /// Its model and effort, as far as they are known, and the branch of its directory.
+    pub model: String,
+    pub branch: Option<String>,
     /// Before the user's eyes: its pane shows the chat and nothing covers it.
     pub shown: bool,
 }
@@ -70,6 +116,22 @@ pub struct Facts {
 pub enum ChatEvent {
     /// Show the agent's terminal instead.
     Terminal,
+    /// Send the text, and tell of it by the number with [`ChatView::went`].
+    Send(u64, String),
+    /// Press Esc in the agent's terminal.
+    Stop,
+}
+
+/// What became of something sent.
+pub enum Went {
+    /// corral took it; `merged` with what was left in the agent's input box.
+    Taken { merged: bool },
+    /// It was written into the agent's input box and not submitted.
+    Unsent,
+    /// Not taken as someone typed in the terminal just now.
+    Typing,
+    /// Not taken, and why.
+    Refused(String),
 }
 
 /// What was opened of an item, by what corral gave of it.
@@ -117,6 +179,18 @@ pub struct ChatView {
     mono: Font,
     facts: Facts,
     focus: FocusHandle,
+    input: Entity<TextInput>,
+    /// The box's lines, when there are more than it shows.
+    typed: ScrollHandle,
+    /// The number of the message on its way.
+    sending: Option<u64>,
+    /// The seconds until what the box holds goes by itself, and what counts them.
+    waits: Option<(u32, Task<()>)>,
+    /// Why what the box holds was not taken.
+    refused: Option<String>,
+    /// The beats until Esc can go to the agent again.
+    stopping: u8,
+    _typing: Subscription,
     talk: Talk,
     entries: Vec<Entry>,
     list: ListState,
@@ -150,8 +224,12 @@ pub struct ChatView {
 impl EventEmitter<ChatEvent> for ChatView {}
 
 impl Focusable for ChatView {
-    fn focus_handle(&self, _: &gpui::App) -> FocusHandle {
-        self.focus.clone()
+    /// The box, or while it is shut the chat itself, which no key goes on from.
+    fn focus_handle(&self, cx: &gpui::App) -> FocusHandle {
+        match self.typing() {
+            true => self.input.read(cx).focus_handle(cx),
+            false => self.focus.clone(),
+        }
     }
 }
 
@@ -171,7 +249,23 @@ impl ChatView {
     ) -> Self {
         let list = ListState::new(0, ListAlignment::Top, px(400.0));
         list.set_follow_mode(gpui::FollowMode::Tail);
+        let colors = colors(&theme);
+        let input = cx.new(|cx| TextInput::new("", "", colors, cx).wrapping(true).sending());
+        let typing = cx.subscribe(&input, |this, input, _: &Changed, cx| {
+            if input.read(cx).at_end() {
+                this.typed.scroll_to_bottom();
+            }
+            this.refused = None;
+            cx.notify();
+        });
         ChatView {
+            input,
+            typed: ScrollHandle::new(),
+            sending: None,
+            waits: None,
+            refused: None,
+            stopping: 0,
+            _typing: typing,
             name,
             client,
             theme,
@@ -199,31 +293,153 @@ impl ChatView {
         }
     }
 
-    /// Whether the keyboard is in it.
+    /// Where a message is typed.
+    pub fn input(&self) -> &Entity<TextInput> {
+        &self.input
+    }
+
+    /// What was typed and not sent.
+    pub fn draft(&self, cx: &gpui::App) -> String {
+        self.input.read(cx).text().to_owned()
+    }
+
+    /// Whether the keyboard is in it, in its box too when that was shut just now.
     pub fn focused(&self, window: &Window, cx: &gpui::App) -> bool {
-        self.focus.contains_focused(window, cx)
+        let input = self.input.read(cx).focus_handle(cx);
+        self.focus.contains_focused(window, cx) || input.is_focused(window)
+    }
+
+    /// Whether something can be typed: not while what is typed waits to go.
+    fn typing(&self) -> bool {
+        let facts = &self.facts;
+        facts.reads == Some(true) && facts.way.is_some() && !facts.held && self.waits.is_none()
+    }
+
+    /// Sends what the box holds, as from the Inbox: the text as typed, and nothing blank. It shows
+    /// in the conversation at once.
+    fn send(&mut self, cx: &mut Context<Self>) {
+        let text = self.draft(cx);
+        let free = self.typing() && self.sending.is_none() && !self.facts.busy;
+        if !free || text.trim().is_empty() || chat::command(&text) {
+            return;
+        }
+        let number = self.talk.send(&text);
+        (self.sending, self.refused) = (Some(number), None);
+        self.input.update(cx, |input, cx| input.set_text("", cx));
+        self.settle(false);
+        self.go_to_end(cx);
+        cx.emit(ChatEvent::Send(number, text));
+        cx.notify();
+    }
+
+    /// What became of the message `number`: one that was not taken is back in the box, before
+    /// what was typed since.
+    pub fn went(&mut self, number: u64, went: Went, cx: &mut Context<Self>) {
+        self.sending = None;
+        if let Went::Taken { merged } = went {
+            self.talk.went(number, merged);
+            (self.newer, self.pause) = (true, 0);
+        } else if let Some(text) = self.talk.back(number) {
+            if !matches!(went, Went::Unsent) {
+                let since = self.draft(cx);
+                let text = if since.is_empty() {
+                    text
+                } else {
+                    format!("{text}\n{since}")
+                };
+                self.input.update(cx, |input, cx| input.set_text(text, cx));
+            }
+            match went {
+                Went::Refused(why) => self.refused = Some(why),
+                Went::Typing => self.wait(cx),
+                _ => {}
+            }
+        }
+        self.settle(false);
+        self.go_on(cx);
+        cx.notify();
+    }
+
+    /// What the box holds goes by itself once nobody has typed in the terminal for long enough.
+    fn wait(&mut self, cx: &mut Context<Self>) {
+        let count = cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+            loop {
+                cx.background_executor().timer(BEAT).await;
+                let goes_on = this.update(cx, |this, cx| {
+                    let Some((left, _)) = &mut this.waits else {
+                        return false;
+                    };
+                    *left = left.saturating_sub(1);
+                    let goes_on = *left > 0;
+                    if !goes_on {
+                        this.waits = None;
+                        this.send(cx);
+                    }
+                    cx.notify();
+                    goes_on
+                });
+                if !goes_on.unwrap_or(false) {
+                    break;
+                }
+            }
+        });
+        self.waits = Some((chat::wait(self.facts.typed, now()), count));
+    }
+
+    /// What waits to go does not go: it stays in the box.
+    pub fn take_back(&mut self, cx: &mut Context<Self>) {
+        if self.waits.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// Why something asked of the agent was not done.
+    pub fn refuse(&mut self, why: String, cx: &mut Context<Self>) {
+        (self.refused, self.stopping) = (Some(why), 0);
+        cx.notify();
+    }
+
+    fn can_stop(&self) -> bool {
+        self.working() && self.facts.away.is_none()
+    }
+
+    /// `Stop`, or Esc in the box: one Esc for the agent.
+    fn stop_agent(&mut self, cx: &mut Context<Self>) {
+        if self.can_stop() && self.stopping == 0 {
+            self.stopping = PAUSE;
+            cx.emit(ChatEvent::Stop);
+            cx.notify();
+        }
+    }
+
+    fn enter(&mut self, _: &SendMessage, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.input.read(cx).composing() {
+            self.send(cx);
+        }
+    }
+
+    fn escape(&mut self, _: &Escape, window: &mut Window, cx: &mut Context<Self>) {
+        let input = self.input.read(cx);
+        let typing = input.focus_handle(cx).is_focused(window);
+        if input.composing() {
+        } else if self.jumps.is_some() {
+            self.close_jumps(window, cx);
+        } else if self.waits.is_some() {
+            self.take_back(cx);
+        } else if typing {
+            self.stop_agent(cx);
+        }
     }
 
     /// Draws in `theme`, code in `mono`, from now on.
     pub fn restyle(&mut self, theme: Rc<Theme>, mono: Font, cx: &mut Context<Self>) {
         (self.theme, self.mono) = (theme, mono);
-        let colors = self.field_colors();
-        if let Some(jumps) = &self.jumps {
-            let field = jumps.field.clone();
+        let colors = colors(&self.theme);
+        let find = self.jumps.as_ref().map(|jumps| jumps.field.clone());
+        for field in find.into_iter().chain([self.input.clone()]) {
             field.update(cx, |field, cx| field.set_colors(colors, cx));
         }
         cx.notify();
-    }
-
-    fn field_colors(&self) -> text_input::Colors {
-        let ink = |pick| hsla(self.theme.fg(pick), 1.0);
-        text_input::Colors {
-            text: ink(|t| t.bright),
-            placeholder: ink(|t| t.agents_dimmer),
-            cursor: ink(|t| t.focus),
-            selection: hsla(self.theme.fg(|t| t.focus), 0.3),
-            faded: self.theme.is_faded(),
-        }
     }
 
     /// How things stand with the agent and the pane, from the window. What is new is read at once
@@ -242,7 +458,25 @@ impl ChatView {
             (self.newer, self.pause) = (true, 0);
         }
         if self.working() != working {
+            (self.stopping, self.refused) = (0, None);
             self.settle(false);
+        }
+        // Someone goes on typing there: it is as long again.
+        if let Some((left, _)) = &mut self.waits
+            && self.facts.typed != old.typed
+        {
+            *left = chat::wait(self.facts.typed, now());
+        }
+        if self.facts.way != old.way {
+            let words = match self.facts.way {
+                Some(Way::Steer) => "Add to what it’s doing…".to_owned(),
+                _ => format!(
+                    "Message {}…",
+                    self.name.rsplit('/').next().unwrap_or_default()
+                ),
+            };
+            self.input
+                .update(cx, |input, cx| input.set_placeholder(words, cx));
         }
         self.go_on(cx);
         cx.notify();
@@ -254,6 +488,7 @@ impl ChatView {
             return;
         }
         self.pause = self.pause.saturating_sub(1);
+        self.stopping = self.stopping.saturating_sub(1);
         if self.working() {
             // What it does, and for how long it has.
             self.newer = true;
@@ -362,7 +597,12 @@ impl ChatView {
             // The same again would be the same.
             Ask::Before(_) if self.talk.older().as_ref() == Some(&ask) => self.spent = Some(ask),
             Ask::Before(_) => {}
-            _ => self.newer |= more && self.talk.next() != ask,
+            _ => {
+                self.newer |= more && self.talk.next() != ask;
+                if !self.newer && !self.working() {
+                    self.talk.over();
+                }
+            }
         }
         if took.reset {
             self.open.clear();
@@ -571,9 +811,10 @@ impl ChatView {
         }
     }
 
-    /// ⌘C: what is selected in the conversation, else the field's own.
+    /// ⌘C: what is selected in the conversation, else the field's own. The box's when some of it
+    /// was selected since.
     fn copy(&mut self, _: &menu::Copy, _: &mut Window, cx: &mut Context<Self>) {
-        if self.selection.is_empty() {
+        if self.selection.is_empty() || self.input.read(cx).selected() {
             return;
         }
         // Not the steps that are folded away.
@@ -598,6 +839,7 @@ impl ChatView {
     /// paragraph or line.
     fn press(&mut self, event: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let had = self.selection.clear();
+        self.input.update(cx, |input, cx| input.unselect(cx));
         if let Some(spot) = self.drawn.spot(event.position) {
             let at = self.talk.place(&spot.item);
             let piece = at.and_then(|at| self.pieces(at).into_iter().nth(spot.piece));
@@ -667,7 +909,7 @@ impl ChatView {
             jumps.stays |= stays;
             return;
         }
-        let colors = self.field_colors();
+        let colors = colors(&self.theme);
         let words = "Find in this conversation";
         let field = cx.new(|cx| TextInput::new("", words, colors, cx));
         let typing = cx.subscribe(&field, |this, _, _: &Changed, cx| {
