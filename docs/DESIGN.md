@@ -1172,3 +1172,5 @@ paddock 与 Saddle 在代码上完全分开：用到的 Saddle 代码迁入 padd
   - 没开 agent 的仓库总在这个 workspace 最后：一个时只写名字；两个以上照旧合成一行。整行能点，悬停出 `New Agent`。
   - Idle 收起时，标星的是一排名字，点了照旧放上来；展开的行、过滤、放上来的空 workspace（虚线框）不变。
   - Activity：没有边和发光。底比 workspace 的再深一档（往黑 35%），浅色主题再亮一档（往白 80%），加一层很淡的中性投影（黑 7%），盖在列表上时看得出是上面的一层；透多少照 P5-70 不变。扫过的亮光、今天那圈的呼吸只改颜色和透明度。
+- **本机有 agent 在干活时防止自动睡眠（P5-228，用户 12-27 定）**：Settings › Agents 的 `Keep this Mac awake while agents work`（`keep_awake`）默认开，保存立即生效。沿用本机侧栏的 corral 读数，Working、Starting 和 Stalled 都算，暂停、等待等其余状态不算。最后一个停下立即放开，连续 5 分钟没读到本机列表也放开，读到后重新判断。看远程机器时仍只算本机。
+  - 整个应用只持有一份 `NSProcessInfo` 的 `IdleSystemSleepDisabled` 活动，用电池、收起或最小化主窗口、切到别的应用时都照常生效。屏幕仍可关闭，合盖和手动睡眠不受影响。关掉开关或退出 paddock 就放开。

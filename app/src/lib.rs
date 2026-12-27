@@ -6,6 +6,7 @@ pub mod activity_view;
 pub mod agent_shell;
 pub mod agents;
 pub mod attention;
+pub mod awake;
 pub mod browser;
 pub mod browser_view;
 pub mod cairn;

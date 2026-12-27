@@ -247,7 +247,7 @@ const GENERAL: [(&str, &[&str]); 4] = [
 ];
 
 /// Agents' settings by heading.
-const AGENTS: [(&str, &[&str]); 1] = [("corral", &["refresh_ms", "corral"])];
+const AGENTS: [(&str, &[&str]); 1] = [("corral", &["refresh_ms", "corral", "keep_awake"])];
 
 const PETS: [(&str, &str); 3] = [("clawd", "Clawd"), ("cat", "Cat"), ("capybara", "Capybara")];
 
@@ -268,6 +268,7 @@ fn note(key: &str) -> Option<&'static str> {
     match key {
         "font_fallbacks" => Some("For characters the font lacks, in order"),
         "corral" => Some("--corral overrides it for one run"),
+        "keep_awake" => Some("The display can still turn off, and closing the lid still sleeps."),
         "read_replies_aloud" => Some(
             "Voice reads replies aloud and listens between replies. This Mac transcribes Mandarin and sends the text to a canter agent and its model provider. The agent runs with --yolo and stays open when Voice is off. Click the ear to mute.",
         ),

@@ -318,6 +318,13 @@ pub fn fields() -> Vec<Field> {
         true,
     ));
     list.push(field(
+        "keep_awake",
+        "Keep this Mac awake while agents work",
+        Page::Agents,
+        Kind::Bool,
+        false,
+    ));
+    list.push(field(
         "read_replies_aloud",
         "Voice",
         Page::Voice,
@@ -343,6 +350,7 @@ fn shown(config: &Config, key: &str) -> String {
         "line_height" => number(f64::from(config.line_height)),
         "theme" => config.theme.clone().unwrap_or_else(|| "dune".into()),
         "corral" => config.corral.clone(),
+        "keep_awake" => config.keep_awake.to_string(),
         "read_replies_aloud" => config.read_replies_aloud.to_string(),
         "open_files_with" => config.open_files_with.clone(),
         "blink_cursor" => config.blink_cursor.to_string(),
@@ -1247,6 +1255,20 @@ mod tests {
     }
 
     #[test]
+    fn keep_awake_defaults_on_and_saves_without_restart() {
+        let mut draft = Draft::new(None).unwrap();
+        assert_eq!(draft.value("keep_awake"), "true");
+        for value in ["false", "true"] {
+            draft.set("keep_awake", value);
+            let (text, restart) = written(&draft);
+            assert!(restart.is_empty());
+            assert!(text.contains(&format!("keep_awake = {value}")));
+            draft = Draft::new(Some(text)).unwrap();
+            assert_eq!(draft.value("keep_awake"), value);
+        }
+    }
+
+    #[test]
     fn voice_switch_saves_immediately_without_changing_the_summary_command() {
         let file = "voice_summary_command = 'summarize' # custom\n";
         let mut draft = Draft::new(Some(file.into())).unwrap();
@@ -1339,7 +1361,7 @@ mod tests {
                 .map(|f| f.key.as_str())
                 .collect()
         };
-        assert_eq!(on(Page::Agents), ["refresh_ms", "corral"]);
+        assert_eq!(on(Page::Agents), ["refresh_ms", "corral", "keep_awake"]);
         assert_eq!(on(Page::General).len(), 19);
         assert!(!on(Page::General).contains(&"refresh_ms"));
         assert_eq!(
