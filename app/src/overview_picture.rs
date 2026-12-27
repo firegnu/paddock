@@ -244,7 +244,7 @@ impl Land {
             }
             let hill = smooth(5.9, 9.0, z);
             // The nearest fade out, for the words at the foot to be read.
-            let foot = smooth(0.6, 1.0, (ys[columns / 2] - level) / (h - level));
+            let foot = smooth(h * 0.8, h, ys[columns / 2]);
             rows.push(Row {
                 z,
                 nth: i as f32 / last,
