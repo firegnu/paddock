@@ -77,3 +77,11 @@ released: (none)
 
 - 检查和踩过的坑：`cargo test --all-targets` 跑到库测试时，已有的 `view::links::tests::a_shell_s_relative_paths_are_from_where_it_has_gone_to` 超时，PATH 先找到了 ServBay 的 clear。照 P5-151 的记录把 /usr/bin 和 /bin 放在 PATH 开头，单独重试该项通过，接着用 `cargo test --bins --test '*' --examples` 补完此前没跑到的目标。合计 1356 项通过，1 项原有语音实测忽略。没有改老测试和超时。`cargo clippy --all-targets -- -D warnings`、`cargo fmt --check`、`git diff --check` 通过。
 - 没做的事：没起已安装的 paddock，没用真实 agent、用户配置或状态，没改节能设置。真窗口点红色按钮、最小化、切换应用及实际用电池、熄屏和睡眠的体验留给用户。没改 HANDOFF，没合并或推送。
+
+## 主控审查
+
+- 看了全部 diff：只加了一层，现有行为没变；侧栏只多一行调用。读 corral 失败时 `read_at` 确实不更新，5 分钟放开成立。退出、关开关、远程机器、收起窗口几条都有测试。`PADDOCK_NO_ACTIVATE=1` 的测试实例不申请，合理。
+- 重跑：`cargo fmt --check`、`cargo clippy --all-targets -- -D warnings` 通过。`cargo test --all-targets --no-fail-fast` 为 1355 过、1 败、1 忽略。败的是 `tests/shell_marks.rs` 的 `bash_theme_resetting_ps1_after_paddock_keeps_command_marks`：Homebrew bash 自己打印了一行 `child setpgid (…): Operation not permitted`，混进了比对的画面。这个分支没改终端和这份测试；随后整份 `shell_marks` 单独跑 6 遍（两种 PATH 各 3 遍）全过。判为偶发，根因没修。
+- 没有必须改的。真窗口收起后的效果留给用户装上后看。
+
+结果：一次过
