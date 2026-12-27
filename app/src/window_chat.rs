@@ -272,10 +272,13 @@ impl PaddockWindow {
         let agent = panel.agents.iter().find(|agent| agent.name == who.1);
         let status = agent.map(|agent| self.chat_status(who, panel, agent));
         let away = link.filter(|link| !link.online()).map(|link| link.label());
-        let steerable = agent.is_some_and(Agent::can_steer);
         let way = match &away {
             Some(machine) => Err(format!("Disconnected from {machine}")),
-            None => inbox::composer(status, steerable).map_err(str::to_owned),
+            None => match agent.zip(status) {
+                Some((agent, status)) => inbox::composer_of(agent, status),
+                None => inbox::composer(None, false),
+            }
+            .map_err(str::to_owned),
         };
         let label = |name: &str| {
             let label = agent.and_then(|agent| agent.labels.get(name)?.as_str());
@@ -350,7 +353,7 @@ impl PaddockWindow {
         let (steerable, instance) = (agent.can_steer(), agent.instance.clone());
         let status = self.chat_status(who, panel, agent);
         let Some(way) = self.way_to(who, agent, status) else {
-            let why = inbox::composer(Some(status), steerable).err();
+            let why = inbox::composer_of(agent, status).err();
             return refuse(why.unwrap_or("Another reply is on its way to it"), cx);
         };
         let client = Client {
@@ -1079,6 +1082,38 @@ esac
         click(cx, "chat-marks");
         assert!(there(cx, "chat-jump-list"));
         click(cx, "chat-m59");
+        assert!(!there(cx, "chat-jump-list"));
+    }
+
+    /// From the marks the pointer goes into the list, which stays for it: a message there is
+    /// clicked to go to it. Off both, the list goes.
+    #[gpui::test]
+    fn the_list_of_the_marks_stays_for_the_pointer(cx: &mut gpui::TestAppContext) {
+        if !at_home("the_list_of_the_marks_stays_for_the_pointer") {
+            return;
+        }
+        let (_root, cx) = chatting(cx);
+        let over = |cx: &mut gpui::VisualTestContext, name: &'static str| {
+            let at = cx.debug_bounds(name).unwrap().center();
+            cx.simulate_mouse_move(at, None, Modifiers::default());
+            at
+        };
+        over(cx, "chat-marks");
+        assert!(there(cx, "chat-jump-list"));
+        over(cx, "chat-jump-list");
+        assert!(there(cx, "chat-jump-list"));
+        over(cx, "chat-marks");
+        assert!(there(cx, "chat-jump-list"));
+        assert!(!there(cx, "chat-m44"));
+        over(cx, "chat-to-m44");
+        click(cx, "chat-to-m44");
+        until(cx, "gone to", |cx| there(cx, "chat-m44"));
+        let left = cx.debug_bounds("chat").unwrap().origin;
+        cx.simulate_mouse_move(
+            left + point(px(20.0), px(200.0)),
+            None,
+            Modifiers::default(),
+        );
         assert!(!there(cx, "chat-jump-list"));
     }
 

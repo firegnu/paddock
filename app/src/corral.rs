@@ -261,8 +261,19 @@ impl Agent {
     }
 
     /// Whether a message can be added to its turn while it works: `capabilities.steer` is 1 (ranch
-    /// R57b). Whether its kind takes one is corral's to say when it is sent.
+    /// R57b) and its kind takes one. A corral that does not tell the kinds apart says so only when
+    /// one is sent.
     pub fn can_steer(&self) -> bool {
+        self.pen_steers() && self.supports.get("steer") != Some(&Value::Bool(false))
+    }
+
+    /// Whether its kind takes nothing while it works, whatever its pen can do: `supports.steer` is
+    /// false (ranch R75) with a pen that could.
+    pub fn never_steers(&self) -> bool {
+        self.pen_steers() && !self.can_steer()
+    }
+
+    fn pen_steers(&self) -> bool {
         self.capabilities.get("steer").and_then(Value::as_u64) == Some(1)
     }
 
@@ -827,6 +838,15 @@ mod tests {
         assert!(!parse(r#"{"name":"p/a","capabilities":{"steer":0}}"#).can_steer());
         assert!(!parse(r#"{"name":"p/a","capabilities":{"steer":"1"}}"#).can_steer());
         assert!(!parse(r#"{"name":"p/a","capabilities":{"steer":true}}"#).can_steer());
+        // Its pen can, its kind takes nothing while it works (ranch R75): corral says that apart.
+        let kind = |steer: &str| {
+            parse(&format!(
+                r#"{{"name":"p/a","capabilities":{{"steer":1}},"supports":{{"steer":{steer}}}}}"#
+            ))
+            .can_steer()
+        };
+        assert!(kind("true"));
+        assert!(!kind("false"));
         // `corral ls` doesn't say; `corral status` taken in does.
         let mut agent = Agent {
             name: "p/a".into(),
