@@ -9,10 +9,10 @@
 `corral transcript` 和 `supports.transcript` 接这五家，一家一件，顺序：
 
 1. Codex
-2. canter
-3. pi
-4. omp
-5. agy
+2. pi
+3. omp
+4. agy
+5. canter（用户 12-27 改到最后：“要不最后再接canter？”，它要先补公开约定）
 
 - 沿用 R71 的命令、字段和退出码，不为某一家加字段。对不上的写在 ranch 的文档里；真要改公开格式，先告诉 paddock。
 - 一家一个适配器，公用部分不写某一家的名字（用户 12-27 的原话见 R71）。
