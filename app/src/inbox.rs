@@ -6,7 +6,7 @@
 use crate::{
     agents::{Panel, Status},
     attention::{self, Item},
-    corral::{Agent, Refused, Role},
+    corral::{Agent, Refused, Role, Taken},
     markdown::{self, Block},
     overview, search,
 };
@@ -364,6 +364,9 @@ pub fn refusal(refused: &Refused) -> String {
 /// not submitted (`draft_not_submitted`, P5-199).
 pub const UNSENT: &str = "Written into its input box but not submitted — check it in its pane";
 
+/// What the reply box says under it after a reply corral sent and cannot confirm (P5-239).
+pub const UNCONFIRMED: &str = "Sent, but corral can't tell if it arrived — check its terminal";
+
 /// The reply box's grey words before anything is typed.
 pub fn placeholder(name: &str, way: Way) -> String {
     match way {
@@ -377,6 +380,9 @@ pub fn placeholder(name: &str, way: Way) -> String {
 pub enum Outcome {
     /// corral took it.
     Taken,
+    /// Sent, and corral cannot tell whether it arrived (P5-239): never sent again by itself, and no
+    /// turn waited for.
+    Unconfirmed,
     /// Written into the agent's input box but not submitted (`draft_not_submitted`): never to be
     /// sent again from the box, and nothing more sent until its pane has been looked at.
     Unsent,
@@ -419,6 +425,14 @@ pub fn outcome(result: Result<(), Refused>, way: Way, steerable: bool) -> Outcom
         _ => refusal(&refused),
     };
     Outcome::Refused(why)
+}
+
+/// [`outcome`] of what corral said of a send, which it may not be able to confirm.
+pub fn outcome_of(result: Result<Taken, Refused>, way: Way, steerable: bool) -> Outcome {
+    match result {
+        Ok(taken) if taken.unconfirmed => Outcome::Unconfirmed,
+        result => outcome(result.map(|_| ()), way, steerable),
+    }
 }
 
 /// How a row's line or a pill is coloured.

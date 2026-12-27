@@ -381,7 +381,7 @@ impl PaddockWindow {
                     && matches!(&result, Err(refused)
                         if refused.code.as_deref() == Some("human_active"));
                 let went = match inbox::outcome(result.map(|_| ()), way, steerable) {
-                    Outcome::Taken => Went::Taken { merged },
+                    Outcome::Taken | Outcome::Unconfirmed => Went::Taken { merged },
                     Outcome::Unsent => Went::Unsent,
                     Outcome::Refused(_) if typing => Went::Typing,
                     Outcome::Refused(why) => Went::Refused(why),
@@ -1115,6 +1115,53 @@ esac
             Modifiers::default(),
         );
         assert!(!there(cx, "chat-jump-list"));
+    }
+
+    /// What corral sent and cannot tell of starts no turn as far as anyone knows: the Inbox says
+    /// so, and the next reply can go (P5-239).
+    #[gpui::test]
+    fn a_reply_corral_cannot_confirm_leaves_the_inbox_box_open(cx: &mut gpui::TestAppContext) {
+        if !at_home("a_reply_corral_cannot_confirm_leaves_the_inbox_box_open") {
+            return;
+        }
+        let mut status = status("idle");
+        status["supports"]["steer"] = json!(false);
+        status["labels"] = json!({"role": "controller"});
+        std::fs::write(home("status"), status.to_string()).unwrap();
+        let answer = |confirmed: bool| {
+            let answer = json!({"ok": true, "confirmed": confirmed, "message": "not known"});
+            std::fs::write(home("answer"), answer.to_string()).unwrap();
+        };
+        answer(false);
+        let (root, cx) = open((Store::skip(None), None), cx);
+        pane(&root, cx);
+        cx.simulate_keystrokes("cmd-shift-a");
+        root.update_in(cx, |root, window, cx| {
+            root.select_in_inbox("demo/main", window, cx)
+        });
+        cx.run_until_parked();
+        let sent = |cx: &mut VisualTestContext| root.read_with(cx, |root, _| root.inbox.sent.len());
+        let told = || written("told").lines().count();
+        cx.simulate_input("!ls");
+        cx.simulate_keystrokes("enter");
+        until(cx, "told", |_| told() == 1);
+        settle(cx, 2);
+        assert_eq!(sent(cx), 0, "nothing is waited for");
+        assert!(there(cx, "inbox-note"), "it says so");
+        assert_eq!(told(), 1, "not sent again by itself");
+        // The box is empty and still takes the next one, which corral knows of.
+        answer(true);
+        cx.simulate_input("Go on");
+        assert!(!there(cx, "inbox-note"));
+        cx.simulate_keystrokes("enter");
+        until(cx, "told again", |_| told() == 2);
+        settle(cx, 1);
+        assert_eq!(
+            written("told"),
+            "send demo/main !ls\nsend demo/main Go on\n"
+        );
+        assert_eq!(sent(cx), 1);
+        assert!(!there(cx, "inbox-note"));
     }
 
     /// ⌘C takes what was selected last, in the conversation or in the box.
