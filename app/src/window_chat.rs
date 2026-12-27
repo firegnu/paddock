@@ -1072,28 +1072,68 @@ esac
             cx.simulate_keystrokes("cmd-c");
             cx.read_from_clipboard().and_then(|item| item.text())
         };
-        let word = |cx: &mut VisualTestContext| {
-            let said = cx.debug_bounds("chat-m59").unwrap();
-            let at = gpui::point(said.left() + gpui::px(50.0), said.bottom() - gpui::px(8.0));
-            for click_count in [1, 2] {
-                let (button, modifiers) = (gpui::MouseButton::Left, Default::default());
-                cx.simulate_event(gpui::MouseDownEvent {
-                    button,
-                    position: at,
-                    modifiers,
-                    click_count,
-                    first_mouse: false,
-                });
-                cx.simulate_mouse_up(at, button, modifiers);
-            }
-        };
-        word(cx);
+        clicks("chat-m59", 2, cx);
         let said = copied(cx).expect("a word of the conversation");
         assert!(!said.is_empty() && said != "typed here");
         cx.simulate_keystrokes("cmd-a");
         assert_eq!(copied(cx).as_deref(), Some("typed here"));
-        word(cx);
+        clicks("chat-m59", 2, cx);
         assert_eq!(copied(cx), Some(said));
+    }
+
+    /// Clicks `times` in a row on the last line of the message `what`.
+    fn clicks(what: &'static str, times: usize, cx: &mut VisualTestContext) {
+        let said = cx.debug_bounds(what).expect(what);
+        let at = gpui::point(said.left() + gpui::px(50.0), said.bottom() - gpui::px(8.0));
+        for click_count in 1..=times {
+            let (button, modifiers) = (gpui::MouseButton::Left, Default::default());
+            cx.simulate_event(gpui::MouseDownEvent {
+                button,
+                position: at,
+                modifiers,
+                click_count,
+                first_mouse: false,
+            });
+            cx.simulate_mouse_up(at, button, modifiers);
+        }
+    }
+
+    /// What was said has the lines it was written in, drawn and copied, without the blank ones
+    /// around it; and thinking alone has nothing to open.
+    #[gpui::test]
+    fn what_was_said_keeps_its_lines(cx: &mut gpui::TestAppContext) {
+        if !at_home("what_was_said_keeps_its_lines") {
+            return;
+        }
+        let said = |id: &str, text: &str| json!({"id": id, "kind": "assistant", "at": now(), "text": text, "truncated": false});
+        let mut last = part(0..0, None);
+        last["items"] = json!([
+            user("u1", "First\n\n    then"),
+            said("a1", "one two"),
+            user("u2", "\n\n\nFirst\n\n    then\n\n"),
+            json!({"id": "t1", "kind": "thinking", "at": now(), "seconds": 12.0}),
+            said("m59", "one\ntwo\n**three** four"),
+        ]);
+        std::fs::write(home("last"), last.to_string()).unwrap();
+        let (_root, cx) = chatting(cx);
+        let copied = |what: &'static str, cx: &mut VisualTestContext| {
+            clicks(what, 3, cx);
+            cx.simulate_keystrokes("cmd-c");
+            cx.read_from_clipboard().and_then(|item| item.text())
+        };
+        let tall = |what: &'static str, cx: &mut VisualTestContext| {
+            cx.debug_bounds(what).expect(what).size.height
+        };
+        assert_eq!(copied("chat-u2", cx).as_deref(), Some("First\n\n    then"));
+        assert_eq!(tall("chat-u2", cx), tall("chat-u1", cx));
+        assert_eq!(
+            copied("chat-m59", cx).as_deref(),
+            Some("one\ntwo\nthree four")
+        );
+        assert!(tall("chat-m59", cx) > tall("chat-a1", cx));
+        let before = cx.debug_bounds("chat-m59");
+        click(cx, "chat-steps");
+        assert_eq!(cx.debug_bounds("chat-m59"), before, "it does not open");
     }
 
     #[gpui::test]

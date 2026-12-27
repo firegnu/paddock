@@ -270,6 +270,12 @@ pub fn write(scene: Scene, home: &Path, cwd: &Path, now: f64) -> Result<()> {
     details.push((told.id(), json!({"input": text(&json!({"command": "cargo test export"}).to_string()), "output": text(OUTPUT)})));
     told.agent(348.0, "改好了，现在一次只留 1000 行在内存里。\n\n- 顺序和原来一样，新测试会对比前后两份输出。\n- 第一次测试没过：最后一页不满时少写了一行，已经在 `page.rs` 里修了。\n\n我用 200 万行的样例试了一次，内存最高 38 MB，原来是 2.1 GB。");
     match scene {
+        // As it comes when several lines were pasted, thinking alone, and an answer in lines.
+        Scene::Idle => {
+            told.user(347.0, "\n\n\n改了哪几个文件？\n  每个一行就行\n\n");
+            told.thought(342.0, 4.0);
+            told.agent(341.0, "`src/export.rs`：一页一页读，一页一页写\n`src/store/page.rs`：最后一页不满时也写全\n`tests/export.rs`：对比前后两份输出");
+        }
         Scene::Working => {
             told.user(68.0, "可以。再加一个进度条，每一页更新一次。");
             told.tool(

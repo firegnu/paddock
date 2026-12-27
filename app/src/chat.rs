@@ -389,6 +389,13 @@ pub fn one_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// `text` without the blank lines before and after it; those within it and each line's indent stay.
+pub fn trimmed(text: &str) -> &str {
+    let blank = text.len() - text.trim_start().len();
+    let first = text[..blank].rfind('\n').map_or(0, |at| at + 1);
+    text[first..].trim_end()
+}
+
 /// The words around where `query` (lower case) is in `text`, in one line; none when it is not.
 fn around(text: &str, query: &str) -> Option<String> {
     const BEFORE: usize = 24;
@@ -713,11 +720,28 @@ impl Talk {
         items.filter(|item| item.step()).collect()
     }
 
+    /// Whether all there is in a row of steps is thinking, over by now: there is nothing to open.
+    pub fn only_thought(&self, row: &Row) -> bool {
+        let thinking = |item: &&Item| matches!(item.what, What::Thinking { .. });
+        row.kind == Kind::Steps { live: false } && self.steps(row).iter().all(thinking)
+    }
+
     /// The line a row of steps is folded into, at `now`: from what the user said right before, or
-    /// else the first step, to the end of the last one.
+    /// else the first step, to the end of the last one. Of thinking alone, how long that was in
+    /// all, as far as it is known.
     pub fn worked(&self, row: &Row, now: f64) -> String {
         let live = row.kind == Kind::Steps { live: true };
         let steps = self.steps(row);
+        if self.only_thought(row) {
+            let long = steps.iter().filter_map(|item| match item.what {
+                What::Thinking { seconds } => seconds,
+                _ => None,
+            });
+            return match long.sum::<f64>() {
+                long @ 1.0.. => format!("Thought for {}", how_long(long)),
+                _ => "Thought".into(),
+            };
+        }
         let before = row.items.start.checked_sub(1).map(|at| &self.items[at]);
         let asked = before
             // Not since then when what it works on is still on its way.

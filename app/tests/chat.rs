@@ -365,6 +365,59 @@ fn what_is_between_two_messages_is_one_line() {
     assert_eq!(talk.worked(live, 478.0), "Working for 1m 8s · 1 step");
 }
 
+/// Thinking with no tool beside it says how long it thought in all, not from when to when; and only
+/// that it did when that is not known or was no time.
+#[test]
+fn thinking_alone_says_how_long_it_thought() {
+    let line = |steps: Value, working: bool| {
+        let mut talk = Talk::default();
+        let mut items = vec![user("u1", 100.0, "Why?")];
+        items.extend(steps.as_array().unwrap().iter().cloned());
+        after(&mut talk, Value::Array(items));
+        let row = talk.rows(working).pop().unwrap();
+        (talk.only_thought(&row), talk.worked(&row, 200.0))
+    };
+    let unknown = json!({"id": "t9", "kind": "thinking", "at": 130.0, "seconds": null});
+    for (steps, words) in [
+        (json!([thought("t1", 100.2, 12.4)]), "Thought for 12s"),
+        (
+            json!([
+                thought("t1", 110.0, 50.6),
+                unknown,
+                thought("t2", 180.0, 14.0)
+            ]),
+            "Thought for 1m 4s",
+        ),
+        (json!([thought("t1", 110.0, 0.9)]), "Thought"),
+        (json!([unknown]), "Thought"),
+    ] {
+        assert_eq!(line(steps, false), (true, words.into()));
+    }
+    // With a tool, or still at it, as ever.
+    let (think, run) = (thought("t1", 103.0, 3.0), ran("c1", 104.0, "ok", Some(6.0)));
+    let worked = "Worked for 10s · 2 steps".to_owned();
+    assert_eq!(line(json!([think, run]), false), (false, worked));
+    let working = "Working for 1m 40s · 1 step".to_owned();
+    assert_eq!(line(json!([think]), true), (false, working));
+}
+
+/// What is pasted into Claude Code has some blank lines before and after it in the conversation.
+#[test]
+fn blank_lines_around_what_was_said_are_left_out() {
+    for (text, shown) in [
+        (
+            "\n\n\nFirst\n\n    then\n  last\n\n",
+            "First\n\n    then\n  last",
+        ),
+        (" \n\t\r\n    in a bit\nout\n  \n", "    in a bit\nout"),
+        ("as it is", "as it is"),
+        ("\n \n", ""),
+        ("", ""),
+    ] {
+        assert_eq!(chat::trimmed(text), shown, "{text:?}");
+    }
+}
+
 #[test]
 fn at_work_with_no_step_yet_a_line_says_so_at_the_end() {
     let mut talk = Talk::default();

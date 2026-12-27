@@ -324,7 +324,11 @@ impl ChatView {
                                 who.child(div().text_size(ui.px(12.0)).child("Sending…"))
                             }),
                     )
-                    .child(div().text_color(ink.dim).child(sent.text.clone()))
+                    .child(
+                        div()
+                            .text_color(ink.dim)
+                            .child(chat::trimmed(&sent.text).to_owned()),
+                    )
                     .when(sent.merged, |said| said.child(merged(ui, ink))),
             )
     }
@@ -378,7 +382,7 @@ impl ChatView {
                     .child(worked)
                     .child(div().text_color(ink.dimmer).child(count)),
             )
-            .when(!live, |line| {
+            .when(!live && !self.talk.only_thought(&entry.row), |line| {
                 line.child(chevron(open, ink.dim, ui))
                     .cursor_pointer()
                     .hover(|line| line.bg(ink.text.opacity(0.06)).text_color(ink.text))

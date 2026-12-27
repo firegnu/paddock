@@ -781,16 +781,21 @@ impl ChatView {
     /// What a message says, as far as it was read, and whether that is not all of it.
     fn text<'a>(&'a self, item: &'a Item) -> (&'a str, bool) {
         if let Some(Seen::Text(text)) = self.seen.get(&item.id) {
-            return (&text.text, text.truncated);
+            return (chat::trimmed(&text.text), text.truncated);
         }
         match &item.what {
             What::User {
                 text, truncated, ..
             }
-            | What::Assistant { text, truncated } => (text, *truncated),
+            | What::Assistant { text, truncated } => (chat::trimmed(text), *truncated),
             What::Command { text, .. } => (text, false),
             _ => ("", false),
         }
+    }
+
+    /// What the agent said, in the lines it wrote it in, as its terminal has them.
+    fn by_line(&self, item: &Item) -> Vec<markdown::Block> {
+        markdown::blocks_by_line(self.text(item).0)
     }
 
     fn blocks(&mut self, at: usize) -> Rc<Vec<markdown::Block>> {
@@ -798,7 +803,7 @@ impl ChatView {
         if let Some(blocks) = self.blocks.get(&item.id) {
             return blocks.clone();
         }
-        let (id, blocks) = (item.id.clone(), markdown::blocks(self.text(item).0));
+        let (id, blocks) = (item.id.clone(), self.by_line(item));
         let blocks = Rc::new(blocks);
         self.blocks.insert(id, blocks.clone());
         blocks
@@ -811,7 +816,7 @@ impl ChatView {
             (What::User { .. }, _) => vec![(self.text(item).0.to_owned(), '\n')],
             (What::Assistant { .. }, _) => match self.blocks.get(&item.id) {
                 Some(blocks) => chat_text::pieces(blocks),
-                None => chat_text::pieces(&markdown::blocks(self.text(item).0)),
+                None => chat_text::pieces(&self.by_line(item)),
             },
             (_, Some(Seen::Lines(lines, ..))) => {
                 let lines = lines.iter();
