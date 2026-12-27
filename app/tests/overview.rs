@@ -1017,3 +1017,236 @@ fn the_keys_go_from_line_to_line_and_round() {
     assert_eq!(page.next(Some(&gone), true).unwrap().name, "a/main");
     assert_eq!(self::page(&Panel::default()).next(None, true), None);
 }
+
+/// Whether there is a picture instead of agents (P5-242): of this Mac's `agents`, `read` or not.
+fn pictured(here: &Panel, error: Option<&str>, away: &[Away], read: bool) -> bool {
+    overview::page(here, error, None, away, &Files::new(), NOW).empty(read)
+}
+
+#[test]
+fn there_is_a_picture_only_when_nobody_is_to_be_listed_and_corral_can_be_read() {
+    let alone = |panel: &Panel| pictured(panel, None, &[], true);
+    let nobody = Panel::default();
+    assert!(alone(&nobody));
+    // Not before the agents were first read, nor while corral cannot be.
+    assert!(!pictured(&nobody, None, &[], false));
+    assert!(!pictured(&nobody, Some("corral: not found"), &[], true));
+    // All idle is a list; one that has exited is nobody.
+    assert!(!alone(&panel(vec![agent("a/dev", "a", "idle", json!({}))])));
+    assert!(alone(&panel(vec![agent(
+        "a/dev",
+        "a",
+        "exited",
+        json!({})
+    )])));
+    // The voice hub counts only while it is listed.
+    let hub = json!({"labels": {"voice": "hub"}});
+    let mut hub = panel(vec![agent("voice/hub", "v", "idle", hub)]);
+    assert!(!alone(&hub));
+    hub.tucked = true;
+    assert!(alone(&hub));
+    // Nobody on the other machines either, and no pictures waiting to be looked at.
+    let there = panel(vec![agent("web/a", "web", "idle", json!({}))]);
+    let away = |panel| Away {
+        name: "box",
+        label: "box".into(),
+        panel,
+        past: None,
+    };
+    assert!(!pictured(&nobody, None, &[away(&there)], true));
+    assert!(pictured(&nobody, None, &[away(&nobody)], true));
+    let look = overview::Pictures {
+        folder: "/r/look".into(),
+        label: "P1 in r".into(),
+        since: NOW - 60.0,
+        line: "Look".into(),
+        small: "2 pictures".into(),
+    };
+    let page = overview::page_with(&nobody, None, None, &[], &Files::new(), &[look], NOW);
+    assert!(!page.empty(true));
+}
+
+const HOUR: f64 = 3600.0;
+
+/// A run on the instance `id` that worked from and to `list`'s times, in seconds before `NOW`.
+fn worker(id: &str, list: &[(f64, f64)], more: Value) -> Value {
+    let list: Vec<_> = list
+        .iter()
+        .map(|(from, to)| ("working", *from, *to))
+        .collect();
+    let (from, to) = (list[0].1, list[list.len() - 1].2);
+    let mut run = run(&format!("p/{id}"), (from, to), &list, more);
+    run["instance"] = json!(id);
+    run
+}
+
+/// What the last day comes to for `agents`, whose history is that of this Mac.
+fn quiet(agents: Value) -> overview::Quiet {
+    let past = Past::new(past(agents).history);
+    overview::quiet([(&past, false)].into_iter(), NOW)
+}
+
+fn stars(quiet: &overview::Quiet) -> Vec<&str> {
+    quiet.stars.iter().map(|star| star.id.as_str()).collect()
+}
+
+#[test]
+fn a_run_that_worked_a_minute_in_the_last_day_is_a_star() {
+    let none = json!({});
+    let day = quiet(json!([
+        worker(
+            "long",
+            &[(20.0 * HOUR, 18.0 * HOUR), (9.0 * HOUR, 8.0 * HOUR)],
+            json!({"kind": "codex"})
+        ),
+        worker(
+            "short",
+            &[
+                (3.0 * HOUR, 3.0 * HOUR - 30.0),
+                (2.0 * HOUR, 2.0 * HOUR - 29.0)
+            ],
+            none.clone()
+        ),
+        worker(
+            "minute",
+            &[
+                (3.0 * HOUR, 3.0 * HOUR - 30.0),
+                (2.0 * HOUR, 2.0 * HOUR - 30.0)
+            ],
+            none.clone()
+        ),
+        worker(
+            "tried",
+            &[(6.0 * HOUR, 5.0 * HOUR)],
+            json!({"labels": {"role": "test"}})
+        ),
+        // Only a little of it lies in the last day.
+        worker("before", &[(30.0 * HOUR, 24.0 * HOUR - 50.0)], none.clone()),
+        run(
+            "p/asked",
+            (5.0 * HOUR, 4.0 * HOUR),
+            &[("blocked", 5.0 * HOUR, 4.0 * HOUR)],
+            json!({"instance": "asked"})
+        ),
+    ]));
+    assert_eq!(stars(&day), ["long", "minute"]);
+    let long = &day.stars[0];
+    assert_eq!(
+        (long.kind.as_deref(), long.long),
+        (Some("codex"), 3.0 * HOUR)
+    );
+    // Started again under its name, it is another; the longest at work stay when there are too many.
+    let many = |n: usize| {
+        let at = 20.0 * HOUR - n as f64 * 600.0;
+        worker(
+            &format!("r{n}"),
+            &[(at, at - 100.0 - n as f64)],
+            json!({"name": "p/same"}),
+        )
+    };
+    let day = quiet((0..15).map(many).collect());
+    let last: Vec<String> = (3..15).map(|n| format!("r{n}")).collect();
+    assert_eq!(stars(&day), last);
+}
+
+#[test]
+fn it_is_quiet_since_the_last_one_on_any_machine_stopped_working() {
+    let none = json!({});
+    let ago = |agents| quiet(agents).ago;
+    let one = worker("a", &[(9.0 * HOUR, 8.0 * HOUR)], none.clone());
+    let idle = run("p/b", (HOUR, 60.0), &[("idle", HOUR, 60.0)], none.clone());
+    assert_eq!(ago(json!([one, idle])), Some(8.0 * HOUR));
+    // Nobody in the last day, which is not the same as not knowing.
+    assert_eq!(ago(json!([idle])), Some(overview::DAY));
+    assert_eq!(
+        overview::quiet([].into_iter(), NOW),
+        overview::Quiet::default()
+    );
+    // The voice hub's work counts only where it is listed; another machine's by its own clock.
+    let of = |agents| Past::new(past(agents).history);
+    let hub = of(json!([worker(
+        "hub",
+        &[(700.0, 300.0)],
+        json!({"labels": {"voice": "hub"}})
+    )]));
+    let mut there = of(json!([worker("there", &[(5.0 * HOUR, HOUR)], none)]));
+    there.ahead = 100.0;
+    let both = |tucked| overview::quiet([(&hub, tucked), (&there, false)].into_iter(), NOW);
+    assert_eq!((both(false).ago, both(false).stars.len()), (Some(300.0), 2));
+    assert_eq!(
+        (both(true).ago, stars(&both(true))),
+        (Some(HOUR + 100.0), vec!["there"])
+    );
+}
+
+/// The timeline shows what it did when only its own hours were read.
+#[test]
+fn reading_the_whole_day_changes_nothing_in_the_timeline() {
+    let now = json!({"state": "working", "started": NOW - 90_000.0, "state_started": NOW - 60.0});
+    let panel = panel(vec![
+        controller("p/main", "p", "idle"),
+        agent("p/a", "p", "working", now),
+    ]);
+    // Worked on over the edge with a short pause at it, which joins the two if both are read.
+    let long = [
+        ("working", 90_000.0, SPAN + 200.0),
+        ("idle", SPAN + 200.0, SPAN),
+        ("working", SPAN, 9000.0),
+        ("idle", 9000.0, 60.0),
+        ("working", 60.0, -1.0),
+    ];
+    let by =
+        json!({"labels": {"task": "P5-1"}, "started_by": {"name": "p/main"}, "instance": "i5"});
+    let gone =
+        json!({"labels": {"task": "P5-2"}, "started_by": {"name": "p/main"}, "instance": "i6"});
+    let whole = [
+        run("p/a", (90_000.0, -1.0), &long, json!({})),
+        run(
+            "p/a",
+            (80_000.0, 70_000.0),
+            &[("working", 80_000.0, 70_000.0)],
+            json!({"instance": "i0"}),
+        ),
+        run(
+            "p/old",
+            (30_000.0, 5000.0),
+            &[("working", 30_000.0, 25_000.0), ("idle", 25_000.0, 5000.0)],
+            by.clone(),
+        ),
+        run(
+            "p/gone",
+            (50_000.0, 40_000.0),
+            &[("working", 50_000.0, 40_000.0)],
+            gone,
+        ),
+    ];
+    // What corral says since six hours ago: what ends after that.
+    let hours = [
+        run("p/a", (90_000.0, -1.0), &long[2..], json!({})),
+        run(
+            "p/old",
+            (30_000.0, 5000.0),
+            &[("idle", 25_000.0, 5000.0)],
+            by,
+        ),
+    ];
+    let read = Past::new(past(json!(whole)).history);
+    let before = past(json!(hours));
+    assert_eq!(read.history, before.history);
+    assert_eq!(with_past(&panel, &read), with_past(&panel, &before));
+    assert_eq!(read.worked.len(), 4);
+}
+
+#[test]
+fn corral_is_asked_for_the_whole_day() {
+    let dir = common::tempdir();
+    // Says of one that stopped ten hours ago only when asked that far back, as corral does.
+    let body = r#"now=$(date +%s); at=$((now - 36000)); list=
+[ "$3" -lt "$at" ] && list='{"name":"p/a","instance":"i","started":'$((at - 900))',"ended":'$at',"segments":[{"state":"working","start":'$((at - 900))',"end":'$at'}]}'
+[ "$((now - $3))" -gt 86390 ] || list=
+echo '{"ok":true,"now":'$now',"agents":['$list']}'"#;
+    let past = Past::read(&Client::local(common::script(dir.path(), "corral", body))).unwrap();
+    assert!(past.history.agents.is_empty());
+    assert_eq!(past.worked.len(), 1);
+    assert_eq!(past.worked[0].long, 900.0);
+}

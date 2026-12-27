@@ -11,6 +11,7 @@ use crate::{
     integrations, kind_icon,
     overview::{self, Ask, Away, Done, Files, Page, Past, Row, SPAN, State, Wanted, Who},
     overview_motion::{self, CALM, Clock, Pace, QUICK, Seen, TAILS, Way},
+    overview_picture::{self, Painting, Picture, Scene},
     quota, reduce_motion, voice_ui,
     voice_wave::{self, Shade, Signals, Strip, Wave},
 };
@@ -24,6 +25,8 @@ const DRAWN: (f32, f32) = (1440.0, 880.0);
 const GROWN: f32 = 1.15;
 /// How often what the agents have done is read again while the page is open.
 const EVERY: Duration = Duration::from_secs(60);
+/// How often in a second the picture is drawn again with Reduce Motion on: it goes with the hour.
+const SLOW: f64 = 1.0 / 30.0;
 
 // Sizes of the mock-up, at the base interface size.
 /// The room above the sentence, the sentence with the line under it, the room above what waits and
@@ -161,6 +164,10 @@ pub(super) struct Open {
     /// Whether anything but the voice moves, and the voice's wave; none without a voice.
     moves: bool,
     wave: Option<Wave>,
+    /// The picture there is without agents (P5-242), and the hour of the day and the seconds into
+    /// it that it is held at, to be captured.
+    picture: Option<Picture>,
+    held: (Option<f64>, Option<f64>),
 }
 
 impl Open {
@@ -172,7 +179,8 @@ impl Open {
     /// what the `voice` does now; `None` once it is.
     fn wait(&self, voice: Option<Signals>) -> Option<f64> {
         let now = self.opened.elapsed().as_secs_f64();
-        let (mut fps, mut rests) = (self.fps, false);
+        let mut fps = self.fps;
+        let mut rests = !self.moves && self.wave.is_none();
         if let (Some(wave), Some(voice)) = (&self.wave, voice) {
             // Another state is to be seen as soon as if it had been quick all along.
             if wave.turns(&voice, now) {
@@ -182,10 +190,48 @@ impl Open {
             rests = !self.moves && wave.rests(&voice, now);
         }
         if rests {
-            return Some(1.0 / CALM);
+            let watched = if self.wave.is_some() { 1.0 / CALM } else { 1.0 };
+            let due = self.picture.is_some() && self.pace.ask(SLOW) <= now;
+            return (!due).then_some(watched);
         }
         let left = self.pace.ask(fps) - now;
         (left > 0.0).then(|| left.min(1.0 / QUICK))
+    }
+
+    /// Has the picture come once there is nobody, `empty`, and go when there is somebody; another
+    /// one comes when the sun goes up or down.
+    fn depict(&mut self, empty: bool, now: f64, still: bool) {
+        let scene = Scene::at(self.hour());
+        let stays = |picture: &Picture| !picture.leaving() && picture.scene() == scene;
+        if !empty {
+            match &mut self.picture {
+                Some(picture) if !still => picture.leave(now),
+                picture => *picture = None,
+            }
+        } else if self.clock.began.is_some() && !self.picture.as_ref().is_some_and(stays) {
+            self.picture = Some(Picture::new(scene, now));
+        }
+        if self
+            .picture
+            .as_ref()
+            .is_some_and(|picture| picture.there(now).is_none())
+        {
+            self.picture = None;
+        }
+    }
+
+    /// The hour of the day the picture is of, by this Mac's clock.
+    fn hour(&self) -> f64 {
+        let time = now();
+        let of_day = (time + local_offset(time as i64) as f64).rem_euclid(86_400.0);
+        self.held.0.unwrap_or(of_day / 3600.0)
+    }
+
+    /// How much of the picture is there.
+    fn pictured(&self) -> f32 {
+        let now = self.opened.elapsed().as_secs_f64();
+        let there = self.picture.as_ref().and_then(|picture| picture.there(now));
+        there.unwrap_or(0.0)
     }
 
     /// How much of what `machine`'s agents did before shows: it comes in, read after the page.
@@ -799,6 +845,8 @@ impl PaddockWindow {
             screen: None,
             moves: false,
             wave: None,
+            picture: None,
+            held: (None, None),
         });
         self.popup = Some(Popup::Overview);
         self.quotas.over = None;
@@ -960,6 +1008,7 @@ impl PaddockWindow {
     fn beat_overview(&mut self, page: &Page, window: &Window, cx: &mut Context<Self>) {
         let on_show = self.popup == Some(Popup::Overview);
         let voice = voice_ui::signals(cx);
+        let empty = page.empty(self.local_sidebar().read(cx).loaded());
         let Some(open) = &mut self.overview else {
             return;
         };
@@ -971,13 +1020,15 @@ impl PaddockWindow {
             .is_some_and(|past| past.came.is_some());
         open.clock.tick(now, ready, still);
         open.seen.note(page, now);
+        open.depict(empty, now, still);
         // Asked now and then only, for the window may go to another screen: it takes a while.
         if open.screen.is_none_or(|(asked, _)| now - asked > 1.0) {
             open.screen = Some((now, crate::windows::refreshes(window)));
         }
         let hertz = open.screen.map_or(60.0, |(_, hertz)| hertz);
         open.pace.drawn(now, hertz);
-        let lively = !page.asks.is_empty() || page.rows().next().is_some();
+        let pictured = open.picture.is_some();
+        let lively = pictured || !page.asks.is_empty() || page.rows().next().is_some();
         open.moves = open.clock.moves(lively);
         if on_show {
             match (&mut open.wave, voice) {
@@ -986,13 +1037,14 @@ impl PaddockWindow {
             }
         }
         let hurries = open.clock.hurries(page, &open.seen)
+            || pictured && !still
             || open.wave.as_ref().is_some_and(Wave::hurries)
             || open
                 .pasts
                 .values()
                 .any(|past| open.clock.late(past.came) < 1.0);
         open.fps = if hurries { QUICK } else { CALM };
-        if !on_show || !(open.moves || open.wave.is_some()) {
+        if !on_show || !(open.moves || open.wave.is_some() || pictured) {
             open.beat = None;
         } else if open.beat.is_none() {
             // Drawn late, it may be time already: it is asked for all the same.
@@ -1055,6 +1107,53 @@ impl PaddockWindow {
         }
     }
 
+    /// When the picture came that is there to stay, and how much of one there is.
+    #[cfg(test)]
+    pub(super) fn overview_pictured(&self) -> (Option<f64>, f32) {
+        let open = self.overview.as_ref();
+        let picture = open.and_then(|open| open.picture.as_ref());
+        let stays = picture.filter(|picture| !picture.leaving());
+        let there = open.map_or(0.0, Open::pictured);
+        (stays.map(Picture::began), there)
+    }
+
+    /// Holds the picture at `hour` of the day, and at so many seconds after it began to come, for
+    /// it to be captured; what is not given goes on.
+    pub fn hold_overview(&mut self, hour: Option<f64>, at: Option<f64>) {
+        if let Some(open) = &mut self.overview {
+            open.held = (hour, at);
+        }
+    }
+
+    /// The picture as it is now, on a page `view` large, unscaled; none with agents.
+    fn overview_picture(&mut self, view: (f32, f32), cx: &gpui::App) -> Option<Painting> {
+        let open = self.overview.as_ref()?;
+        open.picture.as_ref()?;
+        let seats = (0..self.seats.len()).filter_map(|seat| {
+            let machine = self.machines.link(seat).map(|link| link.name.clone());
+            let past = open.pasts.get(&machine)?.past.as_ref()?;
+            Some((past, self.parts(seat).0.read(cx).panel().tucked))
+        });
+        let quiet = overview::quiet(seats, now());
+        let shades = overview_picture::Shades {
+            light: self.theme.is_light(),
+            ground: hsla(self.theme.bg(|t| t.agents_bg), 1.0),
+            text: self.fg(|t| t.agents_text),
+            bright: self.fg(|t| t.bright),
+            accent: self.fg(|t| t.agents_accent),
+        };
+        let theme = self.theme.clone();
+        let color =
+            |kind: Option<&str>| hsla(theme.fg(card::brand(kind.unwrap_or_default()).color), 1.0);
+        let open = self.overview.as_mut()?;
+        let now = open.opened.elapsed().as_secs_f64();
+        let (hour, at) = (open.hour(), open.held.1);
+        let still = reduce_motion::on() || at.is_some();
+        let picture = open.picture.as_mut()?;
+        picture.tell(&quiet, view, color, now, still);
+        picture.painting(picture.moment(now, hour, still, at), shades, now)
+    }
+
     /// ↑ or ↓: the next line, or the one before, brought into view.
     fn choose_in_overview(&mut self, down: bool, cx: &mut Context<Self>) {
         let page = self.overview_page(cx);
@@ -1097,6 +1196,8 @@ impl PaddockWindow {
             ..base.clone()
         };
         let plan = Plan::new(&page, &ROOMS[room], view.0 / ui.scale(1.0));
+        let s = ui.scale(1.0);
+        let picture = self.overview_picture((view.0 / s, view.1 / s), cx);
         let open = self.overview.as_mut()?;
         if std::mem::take(&mut open.reveal) {
             let line = plan
@@ -1202,6 +1303,13 @@ impl PaddockWindow {
                             gpui::linear_color_stop(accent.opacity(0.0), 1.0),
                         )),
                 )
+                .children(picture.map(|picture| {
+                    let paint = move |bounds: Bounds<Pixels>, _, window: &mut Window, _: &mut _| {
+                        picture.paint(bounds.origin, s, window)
+                    };
+                    let picture = canvas(|_, _, _| {}, paint).absolute().inset_0().size_full();
+                    picture.opacity(open.pictured())
+                }))
                 .child(self.overview_bar(bar, &ui, cx))
                 .child({
                     let above = ui.scale(ABOVE) - bar;
@@ -1215,7 +1323,11 @@ impl PaddockWindow {
                     &ui,
                     cx,
                 ))
-                .child(self.overview_day(&plan, open, ground, &ui, cx))
+                // The lines come as the picture goes.
+                .child(
+                    self.overview_day(&plan, open, ground, &ui, cx)
+                        .opacity(1.0 - open.pictured()),
+                )
                 .child(self.overview_foot(&page, plan.width, &ui, window, cx)),
         )
     }
@@ -1425,7 +1537,14 @@ impl PaddockWindow {
         cx: &mut Context<Self>,
     ) -> Div {
         let dim = self.fg(|t| t.agents_dim);
-        let keys = [("↑ ↓", "Choose"), ("↵", "Open pane"), ("⌘↵", "Task file")];
+        let picture = self
+            .overview
+            .as_ref()
+            .and_then(|open| open.picture.as_ref());
+        let keys = match picture.is_some_and(|picture| !picture.leaving()) {
+            true => vec![("⇧⌘N", "New agent"), ("⌘N", "New shell")],
+            false => vec![("↑ ↓", "Choose"), ("↵", "Open pane"), ("⌘↵", "Task file")],
+        };
         let taken = keys.iter().map(|(keys, does)| {
             let wide = |text| ui_text_width(window, ui, text, 11.5, FontWeight::NORMAL);
             20.0 + 6.0 + (wide(keys) + wide(does)) / ui.scale(1.0)
@@ -1443,7 +1562,7 @@ impl PaddockWindow {
             .px(ui.px(SIDE + PAD))
             .text_size(ui.px(11.5))
             .text_color(self.fg(|t| t.agents_dimmer))
-            .children(keys.map(|(keys, does)| {
+            .children(keys.into_iter().map(|(keys, does)| {
                 div()
                     .flex()
                     .flex_shrink_0()

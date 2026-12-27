@@ -20,6 +20,11 @@ use std::{
 
 /// How far back the timeline goes, in seconds.
 pub const SPAN: f64 = 6.0 * 3600.0;
+/// How far back the runs are read, for the picture there is without agents (P5-242).
+pub const DAY: f64 = 24.0 * 3600.0;
+/// The most runs that are bright stars in it, and how long one worked at the least, in seconds.
+const STARS: usize = 12;
+const LEAST_WORK: f64 = 60.0;
 /// How long an agent stops at the least for a gap in its line, in seconds.
 const PAUSE: f64 = 5.0 * 60.0;
 
@@ -238,6 +243,12 @@ impl Page {
         here.chain(self.machines.iter().flat_map(|machine| &machine.rows))
     }
 
+    /// Whether there is nobody and nothing to show, so that there is a picture instead (P5-242);
+    /// `read` once this Mac's agents have been read and can be.
+    pub fn empty(&self, read: bool) -> bool {
+        read && self.asks.is_empty() && self.rows().next().is_none()
+    }
+
     /// The agent after `from`, or before it: round from the last to the first, and from the edge
     /// when `from` is nobody here.
     pub fn next(&self, from: Option<&Who>, down: bool) -> Option<&Who> {
@@ -270,15 +281,117 @@ pub struct Past {
     pub ahead: f64,
     /// The main worktrees of the directories of those that have ended, where one is still there.
     pub places: HashMap<String, PathBuf>,
+    /// What worked in the last day, further back than `history` goes (P5-242).
+    pub worked: Vec<Worked>,
+}
+
+/// A run that worked in the last day.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Worked {
+    /// Tells the run from every other one for good: its instance.
+    pub id: String,
+    pub kind: Option<String>,
+    /// When it began, and when it last stopped working, by the clock there.
+    pub began: f64,
+    pub stopped: f64,
+    /// How long it worked in all, in seconds.
+    pub long: f64,
+    /// Started only to try something, and the voice hub.
+    test: bool,
+    hub: bool,
+}
+
+/// `run` by what it did in the last day before `now`, the time there; none when it did not work.
+fn worked_in(run: &Run, now: f64) -> Option<Worked> {
+    let since = now - DAY;
+    let mut long = 0.0;
+    let mut stopped = f64::NEG_INFINITY;
+    for segment in run.segments.iter().filter(|s| s.state == "working") {
+        // Read before it ended: as far as it was seen to work.
+        let end = segment.end.or(run.ended).unwrap_or(now).min(now);
+        if end > since {
+            long += (end - segment.start.max(since)).max(0.0);
+            stopped = stopped.max(end);
+        }
+    }
+    let began = run.started.or(run.segments.first().map(|s| s.start))?;
+    let label = |key: &str| run.labels.get(key).and_then(|value| value.as_str());
+    (long > 0.0).then(|| Worked {
+        id: match &run.instance {
+            Some(instance) => instance.clone(),
+            None => format!("{} {began}", run.name),
+        },
+        kind: run.kind.clone(),
+        began,
+        stopped,
+        long,
+        test: label("role") == Some("test"),
+        hub: label("voice") == Some("hub"),
+    })
+}
+
+/// What the picture tells of the last day (P5-242).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Quiet {
+    /// For how long nobody has worked, in seconds: [`DAY`] when nobody has in that time, `None`
+    /// when no history was read.
+    pub ago: Option<f64>,
+    /// The runs that are bright stars, the first begun first.
+    pub stars: Vec<Worked>,
+}
+
+/// The last day by what each machine's agents did, each with whether its voice hub is kept off the
+/// page, which then does not count here either.
+pub fn quiet<'a>(pasts: impl Iterator<Item = (&'a Past, bool)>, now: f64) -> Quiet {
+    let mut ago = None;
+    let mut stars: Vec<&Worked> = Vec::new();
+    for (past, tucked) in pasts {
+        let ago = ago.get_or_insert(DAY);
+        for run in past.worked.iter().filter(|run| !(tucked && run.hub)) {
+            *ago = (now + past.ahead - run.stopped).clamp(0.0, *ago);
+            if run.long >= LEAST_WORK && !run.test {
+                stars.push(run);
+            }
+        }
+    }
+    stars.sort_by(|a, b| b.long.total_cmp(&a.long).then_with(|| a.id.cmp(&b.id)));
+    stars.truncate(STARS);
+    stars.sort_by(|a, b| a.began.total_cmp(&b.began).then_with(|| a.id.cmp(&b.id)));
+    Quiet {
+        ago,
+        stars: stars.into_iter().cloned().collect(),
+    }
 }
 
 impl Past {
-    /// Reads the last hours from `client`'s corral; blocks, so off the UI thread.
+    /// What `history` tells, read for the last day. The timeline goes by its own hours alone, as
+    /// corral tells of them when asked for no more.
+    pub fn new(mut history: History) -> Past {
+        let now = history.now;
+        let worked = history.agents.iter().filter_map(|run| worked_in(run, now));
+        let worked = worked.collect();
+        let recent = |end: Option<f64>| end.unwrap_or(now) > now - SPAN;
+        history.agents.retain_mut(|run| {
+            if run.segments.is_empty() {
+                return recent(run.ended);
+            }
+            run.segments.retain(|segment| recent(segment.end));
+            !run.segments.is_empty()
+        });
+        Past {
+            history,
+            worked,
+            ..Past::default()
+        }
+    }
+
+    /// Reads the last day from `client`'s corral; blocks, so off the UI thread.
     pub fn read(client: &Client) -> Result<Past, NoHistory> {
         let clock = crate::sidebar::now;
-        let history = client.history(clock() - SPAN, &AtomicBool::new(false))?;
-        let ahead = history.now - clock();
-        let ended = history.agents.iter().filter(|run| run.ended.is_some());
+        let read = client.history(clock() - DAY, &AtomicBool::new(false))?;
+        let ahead = read.now - clock();
+        let past = Past::new(read);
+        let ended = past.history.agents.iter().filter(|run| run.ended.is_some());
         let places = ended
             .filter(|_| client.remote.is_none())
             .filter_map(|run| {
@@ -287,9 +400,9 @@ impl Past {
             })
             .collect();
         Ok(Past {
-            history,
             ahead,
             places,
+            ..past
         })
     }
 }

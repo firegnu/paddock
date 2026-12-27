@@ -8805,6 +8805,101 @@ esac
         assert_eq!(noted(cx), Some(drawn));
     }
 
+    /// With nobody to list the Overview has a picture, once corral has said so; it goes as an agent
+    /// comes, and comes anew after the last has gone (P5-242). In a child process, as the test
+    /// above.
+    #[gpui::test]
+    fn an_overview_with_nobody_on_it_has_a_picture(cx: &mut gpui::TestAppContext) {
+        const CHILD: &str = "PADDOCK_PICTURE_TEST";
+        if std::env::var_os(CHILD).is_none() {
+            let dir = std::env::temp_dir().join(format!("paddock-picture-{}", std::process::id()));
+            std::fs::create_dir(&dir).unwrap();
+            let result = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "window::tests::an_overview_with_nobody_on_it_has_a_picture",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .env("HOME", &dir)
+                .env("XDG_STATE_HOME", dir.join("state"))
+                .env("PATH", "/usr/bin:/bin")
+                .current_dir(&dir)
+                .output()
+                .unwrap();
+            std::fs::remove_dir_all(&dir).unwrap();
+            assert!(
+                result.status.success(),
+                "{}\n{}",
+                String::from_utf8_lossy(&result.stdout),
+                String::from_utf8_lossy(&result.stderr),
+            );
+            return;
+        }
+        cx.update(|cx| cx.bind_keys(menu::bindings()));
+        let config = Config {
+            mascot_enabled: false,
+            ..Config::default()
+        };
+        let options = Options {
+            corral: "/usr/bin/false".into(),
+            ..crate::view::tests::shell_options()
+        };
+        let (root, cx) = cx.add_window_view(|window, cx| {
+            PaddockWindow::new(
+                &config,
+                Theme::from_config(&config).unwrap(),
+                options,
+                NewShell {
+                    program: "/bin/cat".into(),
+                    cwd: "/".into(),
+                    instance: String::new(),
+                    ctl_problem: None,
+                },
+                (Store::skip(None), None),
+                window,
+                cx,
+            )
+        });
+        let list = |agents: &[&str], cx: &mut gpui::VisualTestContext| {
+            let agent = |name: &&str| Agent {
+                name: (*name).into(),
+                state: Some("idle".into()),
+                ..Agent::default()
+            };
+            let agents = agents.iter().map(agent).collect();
+            let sidebar = root.read_with(cx, |root, _| root.local_sidebar().clone());
+            sidebar.update(cx, |sidebar, cx| sidebar.poll_listing(agents, cx));
+        };
+        // Since when it has been there, if it is there to stay.
+        let picture = |cx: &mut gpui::VisualTestContext| {
+            root.update(cx, |_, cx| cx.notify());
+            cx.run_until_parked();
+            root.read_with(cx, |root, _| root.overview_pictured())
+        };
+        let gone = |cx: &mut gpui::VisualTestContext| {
+            let began = Instant::now();
+            while picture(cx) != (None, 0.0) {
+                assert!(began.elapsed() < Duration::from_secs(20), "it stays");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        cx.simulate_keystrokes("cmd-shift-o");
+        assert_eq!(picture(cx), (None, 0.0));
+        list(&[], cx);
+        let (first, there) = picture(cx);
+        assert!(first.is_some() && there == 1.0);
+        assert_eq!(picture(cx).0, first);
+        list(&["p/dev"], cx);
+        assert_eq!(picture(cx).0, None);
+        gone(cx);
+        list(&[], cx);
+        let (again, there) = picture(cx);
+        assert!(again > first && there == 1.0);
+        cx.simulate_keystrokes("escape");
+        gone(cx);
+    }
+
     /// A row of the menu bar's panel opens its agent's pane, on this Mac and on another machine,
     /// whatever popup is open; the way to the Overview opens it, and leaves it when it is open
     /// (P5-217). Without an icon nothing is worked out. In a child process, as the test above.
