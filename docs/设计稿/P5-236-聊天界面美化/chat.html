@@ -1,0 +1,197 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>Paddock 聊天界面美化样稿</title>
+<meta name="viewport" content="width=device-width">
+<style>
+:root{
+  --page:#060a0a; --bg:#0d1716; --float:#152221; --line:#1f302d;
+  --text:#d3dfdb; --bright:#f1f6f4; --dim:#93a7a1; --dimmer:#6d847d; --accent:#7fd4bf; --onacc:#0b1716;
+  --t:219,231,227; --a:127,212,191; --y:224,189,112; --sh:0,0,0;
+  --idle:#93c78a; --work:#86aef5; --wait:#e0bd70; --add:#93c78a; --del:#ec8f8a;
+}
+[data-t=light]{
+  --page:#dfe4dd; --bg:#fafbf7; --float:#ffffff; --line:#dbe1da;
+  --text:#35433f; --bright:#17231f; --dim:#5d6e69; --dimmer:#81918b; --accent:#1f7f6b; --onacc:#fff;
+  --t:40,60,55; --a:31,127,107; --y:176,122,16; --sh:40,60,50;
+  --idle:#5f8a00; --work:#2f66c4; --wait:#96660a; --add:#4c7000; --del:#c9403d;
+}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--page);color:var(--text);font:14px/1.6 Geist,-apple-system,"PingFang SC",sans-serif;-webkit-font-smoothing:antialiased;display:flex;flex-direction:column}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer;text-align:left}
+button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+svg{display:block;flex:none}
+code,pre,.mono{font-family:"Berkeley Mono","SF Mono",Menlo,monospace}
+p,ul{margin:0}
+.top{flex:none;display:flex;flex-wrap:wrap;gap:10px 14px;align-items:center;padding:12px 20px;font-size:13px;color:var(--dim)}
+.top h1{font-size:15px;margin:0 6px 0 0;color:var(--text)}
+.seg{display:flex;border-radius:9px;padding:3px;background:rgba(var(--t),.08)}
+.seg button{padding:3px 12px;border-radius:7px;color:var(--dim)}
+.seg button[aria-pressed=true]{background:rgba(var(--a),.2);color:var(--bright)}
+.row{flex:1;min-height:0;display:flex;gap:18px;overflow-x:auto;padding:0 20px 18px}
+.box4{flex:1 0 660px;display:flex;flex-direction:column}
+.box4>h2{flex:none;margin:0;padding:4px 4px 9px;font-size:13px;font-weight:600;color:var(--bright)}.box4>h2 span{font-weight:400;color:var(--dim);margin-left:9px}
+.pane{flex:1;min-height:0;border-radius:13px;background:var(--bg);outline:1px solid var(--line);display:flex;flex-direction:column;position:relative;overflow:hidden}
+.ph{height:42px;flex:none;display:flex;align-items:center;gap:9px;padding:0 14px;font-size:13px;color:var(--dimmer)}
+.ph b{color:var(--bright);font-weight:600}.ph .seg{margin-left:auto;padding:2px}.ph .seg button{padding:1px 11px;font-size:12px}
+.dot{width:7px;height:7px;border-radius:8px;background:var(--idle)}
+.log{flex:1;min-height:0;overflow-y:auto;scrollbar-width:none}
+.log::-webkit-scrollbar{display:none}
+.jump{position:absolute;right:11px;top:50%;transform:translateY(-50%);display:grid;gap:9px;justify-items:end}
+.jump i{width:9px;height:2px;border-radius:2px;background:rgba(var(--t),.22)}.jump i.on{width:15px;background:var(--accent)}
+.ico{width:18px;height:18px;border-radius:5.500px;background:#d9764f;display:grid;place-items:center;flex:none}
+.ch{transition:transform .14s}.open>.ch{transform:rotate(90deg)}
+.steps[hidden]{display:none}
+.st{display:flex;gap:9px;align-items:center;padding:3px 0;font-size:13px;color:var(--dim);white-space:nowrap}
+.st b{font-weight:500;color:var(--text)}.st .mono{font-size:12px;overflow:hidden;text-overflow:ellipsis}.st .r{margin-left:auto;font-size:12px;color:var(--dimmer);font-variant-numeric:tabular-nums}
+.st .p{color:var(--add)}.st .d{color:var(--del)}
+.mid{padding:5px 0;font-size:13.500px;color:var(--dim)}
+.live{color:var(--work)!important}.live .dot{background:var(--work);animation:b 1.8s ease-in-out infinite}@keyframes b{50%{opacity:.3}}
+@media(prefers-reduced-motion:reduce){.live .dot{animation:none}.ch{transition:none}}
+
+/* 现在 */
+.v0 .col{width:calc(100% - 96px);margin:0 auto;padding:16px 0 26px;font-size:14px;line-height:1.62}
+.v0 .m{display:grid;grid-template-columns:30px 1fr;gap:0 14px;margin-bottom:22px}
+.v0 .av{width:30px;height:30px;border-radius:9px;background:rgba(var(--t),.07);display:grid;place-items:center}
+.v0 .me{width:30px;height:30px;border-radius:30px;background:rgba(var(--a),.24);color:var(--accent);display:grid;place-items:center;font-weight:650;font-size:12px}
+.v0 .who{font-weight:600;color:var(--bright);height:28px;line-height:28px}.v0 .w{grid-column:2}
+.v0 .w p,.v0 .w ul,.v0 .w pre{margin:0 0 9px}.v0 .w ul{padding-left:19px}.v0 .w code{background:rgba(var(--a),.13);font-size:13px;padding:2px 0}
+.v0 .w pre{background:rgba(var(--t),.06);padding:9px 12px;border-radius:8px;font-size:12.500px}.v0 .w pre code{background:none}
+.v0 .did{margin:0 0 20px 44px;color:var(--dim);font-size:13px}.v0 .did>button{display:flex;gap:7px;align-items:center}
+.v0 .comp{margin:0 33px 16px;border-radius:14px;background:var(--float);outline:1px solid rgba(var(--a),.55);padding:12px 12px 10px 16px}
+.v0 .note{display:flex;gap:12px;align-items:center;color:var(--dimmer);font-size:12px;margin-bottom:22px}.v0 .note:before,.v0 .note:after{content:"";flex:1;height:1px;background:var(--line)}
+.comp .say{color:var(--dimmer)}.bar{display:flex;gap:16px;align-items:center;font-size:12.500px;color:var(--dim);margin-top:8px}.bar span{display:flex;gap:6px;align-items:center}
+.send{margin-left:auto;width:30px;height:30px;border-radius:9px;display:grid;place-items:center;background:rgba(var(--t),.1)}
+
+/* 甲乙丙共用：正文、输入框 */
+.nw .a{font-size:15px;line-height:1.78;color:var(--text)}
+.nw .a>*+*{margin-top:13px}.nw .a strong{color:var(--bright);font-weight:600}
+.nw .a ul{list-style:none;padding:0;display:grid;gap:8px}.nw .a li{padding-left:19px;position:relative}
+.nw .a li:before{content:"";position:absolute;left:4px;top:.8em;width:5px;height:5px;border-radius:5px;background:rgba(var(--a),.6)}
+.nw .a code,.nw .q code{font-size:.87em;background:rgba(var(--t),.085);border-radius:5px;padding:2px 6px;color:var(--bright)}
+.nw .a pre{margin:0;margin-top:13px;border-radius:12px;background:rgba(var(--sh),.2);padding:13px 16px;font-size:12.500px;line-height:1.65;overflow-x:auto;color:var(--text)}[data-t=light] .nw .a pre{background:rgba(var(--sh),.05)}
+.nw .a pre code{background:none;padding:0;font-size:inherit}
+.nw .q{color:var(--bright)}
+.nw .wk{display:flex;gap:9px;align-items:center;font-size:13px;color:var(--dim);border-radius:8px}
+.nw .wk:hover{color:var(--text)}.nw .wk small{font-size:12.500px;color:var(--dimmer)}
+.nw time{font-size:12px;color:var(--dimmer);font-variant-numeric:tabular-nums}
+.nw .log{padding-bottom:140px;-webkit-mask:linear-gradient(#000 calc(100% - 150px),transparent calc(100% - 70px));mask:linear-gradient(#000 calc(100% - 150px),transparent calc(100% - 70px))}
+.nw .foot{position:absolute;left:0;right:0;bottom:18px;display:grid;justify-items:center;gap:10px}
+.nw .comp{width:min(700px,100% - 56px);border-radius:20px;background:var(--float);padding:14px 12px 11px 19px;box-shadow:0 0 0 1px rgba(var(--t),.07),0 14px 38px -10px rgba(var(--sh),.5);font-size:15px}
+[data-t=light] .nw .comp{box-shadow:0 0 0 1px rgba(var(--t),.07),0 14px 34px -12px rgba(var(--sh),.28)}
+.nw .bar{color:var(--dimmer);font-size:12px;gap:14px}
+.nw .send{border-radius:30px;background:var(--accent);color:var(--onacc)}
+.nw .stop{margin-left:auto;display:flex;gap:7px;align-items:center;height:30px;padding:0 13px;border-radius:30px;background:rgba(var(--t),.1);color:var(--text)}
+.nw .note{text-align:center;font-size:12px;color:var(--dimmer)}
+.card{width:min(700px,100% - 56px);border-radius:18px;padding:15px 19px 16px;background:color-mix(in srgb,var(--wait) 11%,var(--float));box-shadow:0 14px 38px -14px rgba(var(--sh),.5)}
+.card h3{margin:0 0 5px;font-size:12.500px;font-weight:600;color:var(--wait)}.card p{font-size:15px;color:var(--bright)}
+.card div{display:flex;gap:8px;margin-top:11px;align-items:center;font-size:13px;color:var(--dim)}.card div button{margin-left:auto;padding:4px 13px;border-radius:20px;background:rgba(var(--y),.2);color:var(--bright)}
+
+/* 甲 书页 */
+.v1{--w:720px}.v1 .col,.v1 .foot>*{width:min(var(--w),100% - 88px)!important}.v1 .foot .comp{width:min(var(--w) + 40px,100% - 48px)!important}
+.v1 .grip{position:absolute;top:42px;bottom:0;width:18px;cursor:col-resize;touch-action:none;display:grid;place-items:center;z-index:2}.v1 .grip:before{content:"";width:3px;height:44px;border-radius:3px;background:rgba(var(--t),0);transition:background .14s}.v1 .grip:hover:before,.v1 .grip.on:before{background:rgba(var(--a),.7)}
+.v1 .col{margin:0 auto;padding:26px 0 0;display:grid;gap:30px}
+.v1 .turn{display:grid;gap:18px}
+.v1 .q{justify-self:end;max-width:82%;padding:10px 17px;border-radius:19px 19px 6px 19px;background:rgba(var(--a),.13);font-size:15px;line-height:1.65}
+.v1 .steps{margin:9px 0 0 8.500px;padding-left:18px;border-left:1px solid rgba(var(--t),.12)}
+.v1 .end{display:flex;gap:12px;margin-top:-8px;opacity:0;transition:opacity .14s}.v1 .turn:hover .end{opacity:1}
+
+/* 乙 时间线 */
+.v2 .col{width:min(720px,100% - 70px);margin:0 auto;padding:26px 0 0;position:relative}
+.v2 .turn{display:grid;grid-template-columns:44px 1fr;gap:0 32px;padding-bottom:42px;position:relative}
+.v2 .turn:before{content:"";position:absolute;left:59.500px;top:11px;bottom:-11px;width:1px;background:rgba(var(--t),.13)}
+.v2 .turn:last-child:before{bottom:20px}
+.v2 .turn>time{text-align:right;line-height:27px}
+.v2 .q{font-size:17px;font-weight:600;line-height:27px;position:relative;letter-spacing:-.003em}
+.v2 .q:before{content:"";position:absolute;left:-21px;top:9px;width:9px;height:9px;border-radius:9px;background:var(--accent);box-shadow:0 0 0 4px var(--bg)}
+.v2 .bd{grid-column:2;margin-top:11px;display:grid;gap:14px}
+.v2 .wk{position:relative}.v2 .wk .ico{position:absolute;left:-25px;box-shadow:0 0 0 4px var(--bg)}
+.v2 .steps{margin-top:7px}
+.v2 .wk{margin-left:0}.v2 .wk .ico{width:17px;height:17px}
+
+/* 丙 卡片 */
+.v3 .col{width:min(700px,100% - 60px);margin:0 auto;padding:18px 0 0;display:grid;gap:16px}
+.v3 .turn{border-radius:18px;background:rgba(var(--t),.035);box-shadow:inset 0 0 0 1px rgba(var(--t),.045);overflow:hidden}
+.v3 .q{display:flex;gap:16px;padding:14px 20px;background:rgba(var(--a),.085);font-size:15px;line-height:1.6;font-weight:500}.v3 .q time{margin-left:auto;font-weight:400;line-height:24px}
+.v3 .bd{padding:17px 20px 15px;display:grid;gap:15px}
+.v3 .wkbox{order:2;border-top:1px solid rgba(var(--t),.07);margin:0 -20px;padding:11px 20px 0}
+.v3 .steps{margin-top:7px}
+.v3 .turn.now .wkbox{order:0;border:0;padding-top:0}
+.bare .top,.bare .box4>h2{display:none}.bare .row{padding:0}
+</style>
+</head>
+<body>
+<div class="top"><h1>聊天界面美化样稿</h1>
+ <div class="seg" id="look"><button data-v="all">并排</button><button data-v="0">现在</button><button data-v="1">甲 书页</button><button data-v="2">乙 时间线</button><button data-v="3">丙 卡片</button></div>
+ <div class="seg" id="scene"><button data-v="idle">空闲</button><button data-v="work">干活中</button><button data-v="ask">在问你</button></div>
+ <div class="seg" id="theme"><button data-v="dark">深色</button><button data-v="light">浅色</button></div>
+ <span>点 Worked 能展开。甲：鼠标移到正文两侧能拖宽窄，双击还原。内容是编的。</span></div>
+<div class="row" id="row"></div>
+<script>
+{
+const q=new URLSearchParams(location.search);if(q.get("bare"))document.body.classList.add("bare");
+const ic=(d,s=14,w=1.75)=>`<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
+const ch=`<span class="ch">${ic('<path d="m9 6 6 6-6 6"/>',12,2)}</span>`;
+const I={read:ic('<path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4"/>'),edit:ic('<path d="m4 20 1-4L16 5l3 3L8 19z"/>'),run:ic('<path d="m5 8 4 4-4 4M12 16h7"/>'),
+ folder:ic('<path d="M3 6h6l2 2h10v11H3z"/>',13),branch:ic('<circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="8" r="2"/><path d="M6 7v10M18 10c0 4-6 3-11 6"/>',13),up:ic('<path d="M12 19V5M6 11l6-6 6 6"/>',16,2),ret:ic('<path d="M20 5v7H5M9 8l-4 4 4 4"/>',15),stop:ic('<rect x="7" y="7" width="10" height="10" rx="1.500" fill="currentColor"/>',14)};
+const burst=n=>`<svg width="${n}" height="${n}" viewBox="0 0 24 24" stroke="#fff" stroke-width="2" stroke-linecap="round">${[...Array(12)].map((_,i)=>`<path d="M12 12V3.500" transform="rotate(${i*30+8} 12 12)"/>`).join('')}</svg>`;
+const ico=`<span class="ico">${burst(13)}</span>`;
+const s=(i,v,w,r='')=>({i,v,w,r});
+/* w: steps, and what it said on the way (a plain string) */
+const turns=[
+ {q:'导出大表的时候内存会涨到几个 G，先查一下为什么，别急着改。',t:'09:12',d:'1m 46s',
+  w:['先看导出这块的代码。',s('read','Read','src/export.rs'),s('run','Ran','rg "load_all" src','0.1s'),'找到了，再确认一下存储层有没有按页读的入口。',s('read','Read','src/store/page.rs')],
+  a:`<p>原因在 <code>export()</code>：它先用 <code>load_all()</code> 把整张表读进内存，拼成一个大字符串，再一次写出去。<strong>表有多大，内存就涨多少</strong>，而且同时留着两份。</p><p>存储层本来就有按页读的 <code>pages()</code>，导出没用上。</p>`},
+ {q:'改成一页一页写，顺序不能变，补一个测试。',t:'10:05',d:'4m 12s',
+  w:['先写测试，确认它现在会失败。',s('edit','Edited','tests/export.rs','<span class="p">+41</span>'),s('run','Ran','cargo test export','3.2s'),'失败的原因对，开始改。',s('edit','Edited','src/export.rs','<span class="p">+18</span> <span class="d">−9</span>'),s('run','Ran','cargo test export','5.1s')],
+  a:`<p>改好了，现在一次只留 1000 行在内存里。</p><ul><li><strong>顺序</strong>：和原来一样，新测试会对比前后两份输出。</li><li><strong>内存</strong>：200 万行的样例最高 38 MB，原来是 2.1 GB。</li><li><strong>最后一页</strong>：不满一页时少写了一行，已经在 <code>page.rs</code> 里修了。</li></ul><pre><code>for page in self.pages(1000) {
+    out.write_all(render(&page?).as_bytes())?;
+}</code></pre><p>要提交的话说一声。</p>`},
+ {q:'可以，提交吧。',t:'10:11',d:'9s',w:[s('run','Ran','git commit -m "Stream exports by page"','0.2s')],a:`<p>提交好了，在本地的 <code>main</code> 上，还没推送。</p>`}];
+const extra={work:{q:'再加一个进度条，每一页更新一次。',t:'10:14',live:1,d:'1m 08s',w:['先看命令行那边怎么接。',s('read','Read','src/cli.rs'),s('edit','Edited','src/progress.rs','<span class="p">+52</span>'),s('run','Running','cargo test progress')]},
+ ask:{q:'再加一个进度条，每一页更新一次。',t:'10:14',d:'22s',w:[s('read','Read','src/cli.rs')]}};
+const st=x=>typeof x=='string'?`<p class="mid">${x}</p>`:`<div class="st">${I[x.i]}<b>${x.v}</b><span class="mono">${x.w}</span><span class="r">${x.r}</span></div>`;
+const n=w=>w.filter(x=>typeof x!='string').length;
+const steps=k=>k+' step'+(k>1?'s':'');
+const comp=(v,sc)=>`<div class="comp"><div class="say">${sc=='work'?'Add to what it’s doing…':'Message demo…'}</div><div class="bar"><span>Opus · high</span><span>${I.folder}~/demo</span><span>${I.branch}main</span>${sc=='work'?`<button class="stop" ${v?'':'style="margin-left:auto;display:flex;gap:7px"'}>${I.stop}Stop</button>`:`<button class="send" aria-label="Send">${v?I.up:I.ret}</button>`}</div></div>`;
+const card=`<div class="card"><h3>Claude is asking</h3><p>进度条要显示在哪里？</p><div>只在终端里运行时显示，或者总是显示<button>Open Terminal</button></div></div>`;
+
+const now=t=>{
+ const said=x=>`<div class="m"><div class="av">${ico}</div><div class="who">Claude</div><div class="w">${x}</div></div>`;
+ let out=`<div class="m"><div class="me">Y</div><div class="who">You</div><div class="w">${t.q}</div></div>`,run=[];
+ const flush=()=>{if(run.length)out+=`<div class="did"><button class="${t.live?'live':''}">Worked for ${t.live?'41s':run.length*4+'s'} · ${steps(run.length)}${ch}</button><div class="steps" hidden>${run.map(st).join('')}</div></div>`;run=[]};
+ for(const x of t.w){if(typeof x=='string'){flush();out+=said(`<p>${x}</p>`)}else run.push(x)}
+ flush();return out+(t.a?said(t.a):'')};
+const work=t=>`<div class="wkbox"><button class="wk ${t.live?'live open':''}">${ico}${t.live?'<span class="dot"></span>Working for':'Worked for'} ${t.d}<small>${steps(n(t.w))}</small>${t.live?'':ch}</button><div class="steps" ${t.live?'':'hidden'}>${t.w.map(st).join('')}</div></div>`;
+const a=t=>t.a?`<div class="a">${t.a}</div>`:'';
+const draw=[now,
+ t=>`<div class="turn"><div class="q">${t.q}</div>${work(t)}${a(t)}${t.a?`<div class="end"><time>${t.t}</time><time>Copy</time></div>`:''}</div>`,
+ t=>`<div class="turn"><time>${t.t}</time><div class="q">${t.q}</div><div class="bd">${work(t)}${a(t)}</div></div>`,
+ t=>`<div class="turn ${t.a?'':'now'}"><div class="q"><span>${t.q}</span><time>${t.t}</time></div><div class="bd">${work(t)}${a(t)}</div></div>`];
+const names=[['现在',''],['甲 书页','你的话是气泡，它的话直接排成文章'],['乙 时间线','你的话当标题，一条线串起来'],['丙 卡片','一问一答一张卡']];
+let look=q.get('v')||'all',sc=q.get('s')||'idle';
+const row=document.getElementById('row');
+const paint=()=>{
+ const all=[...turns,...(extra[sc]?[extra[sc]]:[])];
+ row.innerHTML=names.map(([h,d],v)=>look!='all'&&look!=v?'':`<div class="box4"><h2>${h}<span>${d}</span></h2><div class="pane v${v} ${v?'nw':''}">
+ <div class="ph"><span class="dot" style="background:var(--${{work:'work',ask:'wait'}[sc]||'idle'})"></span><b>demo</b>main<div class="seg"><button aria-pressed="true">Chat</button><button>Terminal</button></div></div>
+ <div class="log"><div class="col">${all.map(draw[v]).join('')}</div></div>${v?`<div class="foot">${sc=='ask'?card:''}${comp(v,sc)}</div>`:(sc=='ask'?card.replace('class="card"','class="card" style="margin:0 auto 10px;width:calc(100% - 66px);border-radius:12px"'):'')+comp(v,sc)}
+ ${v==1?`<div class="grip" data-s="-1"></div><div class="grip" data-s="1"></div>`:""}<div class="jump">${all.map((_,i)=>`<i class="${i==all.length-1?'on':''}"></i>`).join('')}</div></div></div>`).join('');
+ if(sc=='ask')for(const l of row.querySelectorAll('.nw .log'))l.style.paddingBottom='270px';
+ place();
+ for(const l of row.querySelectorAll('.log'))l.scrollTop=q.get('top')?0:l.scrollHeight};
+let wide=+(q.get('w')||720);
+const place=()=>{for(const p of row.querySelectorAll('.v1')){p.style.setProperty('--w',wide+'px');const m=(p.clientWidth-p.querySelector('.col').offsetWidth)/2;for(const g of p.querySelectorAll('.grip'))g.style.left=(g.dataset.s<0?m-34:p.clientWidth-m+16)+'px'}};
+row.onpointerdown=e=>{const g=e.target.closest(".grip");if(!g)return;e.preventDefault();const p=g.closest(".pane"),r=p.getBoundingClientRect(),mid=r.left+r.width/2;g.setPointerCapture(e.pointerId);g.classList.add("on");g.onpointermove=e=>{wide=Math.max(480,Math.min(p.clientWidth-88,2*(g.dataset.s*(e.clientX-mid)-25)));place()};g.onpointerup=()=>{g.classList.remove("on");g.onpointermove=null}};
+row.ondblclick=e=>{if(e.target.closest(".grip")){wide=720;place()}};
+addEventListener("resize",()=>place());
+row.onclick=e=>{const b=e.target.closest('button'),x=b?.nextElementSibling;if(x?.matches('.steps')&&!b.matches('.live')){x.hidden=!x.hidden;b.classList.toggle('open',!x.hidden)}};
+const pick=(id,v)=>{for(const b of document.getElementById(id).children)b.setAttribute('aria-pressed',b.dataset.v==v);if(id=='look')look=v;else if(id=='scene')sc=v;else document.documentElement.dataset.t=v;paint()};
+for(const id of['look','scene','theme'])document.getElementById(id).onclick=e=>e.target.dataset.v&&pick(id,e.target.dataset.v);
+pick('theme',q.get('t')||'dark');pick('look',look);pick('scene',sc);
+}
+</script>
+</body>
+</html>
