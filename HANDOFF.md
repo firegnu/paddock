@@ -69,4 +69,5 @@
 - GPUI 中文“最多几行”截断会估窄：Cairn 摘要已改（P5-137a），看板标题、收件箱可能也有。
 - P5-131a：格子图存失败不重试；菜单两句提示只显示前一句；存失败后再选已在列表里的仓库不重试保存。
 - 测试：`control::transport_tests::directory_swap_between_last_check_and_bind_is_rejected` 全套并行跑时偶发失败（P5-170 碰到一次），单跑和重跑都过。
+- 测试：`shell_marks` 的 `bash_theme_resetting_ps1_after_paddock_keeps_command_marks` 偶发失败（P5-228 审查碰到一次）：Homebrew bash 自己打印一行 `child setpgid (…): Operation not permitted`，混进比对的画面；单独重跑 6 遍都过。
 - 零碎：`cairn_view.rs` 的 `styled` 和 `kanban_view.rs` 里那份重复；右侧栏最窄 426 嫌宽（P5-55）；Cairn 记录点开不自动滚到它、行没有悬停底色（P5-79）；名字签在查找条开着时可能盖住它、窄窗格里右端被裁（P5-77）；任务弹框正文写到框底不滚、开着换主题不变色（P5-60b）；New Agent 弹出框不能用键盘上下选（P5-37）；看板切仓库的菜单没有滚动、Kept 里暂时不在的目录会被去掉、列表存不进去不提示（P5-85）；Drop task 的原因输入框全看板只有一个（P5-86）；同名仓库上级目录缩短后可能一样（P5-105）；`paddock ctl open --prompt … -- amp` 会被 corral 拒（P5-98）；卡片悬停不做渐变（P5-51）；DESIGN §13 的 P5-20 条重复了一遍。
