@@ -494,6 +494,31 @@ fn steps_say_what_they_did_to_what_and_for_how_long() {
     );
 }
 
+/// A tool named the way code is, as canter names its own, is told in words; other names stay as
+/// their agent writes them.
+#[test]
+fn a_tool_s_name_written_as_code_is_told_in_words() {
+    let told = |tool: &str| {
+        let mut talk = Talk::default();
+        let item = json!({"id": "c1", "kind": "tool", "at": 1.0, "tool": tool, "action": "other",
+            "target": null, "truncated": false, "status": "ok", "seconds": null, "added": null,
+            "removed": null});
+        talk.take(&Ask::Last, section(json!([item]), "A", None));
+        chat::step(&talk.items()[0], None, None).unwrap().verb
+    };
+    assert_eq!(told("backgroundCommandAction"), "Background command action");
+    assert_eq!(told("webSearch"), "Web search");
+    for name in [
+        "exec",
+        "WebSearch",
+        "search_web",
+        "docs.getPage",
+        "mcp__docs__getPage",
+    ] {
+        assert_eq!(told(name), name);
+    }
+}
+
 /// Reading further back puts rows in over the first one on show, and the line of steps that was
 /// cut by the section's start is the same line with more in it: nothing on show is replaced, so
 /// nothing moves.
