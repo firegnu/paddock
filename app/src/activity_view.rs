@@ -59,6 +59,11 @@ const LINE: f32 = 1.3;
 /// (P5-70). Nothing fades out above it: GPUI has no mask, so a fade was a square block of the
 /// ground, dark over the lighter cards (P5-73).
 const SEE_THROUGH: f32 = 0.78;
+/// How far the panel's ground goes from that of the list's workspaces under it (P5-227): towards
+/// black on a dark sidebar, towards white on a light one, and there its shadow's share of black.
+const ABOVE_DARK: f32 = 0.35;
+const ABOVE_LIGHT: f32 = 0.8;
+const SHADOW: f32 = 0.07;
 const CELL: f32 = 11.0;
 const GAP: f32 = 3.0;
 /// A cell's corners, as a share of its size.
@@ -110,8 +115,11 @@ const HALO_FAINT: f32 = 0.6;
 #[derive(Clone, Copy)]
 struct Colors {
     ground: Hsla,
-    /// The panel's own ground, that of the list's workspaces (P5-227), as see-through.
+    /// The panel's own ground, as see-through: a step further than that of the list's
+    /// workspaces, which it lies over (P5-227).
     panel: Hsla,
+    /// The panel's faint shadow on a light theme, where its ground alone hardly stands out.
+    shadow: Option<Hsla>,
     /// The five levels, no commits to the busiest (see [`ramp`]).
     levels: [Hsla; 5],
     accent: Hsla,
@@ -147,9 +155,15 @@ impl Colors {
         };
         let ground = motion::mix(base, text, tint).opacity(see_through);
         let levels = ramp(base, accent, text, frost, theme.is_light());
+        let (far, share) = if theme.is_light() {
+            (gpui::white(), ABOVE_LIGHT)
+        } else {
+            (gpui::black(), ABOVE_DARK)
+        };
         Self {
             ground,
-            panel: crate::sidebar::well(theme, base).opacity(see_through),
+            panel: motion::mix(crate::sidebar::well(theme, base), far, share).opacity(see_through),
+            shadow: theme.is_light().then(|| gpui::black().opacity(SHADOW)),
             levels,
             accent,
             hot: levels[4],
@@ -749,6 +763,15 @@ impl ActivityView {
             .line_height(relative(LINE))
             .rounded(ui.px(RADIUS))
             .bg(c.panel)
+            .when_some(c.shadow, |panel, color| {
+                panel.shadow(vec![BoxShadow {
+                    color,
+                    offset: point(px(0.0), px(1.0)),
+                    blur_radius: ui.px(10.0),
+                    spread_radius: px(0.0),
+                    inset: false,
+                }])
+            })
             .flex()
             .flex_col()
             .px(ui.px(PAD_X));
@@ -1080,6 +1103,20 @@ mod tests {
                 let alpha = if whole { 1.0 } else { SEE_THROUGH };
                 assert_eq!(c.panel.a, alpha, "{name}, frosted {frosted}");
                 let ground = over(c.panel, column.into());
+                // Over a workspace's ground it stands out as a layer on it: darker on a dark
+                // theme, lighter on a light one, where a faint shadow helps it (P5-227).
+                let list = over(
+                    crate::sidebar::well(&theme, gpui::transparent_black()),
+                    column.into(),
+                );
+                let sum = |c: gpui::Rgba| c.r + c.g + c.b;
+                let (under, panel) = (sum(list), sum(over(c.panel, list)));
+                if light {
+                    assert!(panel > under, "{name}, frosted {frosted}");
+                } else {
+                    assert!(panel < under * 0.85, "{name}, frosted {frosted}");
+                }
+                assert_eq!(c.shadow.is_some(), light, "{name}, frosted {frosted}");
                 // The panel's ground, then the five levels: a day without commits shows as a
                 // cell, and each level stands well apart from the one below, brighter on a dark
                 // theme, darker on a light one.
