@@ -1,5 +1,6 @@
 //! The `corral` command: one-off JSON calls and the background `ls`/`status` poller. From Saddle
 //! `src/corral.rs` at commit `df1c727`; paddock added the background reader of last replies.
+use crate::chat::{Ask, Detail, Section};
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 use serde_json::Value;
@@ -68,6 +69,11 @@ pub struct Agent {
     /// The shell command it wants approved while it waits, from `corral status`.
     #[serde(deserialize_with = "known")]
     pub command: Option<Command>,
+    /// What paddock can do with it through corral, from `corral status` (ranch R71: `transcript`);
+    /// empty from `corral ls` and an older corral.
+    pub supports: serde_json::Map<String, Value>,
+    /// When a person last typed in its terminal, from `corral status`.
+    pub last_human_input: Option<f64>,
 }
 
 /// A non-null failure still marks the turn as failed if its details are unreadable (ranch R63).
@@ -247,6 +253,13 @@ impl Agent {
         !self.unsupported.iter().any(|what| what == "pause")
     }
 
+    /// Whether its conversation can be read (ranch R71): `supports.transcript` is true, whatever its
+    /// kind. None while corral has not said: it is starting, or its status could not be read.
+    pub fn has_transcript(&self) -> Option<bool> {
+        let unread = self.starting || self.incompatible || self.error.is_some();
+        (!unread).then(|| self.supports.get("transcript") == Some(&Value::Bool(true)))
+    }
+
     /// Whether a message can be added to its turn while it works: `capabilities.steer` is 1 (ranch
     /// R57b). Whether its kind takes one is corral's to say when it is sent.
     pub fn can_steer(&self) -> bool {
@@ -399,6 +412,46 @@ impl Client {
         })
     }
 
+    /// A section of what was said with `name` and what it did (DESIGN §13 P5-230):
+    /// `corral transcript`, at most `limit` items.
+    pub fn transcript(
+        &self,
+        name: &str,
+        ask: &Ask,
+        limit: usize,
+        cancel: &AtomicBool,
+    ) -> Result<Section> {
+        let limit = limit.to_string();
+        let mut args = vec!["transcript", name];
+        match ask {
+            Ask::Last => {}
+            Ask::After(cursor) => args.extend(["--after", cursor]),
+            Ask::Before(cursor) => args.extend(["--before", cursor]),
+        }
+        args.extend(["--limit", &limit]);
+        Section::read(self.told(&args, cancel)?)
+    }
+
+    /// What the item `id` of `name`'s conversation did in full.
+    pub fn item(&self, name: &str, id: &str, cancel: &AtomicBool) -> Result<Detail> {
+        let mut said = self.told(&["transcript", name, "--item", id], cancel)?;
+        serde_json::from_value(said["detail"].take())
+            .map_err(|_| anyhow::anyhow!("corral's answer could not be read"))
+    }
+
+    /// corral's answer about a conversation, or its sentence for why there is none: the errors
+    /// say nothing of what was said.
+    fn told(&self, args: &[&str], cancel: &AtomicBool) -> Result<Value> {
+        let output = self.output(args, Duration::from_secs(15), cancel)?;
+        let said: Value = serde_json::from_slice(&output.stdout)
+            .map_err(|_| anyhow::anyhow!("corral did not answer in JSON"))?;
+        if output.status.success() && said["ok"] != false {
+            return Ok(said);
+        }
+        let why = said["message"].as_str().or(said["error"].as_str());
+        bail!("{}", why.unwrap_or("corral did not say why"))
+    }
+
     /// What agents have done since `since`, Unix seconds there (DESIGN §13 P5-216):
     /// `corral history --since <since>`.
     pub fn history(&self, since: f64, cancel: &AtomicBool) -> Result<History, NoHistory> {
@@ -427,8 +480,17 @@ impl Client {
     /// --steer`, the text one argument and untouched, never forced. While it idles corral sends it
     /// as a plain send.
     pub fn steer(&self, name: &str, text: &str, cancel: &AtomicBool) -> Result<(), Refused> {
+        self.add(name, text, cancel).map(|_| ())
+    }
+
+    /// [`Client::steer`], and what corral said of a send it took, as [`Client::deliver`] tells it.
+    pub fn add(&self, name: &str, text: &str, cancel: &AtomicBool) -> Result<Taken, Refused> {
         self.sent(&["send", name, text, "--steer"], cancel)
-            .map(|_| ())
+    }
+
+    /// Presses Esc once in `name`'s terminal, which stops its turn: `corral keys <name> esc`.
+    pub fn esc(&self, name: &str, cancel: &AtomicBool) -> Result<()> {
+        self.told(&["keys", name, "esc"], cancel).map(|_| ())
     }
 
     /// [`Client::send`], and what corral said of a send it took: whether text already in the

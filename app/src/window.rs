@@ -1305,6 +1305,8 @@ pub struct PaddockWindow {
     open_files_with: String,
     /// A close or quit question is showing.
     asking: bool,
+    /// Which agents' panes show their chat, and the chats (P5-230).
+    chats: chat_part::Chats,
     /// The Inbox: its list and reply box while it is open, and what was typed and sent in it.
     inbox: inbox_panel::Inbox,
     /// The new tab or split panel's field and selected row.
@@ -1415,6 +1417,8 @@ struct Seat {
     folded: Folds,
 }
 
+#[path = "window_chat.rs"]
+mod chat_part;
 #[path = "window_ctl.rs"]
 mod ctl;
 #[path = "window_inbox.rs"]
@@ -1563,6 +1567,7 @@ impl PaddockWindow {
             pet_setting: (config.mascot_enabled, config.mascot),
             open_files_with: config.open_files_with.clone(),
             asking: false,
+            chats: chat_part::Chats::of(saved.as_ref()),
             inbox: inbox_panel::Inbox::default(),
             chooser: Chooser::default(),
             send: None,
@@ -2449,6 +2454,7 @@ impl PaddockWindow {
             sidebar_folded: folded,
             right_sidebar: self.right.saved(),
             machines,
+            chats: self.chats.chosen.clone(),
             ..Layout::of(workspace, |pane| self.content(0, pane, cx))
         };
         self.store.save(&layout);
@@ -2847,6 +2853,7 @@ impl PaddockWindow {
             return;
         }
         self.tabs.scroll_to_item(self.workspace.active_tab);
+        self.fill_chats(window, cx);
         // Over the panes, the Overview keeps the keyboard (P5-216).
         if let Some(focus) = self.overview_focus() {
             window.focus(&focus, cx);
@@ -2854,8 +2861,9 @@ impl PaddockWindow {
             return;
         }
         let active = self.workspace.active_pane();
-        if let Some(view) = self.panes.get(&active) {
-            let focus: FocusHandle = view.read(cx).focus_handle(cx);
+        if let Some(view) = self.panes.get(&active)
+            && let Some(focus) = self.pane_focus(active, cx)
+        {
             window.focus(&focus, cx);
             // The typing goes elsewhere than before: a lit name tag goes at once.
             if self.typing_to.moved(active, self.workspace.active_agent()) {
@@ -2869,13 +2877,12 @@ impl PaddockWindow {
         if self.workspace.active_pane() != pane {
             self.workspace.focus(pane);
             self.focus_active(window, cx);
-        } else if let Some(view) = self.panes.get(&pane) {
+        } else if !self.pane_focused(pane, window, cx)
+            && let Some(focus) = self.pane_focus(pane, cx)
+        {
             // The active pane clicked while the Browser has the keyboard (its header too): back
             // to the pane.
-            let focus: FocusHandle = view.read(cx).focus_handle(cx);
-            if !focus.contains_focused(window, cx) {
-                window.focus(&focus, cx);
-            }
+            window.focus(&focus, cx);
         }
     }
 
@@ -3553,6 +3560,7 @@ impl PaddockWindow {
             let theme = theme.clone();
             view.update(cx, |view, cx| view.set_theme(theme, cx));
         }
+        self.restyle_chats(cx);
         if let Some(pet) = &self.pet {
             let light = theme.is_light();
             pet.update(cx, |pet, _| pet.set_light(light));
@@ -3630,6 +3638,7 @@ impl PaddockWindow {
                 let mono = mono.clone();
                 sidebar.update(cx, |sidebar, cx| sidebar.set_mono(mono, cx));
             }
+            self.restyle_chats(cx);
         }
         if let Ok(theme) = Theme::from_config(config) {
             crate::corral_colors::sync(&theme, &self.template.corral, cx);
@@ -6006,6 +6015,9 @@ impl PaddockWindow {
         // A step brighter for the active pane among several: [`PANEL_RIM_ACTIVE`] or
         // [`PANEL_RIM`], or between as it changes (P5-148a).
         let rim = self.pane_rim(pane, shown, active);
+        // Its chat in place of the terminal, which goes on without being drawn (P5-230).
+        let chat = self.chat_in(pane);
+        let chatting = chat.is_some();
         self.panel()
             .when(opacity < 1.0, |this| this.opacity(opacity))
             .id(("pane", pane as usize))
@@ -6020,16 +6032,23 @@ impl PaddockWindow {
             .capture_any_mouse_down(
                 cx.listener(move |this, _, window, cx| this.focus_pane(pane, window, cx)),
             )
-            .on_drop::<ExternalPaths>(cx.listener(move |this, paths, window, cx| {
-                this.focus_pane(pane, window, cx);
-                this.panes[&pane].update(cx, |view, cx| view.drop_files(paths, window, cx));
-            }))
+            .when(!chatting, |this| {
+                this.on_drop::<ExternalPaths>(cx.listener(move |this, paths, window, cx| {
+                    this.focus_pane(pane, window, cx);
+                    this.panes[&pane].update(cx, |view, cx| view.drop_files(paths, window, cx));
+                }))
+            })
             .when(header, |this| {
                 this.child(self.pane_header(pane, active, agents, window, cx))
             })
-            .children(self.read_only_strip(pane, cx))
-            .child(
-                div()
+            .children(self.read_only_strip(pane, cx).filter(|_| !chatting))
+            .child(match chat {
+                Some(chat) => div()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .overflow_hidden()
+                    .child(AnyView::from(chat).cached(StyleRefinement::default().size_full())),
+                None => div()
                     .relative()
                     .flex_1()
                     .min_h(px(0.0))
@@ -6041,7 +6060,7 @@ impl PaddockWindow {
                     .when(active, |this| {
                         this.children(self.to_tag(pane, (top, bottom, side), agents, window, cx))
                     }),
-            )
+            })
             .children(self.paused_overlay(pane, cx))
             .child(self.spot(Spot::Pane(pane)))
             // A veil rather than a frame, rounded as the panel: it takes no clicks, so they reach
@@ -6110,6 +6129,8 @@ impl PaddockWindow {
         // The room the name and the icons leave in the panel as it was last drawn; until then,
         // the text as it is.
         let drawn = self.spots.borrow().get(&Spot::Pane(pane)).copied();
+        let agent = matches!(subject, Subject::Agent(_));
+        let mut small = false;
         let (topic, dir) = match drawn {
             Some(bounds) => {
                 let width =
@@ -6136,6 +6157,14 @@ impl PaddockWindow {
                         + 4.0 * PANE_BUTTON
                         + PANE_HEADER_END)
                         * scale;
+                // An agent's has the switch to its chat too, its icons alone where its words
+                // would not leave the name its place.
+                let switch = |small| match agent {
+                    true => self.chat_switch_width(small, window, &ui) + PANE_HEADER_GAP * scale,
+                    false => 0.0,
+                };
+                small = agent && room < switch(false);
+                let room = room - switch(small);
                 fit_header(
                     topic.as_deref(),
                     dir.as_deref(),
@@ -6239,6 +6268,14 @@ impl PaddockWindow {
                     this.request_close(Closing::Pane(pane), window, cx)
                 })),
             );
+        // Before them, as faint in the panes the keyboard is not in.
+        let switch = self.chat_switch(pane, small, &ui, cx).map(|switch| {
+            switch.when(!active, |switch| {
+                switch
+                    .opacity(PANE_BUTTONS_FAINT)
+                    .group_hover(format!("pane-{pane}"), |style| style.opacity(1.0))
+            })
+        });
         let faint = |text: String, color: Hsla| {
             div()
                 .flex_shrink(1.0)
@@ -6309,6 +6346,7 @@ impl PaddockWindow {
                     scale,
                 ))
             })
+            .children(switch)
             .child(buttons)
             .children(signals::bar(signal, self.signal_ink(signal)))
     }
@@ -6920,6 +6958,8 @@ impl PaddockWindow {
             }
             Target::Match { pane, .. } => {
                 if let (Some((needle, hit)), Some(view)) = (found, self.panes.get(&pane).cloned()) {
+                    // What was found is in its terminal.
+                    self.show_chat(pane, false, window, cx);
                     self.focus_pane(pane, window, cx);
                     view.update(cx, |view, cx| view.show_match(&needle, &hit, window, cx));
                 }
@@ -7871,6 +7911,8 @@ fn mono_font(options: &Options) -> gpui::Font {
 impl Render for PaddockWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.fill(window, cx);
+        self.fill_chats(window, cx);
+        self.tell_chats(window, cx);
         self.leave_inbox(window, cx);
         if self.fading() {
             window.request_animation_frame();

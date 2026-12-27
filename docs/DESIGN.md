@@ -41,7 +41,7 @@ paddock 与 Saddle 在代码上完全分开：用到的 Saddle 代码迁入 padd
 
   | 约定 | 归属 | paddock 怎么用 |
   | --- | --- | --- |
-  | `corral` 命令（`ls`/`status`/`attach`/`start`/`stop`/`reply`/`send` 等）及其 JSON 输出 | ranch（迁入前随 Saddle 安装） | 照公开格式调用，格式变化时 paddock 跟进。收件箱用 `send` 送用户打的字（§13 P5-87），干活中支持插话的 agent 用 `--steer`（P5-199）。总览页读 `ls`／`status` 的 `started_by`、`questions`、`command`，开着时一分钟读一次 `history`（ranch R61，旧版没有就不画以前的；§13 P5-216）。Voice 只在本机大主控空闲时送转写原文（P5-205b） |
+  | `corral` 命令（`ls`/`status`/`attach`/`start`/`stop`/`reply`/`send` 等）及其 JSON 输出 | ranch（迁入前随 Saddle 安装） | 照公开格式调用，格式变化时 paddock 跟进。收件箱用 `send` 送用户打的字（§13 P5-87），干活中支持插话的 agent 用 `--steer`（P5-199）。总览页读 `ls`／`status` 的 `started_by`、`questions`、`command`，开着时一分钟读一次 `history`（ranch R61，旧版没有就不画以前的；§13 P5-216）。agent 窗格的聊天读 `transcript`，能不能读只看 `status` 的 `supports.transcript`（ranch R71，没有这个字段就当不支持），`Stop` 用 `keys <名字> esc`（§13 P5-230）。Voice 只在本机大主控空闲时送转写原文（P5-205b） |
   | `corral integration status`、`corral integration install\|uninstall --agent <种类> [--dry-run \| --yes]`（R6）、`corral install-skills --target <位置> --yes`、`ranch dispatch install-skills [--dry-run \| --target <位置> --yes]` 及其 JSON 输出 | ranch（R4 起，约定在 ranch `docs/CONTRACT.md`） | 只有 Settings › Agents › Integrations 用（§13 P5-94）：打开那一页、点 Refresh、装完后读；装技能、装／卸插件只在用户在确认框里点了之后跑（§13 P5-98）。不认识的 `hooks` 值照原样显示，不认识的技能状态当作没事可做 |
   | 插件协议 | ranch（迁入前在 Saddle） | paddock 做自己的插件系统：进程、命令、生命周期部分沿用这份协议，界面部分 paddock 自定（下文“插件”） |
   | 遥测命令（迁入前是 `saddle telemetry …`）、Drover 的公开命令 | 遥测归 ranch；Drover 在 Saddle（第 8 步再定） | 需要时照公开命令调用 |
@@ -1174,3 +1174,11 @@ paddock 与 Saddle 在代码上完全分开：用到的 Saddle 代码迁入 padd
   - Activity：没有边和发光。底比 workspace 的再深一档（往黑 35%），浅色主题再亮一档（往白 80%），加一层很淡的中性投影（黑 7%），盖在列表上时看得出是上面的一层；透多少照 P5-70 不变。扫过的亮光、今天那圈的呼吸只改颜色和透明度。
 - **本机有 agent 在干活时防止自动睡眠（P5-228，用户 12-27 定）**：Settings › Agents 的 `Keep this Mac awake while agents work`（`keep_awake`）默认开，保存立即生效。沿用本机侧栏的 corral 读数，Working、Starting 和 Stalled 都算，暂停、等待等其余状态不算。最后一个停下立即放开，连续 5 分钟没读到本机列表也放开，读到后重新判断。看远程机器时仍只算本机。
   - 整个应用只持有一份 `NSProcessInfo` 的 `IdleSystemSleepDisabled` 活动，用电池、收起或最小化主窗口、切到别的应用时都照常生效。屏幕仍可关闭，合盖和手动睡眠不受影响。关掉开关或退出 paddock 就放开。
+- **agent 窗格能切到聊天（P5-230，样稿 `docs/设计稿/P5-229-聊天界面/chat.html`）**：标题行右边 `Chat | Terminal`，shell 没有。第一次打开是终端，每个 agent 记住自己上次选的，存进布局文件（`chats`，旧文件没有就都是终端）。切换只换画面：终端一直连着，画面和滚动位置不变；看着聊天时键盘归聊天，打的字到不了终端。
+  - **看会话**：只走 `corral transcript`，在后台读，一个 agent 同时只有一次。打开先读最后一段，滚到顶再往前读一页，画面不跳；干活时约每秒读一次新的，停下后再读一次；聊天没露出来时不读。往后读的 `after` 单独记，往前翻的那一页不动它。条目按 `id` 覆盖、按 corral 给的顺序显示（不按 `at` 排），`reset` 就清空重来。会话只在内存里，不写日志、不存盘。
+  - agent 说的话按 Markdown 画，一段里的换行照原样留着，和终端里一样（`blocks_by_line`，收件箱、看板不变）；用户说的话照打的字画，去掉首尾的空行（粘进 Claude Code 的多行字，会话里前后会多几行），中间的空行和缩进留着。都能选能复制，复制出来和画的一样。
+  - 中间的步骤收成一行 `Worked for 4m 12s · 6 steps`，点开看每一步，再点看改动或输出（`--item`，条目变了重新取）。只有思考、没有工具的写 `Thought for 12s`（`seconds` 加起来，不知道或不到 1 秒只写 `Thought`），没有可点开的。在底部时跟着新内容走，往上翻了就不动，出现 `Latest`。右边一排短横是用户说过的每一句，指上去或按 ⌘F 出列表，能搜能跳，开着时一页接一页往前读全。
+  - **发话**：发不发得出去、怎么发，和收件箱共用一套判断（`inbox.rs` 和窗口的 `way_to`，P5-87、P5-199），两边不会同时给一个 agent 发。发出去先画成淡的，会话里读到同样的字就换成正式的，不出现两遍；没收下就把字放回输入框，写明原因。没发出去的字各记各的，只在内存里。
+  - 和收件箱两处不同：corral 说有人刚在终端打字（`human_active`）时，字留在框里倒计时，到时自动再发，能取消，不用 `--force`；corral 没说还要等多久，按 `last_human_input` 加 30 秒算，看不出就等 30 秒。切到终端就不再自动发，免得和用户正在打的字混在一起。终端输入框里没发的字一起送出去时（`merged_with_draft`），在那句下面写明。
+  - `/`、`!` 开头的不发，写明去终端里打。干活时有 `Stop`，点它或在输入框按 Esc 送一次 `corral keys <名字> esc`；几秒内再按不重复送，因为连按两次 Esc 在 Claude Code 里是另一个功能。输入法正在选字时，↩ 和 Esc 归输入法。
+  - agent 在提问或等批准时，内容照收件箱显示（P5-222），只能看，写明去终端回答，输入框关着。读不了会话的 agent 只有一页说明和 `Open Terminal`。远程机器断开时已读到的留着，写明断开了，连上接着读。

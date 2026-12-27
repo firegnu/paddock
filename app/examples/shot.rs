@@ -4,7 +4,8 @@
 //! user's agents, settings or layout, and no window opens. `--look FOLDER` puts a copy of a folder of
 //! pictures with its `look.json` (id P1-1) in the repository, for the user's row, card and window.
 //! `--asks` picks what the agent that waits asks, `--limits` what is left of the agents' limits, and
-//! `--mouse` where the mouse is, in points of the window drawn. Repeat `--do` to try the
+//! `--mouse` where the mouse is, in points of the window drawn. `--chat` opens an agent's pane on
+//! its chat, with a made-up conversation (P5-230). Repeat `--do` to try the
 //! change in that window, keeping a picture after each step (P5-226).
 //!
 //! ```sh
@@ -28,6 +29,9 @@ use paddock::{
     window::{NewShell, PaddockWindow},
     windows,
 };
+#[path = "shot/chat.rs"]
+mod chat;
+use chat::Scene;
 use std::{
     fs,
     os::unix::fs::PermissionsExt as _,
@@ -39,6 +43,7 @@ use std::{
 
 const HELP: &str = "shot --out FILE.png [--layer none|overview|menubar|kanban|inbox|settings|look] [--look FOLDER] [--light] \
 [--asks command|long|wide|question|questions|nothing] [--limits plenty|low|used-up|old|unknown|missing] [--mouse X,Y] \
+[--chat idle|working|asking|approval|unsupported|typing|merged] \
 [--size WIDTHxHEIGHT] [--ui-size PX] [--sidebar WIDTH] [--workspaces] [--do 'STEP']...
 --workspaces adds more repositories and agents, in workspaces and in none.
 Steps run after --layer and --mouse in the front window (coordinates in points):
@@ -130,6 +135,8 @@ struct Ask {
     sidebar: Option<f32>,
     /// More repositories and agents, in workspaces and in none (P5-227).
     workspaces: bool,
+    /// The chat on show and how its agent stands.
+    chat: Option<Scene>,
 }
 
 fn ask(mut args: impl Iterator<Item = String>) -> Result<Ask> {
@@ -147,6 +154,7 @@ fn ask(mut args: impl Iterator<Item = String>) -> Result<Ask> {
         ui_size: None,
         sidebar: None,
         workspaces: false,
+        chat: None,
     };
     while let Some(arg) = args.next() {
         let mut value = || args.next().with_context(|| format!("{arg} needs a value"));
@@ -176,6 +184,7 @@ fn ask(mut args: impl Iterator<Item = String>) -> Result<Ask> {
             "--ui-size" => ask.ui_size = Some(value()?.parse()?),
             "--sidebar" => ask.sidebar = Some(value()?.parse()?),
             "--workspaces" => ask.workspaces = true,
+            "--chat" => ask.chat = Some(Scene::read(&value()?)?),
             "--size" => {
                 let text = value()?;
                 let (width, height) = text.split_once('x').context("--size takes 1440x900")?;
@@ -698,6 +707,16 @@ exec /usr/bin/git "$@"
                 names.push(name);
             }
         }
+        // paddock/main is as its chat has it.
+        let mut talk = "";
+        if let Some(scene) = ask.chat {
+            chat::write(scene, &self.home, &self.repo(), now)?;
+            agents[0] = fs::read_to_string(self.home.join("chat/status"))?;
+            talk = chat::CORRAL;
+            // Of its kind none can be read yet.
+            let no = "\"supports\":{\"transcript\":false,\"answer\":false},\"last_tool\"";
+            agents[1] = agents[1].replace("\"last_tool\"", no);
+        }
         let status = |(name, agent): (&str, &String)| {
             format!("\"status {name}\") printf '%s\\n' '{agent}' ;;")
         };
@@ -706,10 +725,11 @@ exec /usr/bin/git "$@"
         Ok(format!(
             r#"#!/bin/sh
 case "$1 $2" in
-"ls "*|"status "*|"reply "*|"quota "*|"history "*|"read "*|"wait "*|"--version "*|"integration status") ;;
+"ls "*|"status "*|"reply "*|"quota "*|"history "*|"read "*|"wait "*|"transcript "*|"--version "*|"integration status") ;;
 *) printf '%s\0' "$#" "$@" >> "$HOME/calls" ;;
 esac
 case "$1 $2" in
+{talk}
 "ls "*) printf '%s\n' '{{"ok":true,"agents":[{}]}}' ;;
 {}
 "reply "*) echo '{{"ok":true,"text":"The icons are drawn and the tests pass.","at":{now}}}' ;;
@@ -742,8 +762,15 @@ fn layout(stage: &Stage, ask: &Ask) -> Layout {
         tabs: vec![SavedTab {
             tree: SavedNode::Pane { pane: 0 },
             active: 0,
-            panes: vec![Content::Shell {
-                cwd: stage.repo().display().to_string(),
+            panes: vec![match ask.chat {
+                Some(scene) => Content::Agent {
+                    name: scene.agent().into(),
+                    cwd: None,
+                    instance: None,
+                },
+                None => Content::Shell {
+                    cwd: stage.repo().display().to_string(),
+                },
             }],
         }],
         sidebar_collapsed: false,
@@ -756,6 +783,11 @@ fn layout(stage: &Stage, ask: &Ask) -> Layout {
         sidebar_folded: Default::default(),
         window_size: Default::default(),
         machines: Default::default(),
+        chats: ask
+            .chat
+            .iter()
+            .map(|scene| (None, scene.agent().to_owned()))
+            .collect(),
     }
 }
 
@@ -975,11 +1007,13 @@ fn draw(ask: &Ask, stage: &Stage) -> Result<()> {
     };
     let saved = layout(stage, ask);
     let text = gpui_platform::current_platform(true).text_system();
-    let mut cx = HeadlessAppContext::with_platform(
+    // Not dropped: shut down, it can wait for good for the thread of a terminal that says something
+    // just then.
+    let mut cx = std::mem::ManuallyDrop::new(HeadlessAppContext::with_platform(
         text,
         Arc::new(()),
         gpui_platform::current_headless_renderer,
-    );
+    ));
     cx.update(|cx| {
         cx.set_global(UiFont::from_config(&config));
         cx.bind_keys(menu::bindings());

@@ -414,11 +414,13 @@ impl PaddockWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let had = gone.iter().any(|pane| {
-            self.panes
-                .get(pane)
-                .is_some_and(|view| view.read(cx).focus_handle(cx).contains_focused(window, cx))
-        });
+        // Or in the chat of one of them.
+        let had = self.chat_left(window, cx)
+            || gone.iter().any(|pane| {
+                self.panes
+                    .get(pane)
+                    .is_some_and(|view| view.read(cx).focus_handle(cx).contains_focused(window, cx))
+            });
         let before = window.focused(cx);
         for pane in gone {
             if let Some(view) = self.panes.remove(&pane) {
