@@ -43,6 +43,8 @@ pub struct Config {
     pub refresh_ms: u64,
     /// The corral program; `--corral` overrides it for one run.
     pub corral: String,
+    /// Prevent idle system sleep while local agents work (P5-228).
+    pub keep_awake: bool,
     /// Settings > Voice, and the command receiving each reply on stdin (P5-205a).
     pub read_replies_aloud: bool,
     pub voice_summary_command: String,
@@ -220,6 +222,7 @@ impl Default for Config {
             menu_bar_icon: true,
             refresh_ms: 1000,
             corral: "corral".into(),
+            keep_awake: true,
             read_replies_aloud: false,
             voice_summary_command: crate::voice::DEFAULT_COMMAND.into(),
             voice_engine: String::new(),

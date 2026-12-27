@@ -2235,6 +2235,7 @@ impl Sidebar {
                 panel.delegates.settle(&mut panel.agents, began);
             }
         }
+        crate::awake::poll(self, self.read_at, now, cx);
         if let Some(link) = &self.remote {
             // Another machine: its paths written `~` by its own home, nothing read here.
             if changed {
