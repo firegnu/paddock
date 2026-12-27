@@ -1,0 +1,299 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>P5-242 总览空页面</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#050909;color:#d6e6e1;font:13px/1.45 Geist,-apple-system,"PingFang SC",sans-serif;-webkit-font-smoothing:antialiased;overflow-x:hidden}
+.mock{display:flex;flex-wrap:wrap;gap:10px 16px;align-items:center;justify-content:center;padding:12px;color:#8d9b98;font-size:12px}
+.seg{display:flex;background:#111a1a;border-radius:8px;padding:3px}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer;padding:5px 12px;border-radius:6px}
+button[aria-pressed=true]{background:#22403a;color:#e8f3ef}
+.mock label{display:flex;align-items:center;gap:8px}
+input[type=range]{width:150px;accent-color:#7fd4bf}
+output{display:inline-block;min-width:44px;font-variant-numeric:tabular-nums;color:#d6e6e1}
+#box{margin:0 auto 24px;position:relative}
+.win{position:relative;transform-origin:0 0;border-radius:10px;overflow:hidden;background:var(--bg);color:var(--text);outline:1px solid #233a36}
+canvas{position:absolute;inset:0}
+.lights{position:absolute;left:9px;top:14px;display:flex;gap:9px}.lights i{width:14px;height:14px;border-radius:7px}
+.on{position:absolute;white-space:nowrap}
+.back kbd,.keys kbd{font:inherit}
+.back kbd{padding:1px 6px;border-radius:5px;background:var(--cap);margin-right:6px}
+h1{margin:0;font-weight:600;line-height:1.18;letter-spacing:0;color:var(--bright)}
+.keys b{font-weight:400;color:var(--dim);margin-right:6px}.keys span{margin-right:20px}
+.lim{display:flex;gap:34px}.lim div{position:relative;padding-bottom:9px;color:var(--dim)}
+.lim b{font-weight:500;color:var(--text);margin:0 6px}.lim i{position:absolute;left:0;right:0;bottom:0;height:2px;background:var(--cap)}.lim i:after{content:"";position:absolute;left:0;top:0;bottom:0;width:var(--w);background:var(--accent);opacity:.7}
+body.bare .mock{display:none} body.bare #box{margin:0}
+</style>
+</head>
+<body>
+<div class="mock">
+  <div class="seg" data-key="art"><button value="auto">定稿：白天围场、夜里星轨</button><button value="field">甲 围场</button><button value="sand">乙 枯山水</button><button value="stars">丙 星轨</button></div>
+  <div class="seg" data-key="size"><button value="2050x1280">你的窗口</button><button value="1440x880">1440 × 880</button><button value="1000x700">小窗口</button></div>
+  <div class="seg" data-key="theme"><button value="dark">深色</button><button value="light">浅色</button></div>
+  <label data-for="field auto">现在几点<input type="range" id="hour" min="0" max="24" step=".1"><output></output></label>
+  <label data-for="stars auto">安静了多久<input type="range" id="quiet" min="0" max="10" step=".05"><output></output></label>
+  <div class="seg" data-key="motion"><button value="on">会动</button><button value="off">减弱动态效果</button></div>
+  <button id="again">重放打开的动画</button>
+</div>
+<div id="box"><div class="win"><canvas></canvas>
+  <div class="lights"><i style="background:#ec6a5e"></i><i style="background:#f4bf4f"></i><i style="background:#61c554"></i></div>
+  <div class="on back"><kbd>esc</kbd>Back to panes</div>
+  <div class="on said"><h1>All quiet.</h1><p>No agents are running.</p></div>
+  <div class="on keys"><span><b>⇧⌘N</b>New agent</span><span><b>⌘N</b>New shell</span></div>
+  <div class="on lim"><div style="--w:45%">Claude<b>45% used</b>resets Fri<i></i></div><div style="--w:20%">Codex<b>20% used</b>resets Mon<i></i></div><div style="--w:10%">agy<b>10% used</b>resets 18:00<i></i></div><div>DeepSeek<b style="margin-right:0">¥80.00 left</b></div></div>
+</div></div>
+<script>
+// 只用 GPUI 画得出来的东西：细条（三角形拼的）、填色、两色渐变。没有模糊、混合模式、径向渐变。
+const THEMES={
+ dark:{bg:[14,23,22],text:[214,230,225],bright:[238,247,244],dim:[131,160,152],dimmer:[102,133,128],accent:[127,212,191],ink:[205,228,221],ground:[11,18,17],lift:.05},
+ light:{bg:[241,246,244],text:[38,58,53],bright:[16,34,30],dim:[92,118,111],dimmer:[122,146,140],accent:[24,128,108],ink:[30,66,58],ground:[236,242,239],lift:.05}};
+const q=new URLSearchParams(location.search);
+const now=new Date();
+const set={art:q.get('art')||'auto',size:q.get('size')||'2050x1280',theme:q.get('theme')||'dark',motion:q.get('motion')||'on',
+  hour:q.has('hour')?+q.get('hour'):now.getHours()+now.getMinutes()/60,quiet:q.has('quiet')?+q.get('quiet'):4.2};
+const still=q.has('t')?+q.get('t'):null;
+if(q.has('bare'))document.body.classList.add('bare');
+const win=document.querySelector('.win'),box=document.querySelector('#box'),cv=document.querySelector('canvas'),g=cv.getContext('2d');
+// 定稿：5:36 到 18:36 画围场，其余画星轨；跨过去时重放打开的动画
+const art=()=>set.art!='auto'?set.art:set.hour>=5.6&&set.hour<18.6?'field':'stars';
+let shown=null;
+let W,H,S,T,born=performance.now(),model=null;
+const clamp=(x,a=0,b=1)=>Math.min(b,Math.max(a,x)),lerp=(a,b,t)=>a+(b-a)*t,smooth=(a,b,x)=>{x=clamp((x-a)/(b-a));return x*x*(3-2*x)};
+const out=x=>1-Math.pow(1-clamp(x),3);
+const rgba=(c,a)=>`rgba(${c.map(Math.round).join()},${clamp(a)})`,mix=(a,b,t)=>a.map((v,i)=>lerp(v,b[i],t));
+function rng(seed){return()=>{seed|=0;seed=seed+0x6D2B79F5|0;let t=Math.imul(seed^seed>>>15,1|seed);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}}
+const hash=(x,y)=>{let h=Math.imul(x|0,374761393)+Math.imul(y|0,668265263)|0;h=Math.imul(h^h>>>13,1274126177);return((h^h>>>16)>>>0)/4294967296};
+function noise(x,y){const i=Math.floor(x),j=Math.floor(y);let u=x-i,v=y-j;u=u*u*u*(u*(u*6-15)+10);v=v*v*v*(v*(v*6-15)+10);
+  return lerp(lerp(hash(i,j),hash(i+1,j),u),lerp(hash(i,j+1),hash(i+1,j+1),u),v)*2-1}
+const fbm=(x,y,n=4)=>{let s=0,a=.5;for(let i=0;i<n;i++){s+=a*noise(x,y);x=x*2.03+7.1;y=y*2.03+3.7;a*=.5}return s};
+/// 一条细条：每个点有自己的粗细
+function ribbon(p,style){g.fillStyle=style;g.beginPath();g.moveTo(p[0][0],p[0][1]-p[0][2]/2);
+  for(const a of p)g.lineTo(a[0],a[1]-a[2]/2);for(let i=p.length-1;i>=0;i--)g.lineTo(p[i][0],p[i][1]+p[i][2]/2);g.closePath();g.fill()}
+function across(x0,x1,stops){const l=g.createLinearGradient(x0,0,x1,0);for(const[at,c]of stops)l.addColorStop(clamp(at),c);return l}
+
+/* ---------- 甲 围场 ---------- */
+// 月相：距 2000-01-06 18:14 UTC 那次新月过了几个朔望月
+const phase=(()=>{const d=(now-Date.UTC(2000,0,6,18,14))/864e5/29.530588853;return d-Math.floor(d)})();
+function field(low){ // low：星轨用的那一版，地平线低、山矮
+  const zn=1.02,zf=15,hy=H*(low?.785:.5),f=H*(low?.34:.66),cx=W*(low?.6:.56),amp=low?.62:1;
+  const paddock=low?{x:.15,z:4.0,rx:3.0,rz:1.5}:{x:1.05,z:5.0,rx:2.35,rz:1.5};
+  const land=(x,z)=>{
+    const far=smooth(5.6,13,z);
+    const ridge=Math.pow(1-Math.hypot(noise(x*.135+11.3,z*.17+2.2),.13)+.13,1.7);
+    const hills=far*(.9+3.9*ridge*(.45+.55*smooth(-1,1,noise(x*.09+5,z*.3)))+.7*fbm(x*.5,z*.6,3));
+    return hills*amp+.34*fbm(x*.34+3,z*.42,2)*smooth(1,2.6,z)*(low?.8:1)+.05*fbm(x*1.1,z*1.2,2)};
+  const at=(x,z,up=0)=>[cx+x*f/z,hy+(1-land(x,z)-up)*f/z];
+  // 地面按屏幕上的疏密排，山上按远近排，山才够密
+  const zs=[],flat=low?26:58,hill=low?26:46;
+  for(let i=0;i<hill;i++)zs.push(lerp(zf,5.9,Math.pow(i/hill,.92)));
+  for(let i=0;i<=flat;i++)zs.push(1/lerp(1/5.9,1/zn,Math.pow(i/flat,1.25)));
+  const lines=zs.map((z,i)=>{const p=[],e=.02*z,t=i/(zs.length-1);
+    for(let sx=-8;sx<=W+16;sx+=8){const x=(sx-cx)*z/f;
+      p.push([sx,hy+(1-land(x,z))*f/z,(land(x+e,z)-land(x-e,z))/(2*e),(land(x,z+.12)-land(x,z-.12))/.24,x])}
+    return{z,t,p}});
+  const n=low?64:58,posts=[];
+  for(let i=0;i<n;i++){const a=(i/n)*Math.PI*2+.92,w=1+.10*Math.sin(2*a+1)+.06*Math.sin(3*a);posts.push({x:paddock.x+Math.cos(a)*paddock.rx*w,z:paddock.z+Math.sin(a)*paddock.rz*w})}
+  const r=rng(9),stars=[];for(let i=0;i<190;i++)stars.push([r()*W,Math.pow(r(),1.3)*H*.5,.35+r()*.75,r()*6.3,r()]);
+  return{lines,posts,at,stars,f,hy,cx,gate:Math.round(n*.545)};
+}
+function skyLight(h){ // 一天里光的颜色、高低
+  const day=smooth(5.6,8,h)*(1-smooth(17,19.4,h)),low=Math.max(1-Math.abs(h-6.7)/1.6,1-Math.abs(h-17.8)/1.6,0);
+  const night=[196,216,224],noon=[226,240,226],glow=[240,176,122];
+  return{day,low,color:mix(mix(night,noon,day),glow,smooth(0,.9,low))}}
+function drawField(t,open){
+  const m=model,L=skyLight(set.hour),dark=set.theme=='dark',ink=dark?L.color:mix(T.ink,[150,84,40],smooth(0,.9,L.low)*.6);
+  // 太阳 5:36 到 18:36，其余是月亮，都从左走到右，换的时候都在山后面
+  const sun=set.hour>=5.6&&set.hour<18.6,go=sun?(set.hour-5.6)/13:((set.hour+5.4)%24)/11;
+  const mx=lerp(W*.30,W*.93,go),my=H*(.56-.355*Math.pow(Math.sin(Math.PI*go),.8)),R=H*.047;
+  // 地平线上的一层光
+  const band=g.createLinearGradient(0,H*.12,0,H*.52);band.addColorStop(0,rgba(ink,0));band.addColorStop(1,rgba(ink,dark?.05+.085*L.low+.03*L.day:.05+.07*L.low));g.fillStyle=band;g.fillRect(0,H*.12,W,H*.4);
+  const dim=(1-L.day)*(1-.6*L.low);
+  if(dim>.02)for(const[x,y,r,ph,b]of m.stars){const d=Math.hypot(x-mx,y-my);if(d<R*2.4)continue;
+    g.fillStyle=rgba(T.ink,dim*open*(.16+.42*b*b)*(dark?1:.7)*(.55+.45*Math.sin(t*1.5+ph)));g.beginPath();g.arc(x,y,r,0,7);g.fill()}
+  // 光晕：紧贴着的几圈，加一道细细的月华
+  for(let i=0;i<10;i++){g.fillStyle=rgba(ink,(dark?.012:.008)*open);g.beginPath();g.arc(mx,my,R*(1.05+i*.085),0,7);g.fill()}
+  g.lineWidth=.8;for(const[k,a]of[[3.1,.17],[3.18,.07]]){g.strokeStyle=rgba(ink,a*open*(dark?1:1.6));g.beginPath();g.arc(mx,my,R*k,0,7);g.stroke()}
+  g.save();g.globalAlpha=open;
+  g.fillStyle=rgba(mix(T.bg,ink,.10),1);g.beginPath();g.arc(mx,my,R,0,7);g.fill();
+  g.fillStyle=dark?rgba(ink,.93):sun?rgba(mix([226,176,104],[214,122,66],L.low),.9):rgba(ink,.8);g.beginPath();
+  if(sun)g.arc(mx,my,R,0,7);
+  else{const k=Math.cos(phase*2*Math.PI),wax=phase<.5?1:-1;g.arc(mx,my,R,-Math.PI/2,Math.PI/2,wax<0);g.ellipse(mx,my,Math.abs(k)*R,R,0,Math.PI/2,-Math.PI/2,(k>0)==(wax>0))}
+  g.fill();g.restore();
+  clouds(t,ink,open);if(dim>.6)meteor(t,ink,open);
+  drawLand(m,t,open,ink,mx,1);
+}
+function meteor(t,ink,open){
+  const every=7.5,k=Math.floor(t/every),u=(t-k*every-hash(k,5)*4)/1.05;if(u<0||u>1||open<1)return;
+  const x=W*lerp(.38,.86,hash(k,1)),y=H*lerp(.05,.24,hash(k,2)),a=lerp(.32,.62,hash(k,3)),way=hash(k,4)<.5?-1:1,go=W*.24,head=out(u)*go,tail=Math.max(0,head-W*.10*Math.sin(Math.PI*u)-8);
+  const dx=Math.cos(a)*way,dy=Math.sin(a),A=[x+dx*tail,y+dy*tail],B=[x+dx*head,y+dy*head],l=g.createLinearGradient(...A,...B),b=Math.sin(Math.PI*Math.min(1,u*1.05));
+  l.addColorStop(0,rgba(ink,0));l.addColorStop(1,rgba(ink,b));g.strokeStyle=l;g.lineWidth=1.7;g.lineCap='round';g.beginPath();g.moveTo(...A);g.lineTo(...B);g.stroke();g.lineCap='butt';
+  g.fillStyle=rgba(ink,b);g.beginPath();g.arc(...B,1.5,0,7);g.fill();
+}
+/// 刻线画的云，从左往右飘，会从日月前面过去
+function clouds(t,ink,open){
+  const dark=set.theme=='dark';
+  for(let i=0;i<4;i++){const len=W*lerp(.20,.34,hash(i,31)),span=W+len*2,x0=((hash(i,32)*span+t*lerp(9,17,hash(i,33)))%span)-len,y0=H*[.235,.335,.165,.40][i],n=6+i%3;
+    for(let j=0;j<n;j++){const v=(j+.5)/n*2-1,cut=len*(.5-.46*Math.sqrt(1-v*v))+len*.10*hash(i,j+50),a=x0+cut,b=x0+len-cut*.8,p=[];if(b-a<20)continue;
+      for(let q=0;q<=28;q++){const u=q/28,x=lerp(a,b,u);p.push([x,y0+v*H*.021+1.6*Math.sin(x*.013+j*1.3+t*.25),1.5*Math.sin(Math.PI*u)+.2])}
+      ribbon(p,across(a,b,[[0,rgba(ink,0)],[.45,rgba(ink,open*(dark?.34:.4)*(1-.45*Math.abs(v)))],[1,rgba(ink,0)]]))}}
+}
+function drawLand(m,t,open,ink,mx,strong){
+  const dark=set.theme=='dark',N=m.posts.length;
+  let next=m.posts.map((p,i)=>({...p,i})).sort((a,b)=>b.z-a.z),k=0;
+  const near=z=>smooth(6.6,3.2,z),size=clamp(m.f/845,.55,1.1);
+  const rail=(a,b)=>{if(a.i==m.gate)return;const q=near((a.z+b.z)/2);
+    for(const up of[.075,.145]){const A=m.at(a.x,a.z,up),B=m.at(b.x,b.z,up),w=lerp(.8,1.7,q)*size;
+      ribbon([[A[0],A[1],w],[B[0],B[1],w]].sort((p,q)=>p[0]-q[0]),rgba(ink,open*strong*lerp(.42,.8,q)))}};
+  const post=p=>{const a=m.at(p.x,p.z),b=m.at(p.x,p.z,.185),q=near(p.z),w=lerp(1.2,2.9,q)*size;
+    g.fillStyle=rgba(ink,open*strong*lerp(.6,.95,q));g.beginPath();g.roundRect(a[0]-w/2,b[1],w,a[1]-b[1]+1,w/3);g.fill()};
+  const flush=z=>{while(k<next.length&&next[k].z>=z){const p=next[k++],a={...m.posts[(p.i+1)%N],i:(p.i+1)%N},b={...m.posts[(p.i+N-1)%N],i:(p.i+N-1)%N};
+    if(a.z>=p.z)rail(p,a);if(b.z>p.z)rail(b,p);post(p);
+    if(p.i==m.gate){const o={x:p.x+.05,z:p.z-.27,i:-1};rail({...p,i:-1},o);post(o)}}};
+  for(const row of m.lines){
+    flush(row.z);
+    const show=out(open*1.9-(1-row.t)*.9),far=1-row.t,hill=smooth(5.9,9,row.z);if(show<=0)continue;
+    // 盖住后面的，山脚带一点雾
+    const top=Math.min(...row.p.map(p=>p[1])),l=g.createLinearGradient(0,top,0,top+H*.14);
+    l.addColorStop(0,rgba(mix(T.ground,ink,(dark?.02:.015)+.05*hill),show));l.addColorStop(1,rgba(T.ground,show));g.fillStyle=l;
+    g.beginPath();g.moveTo(-8,H+9);for(const p of row.p)g.lineTo(p[0],p[1]);g.lineTo(W+16,H+9);g.fill();
+    // 刻线：朝光的坡粗，背光的细；风从左到右慢慢走过
+    const p=row.p.map(([x,y,sx,sz,wx])=>{
+      const face=clamp(.40+sx*clamp((mx-x)/(W*.12),-1,1)*lerp(1.5,.62,hill)+sz*.30,0,1);
+      const gust=Math.pow(clamp(.5+.5*Math.sin(wx*1.25-t*1.05+row.z*1.1+2.2*noise(wx*.35-t*.10,row.z*.5))),4)*(1-hill*.75);
+      const shake=noise(wx*5-t*2.6,row.z*2.3)*gust;
+      return[x,y+(gust*3.2+shake*2.6)*size,lerp(.38,1.4,face)*lerp(1,.8,hill)+gust*1.55]});
+    // 最前面的往下淡掉，不和底下的字抢
+    const a=(dark?.60:.56)*strong*lerp(1,.10,smooth(.60,1,(row.p[row.p.length>>1][1]-m.hy)/(H-m.hy)))*lerp(1,.78,hill)*show;
+    const c=clamp((mx+8)/(W+24)),edge=.24+.14*hill;
+    ribbon(p,across(-8,W+16,[[0,rgba(ink,a*edge)],[c,rgba(ink,a)],[1,rgba(ink,a*edge)]]));
+  }
+  flush(-1);
+}
+
+/* ---------- 乙 枯山水 ---------- */
+function sand(){
+  const u=Math.min(W,H*1.6),stones=[
+    {x:W*.655,y:H*.47,r:u*.066,a:1.32,b:.93,rot:-.14,seed:3},{x:W*.80,y:H*.64,r:u*.028,a:1.2,b:.95,rot:.2,seed:8},
+    {x:W*.27,y:H*.675,r:u*.037,a:1.42,b:.88,rot:.18,seed:21},{x:W*.895,y:H*.77,r:u*.022,a:1.15,b:.95,rot:-.2,seed:13}];
+  const gap=Math.max(9.5,H/104),lines=[];
+  // 绕着石头走的水流：每条线上流函数的值不变
+  const psi=(x,y)=>{let v=y;for(const s of stones){const dx=(x-s.x)/s.a,dy=y-s.y,R=s.r*1.22;v-=R*R*dy/Math.max(dx*dx+dy*dy,R*R*.25)}return v};
+  const inside=(x,y)=>stones.some(s=>Math.hypot((x-s.x)/s.a,y-s.y)<s.r*1.19);
+  const xs=[];for(let x=-10;x<=W+10;x+=4)xs.push(x);
+  const cols=xs.map(x=>{const c=[];let last=null;for(let y=-H*.12;y<=H*1.12;y+=2){if(inside(x,y)){last=null;continue}const v=psi(x,y);if(last&&v>last[1])c.push([last[0],last[1],y,v]);last=[y,v]}return c});
+  // 一条线碰到石头就断开，过了石头再接着走
+  for(let v=gap/2-gap*2;v<H+gap*2;v+=gap){let run=[],y=null;const done=()=>{if(run.length>30)lines.push({v,p:run});run=[]};
+    cols.forEach((c,i)=>{let best=null;for(const s of c)if(s[1]<=v&&s[3]>=v){const at=lerp(s[0],s[2],(v-s[1])/(s[3]-s[1]));if(best==null||Math.abs(at-(y??v))<Math.abs(best-(y??v)))best=at}
+      if(best==null||(run.length&&Math.abs(best-y)>gap*2.4)){done();if(best==null){y=null;return}}
+      y=best;run.push([xs[i],y])});done()}
+  for(const s of stones){const r=rng(s.seed),k=[...Array(5)].map(()=>[r()*6.3,(r()-.5)*.09]);
+    s.edge=q=>1+k.reduce((n,[ph,am],i)=>n+am*Math.sin((i+2)*q+ph)/(1+i*.5),0)}
+  return{lines,stones,gap};
+}
+function drawSand(t,open){
+  const m=model,dark=set.theme=='dark',ink=T.ink;
+  const sweep=((t*.075+.30)%1.5)-.25; // 一道光很慢地从左走到右
+  const text=(x,y)=>1-.86*smooth(W*.36,W*.10,x)*smooth(H*.24,H*.13,y); // 让开左上角那句话
+  for(const line of m.lines){const at=line.v/H,show=out(open*2.1-at*1.1);if(show<=0)continue;
+    const reach=lerp(-10,W+10,show);
+    const pts=[];for(let i=0;i<line.p.length;i++){const[x,y]=line.p[i];if(x>reach)break;const o=line.p[Math.min(i+1,line.p.length-1)],a=line.p[Math.max(i-1,0)],slope=(o[1]-a[1])/Math.max(1,o[0]-a[0]);
+      const pass=Math.exp(-Math.pow((x/W-sweep-at*.22)/.12,2));
+      pts.push([x,y,(clamp(.95-slope*1.15,.4,2.3)+pass*1.15)*text(x,y),slope])}
+    if(pts.length<2)continue;
+    const a=(dark?.40:.42)*lerp(.55,1,smooth(0,.35,at))*(1-.75*smooth(.84,1,at));
+    // 沟的暗边在下，亮边在上：一条沟两道
+    ribbon(pts.map(p=>[p[0],p[1]+m.gap*.24,m.gap*.34*text(p[0],p[1])]),rgba(dark?[0,0,0]:[120,150,142],dark?.26:.13));
+    ribbon(pts,across(-10,W+10,[[0,rgba(ink,a*.45)],[.62,rgba(ink,a)],[1,rgba(ink,a*.6)]]));
+    const id=Math.round(line.v/m.gap);if(hash(id,71)<.62&&open==1){const len=W*lerp(.10,.22,hash(id,72)),head=((hash(id,73)+t*lerp(.045,.10,hash(id,74)))%1)*(W+len*2)-len*.5;
+      const run=pts.filter(p=>p[0]>head-len&&p[0]<head).map(p=>[p[0],p[1],(.5+1.7*(p[0]-head+len)/len)*text(p[0],p[1])]);
+      if(run.length>2)ribbon(run,across(head-len,head,[[0,rgba(ink,0)],[1,rgba(ink,(dark?.72:.62)*lerp(1,.35,smooth(.84,1,at)))]]))}
+  }
+  m.stones.forEach((s,i)=>{const show=smooth(.25+i*.09,.6+i*.09,open);if(!show)return;
+    // 紧挨着石头，照着石头耙出来的几圈
+    const n0=Math.max(2,Math.floor(s.r*.24/m.gap)+1);
+    for(let j=0;j<n0;j++){const k=lerp(.975,1.115,n0>1?j/(n0-1):0),p=smooth(0,1,show*1.4-j*.1)*Math.PI*2;
+      g.strokeStyle=rgba(ink,(dark?.34:.36)*lerp(1,.8,j/n0));g.lineWidth=1.05;g.beginPath();g.ellipse(s.x,s.y,s.r*s.a*k,s.r*k,0,-2.2,-2.2+p);g.stroke()}
+    const shape=(k,dx=0,dy=0)=>{g.beginPath();for(let j=0;j<=90;j++){const q=j/90*Math.PI*2,e=s.edge(q)*s.r*k,x=Math.cos(q)*e*s.a*.86,y=Math.sin(q)*e*s.b*.86;
+      const X=s.x+dx+x*Math.cos(s.rot)-y*Math.sin(s.rot),Y=s.y+dy+x*Math.sin(s.rot)+y*Math.cos(s.rot);j?g.lineTo(X,Y):g.moveTo(X,Y)}g.closePath()};
+    g.save();g.globalAlpha=show;
+    for(let j=6;j>0;j--){shape(1+j*.012,s.r*.05*j,s.r*.062*j);g.fillStyle=rgba(dark?[0,0,0]:[70,100,92],dark?.12:.055);g.fill()}
+    // 石头一层层往上收，像等高线
+    const n=Math.max(5,Math.round(s.r/8));
+    for(let j=0;j<n;j++){const k=1-j/n,up=-s.r*.17*(1-k);shape(k,up*.8,up);
+      const l=g.createLinearGradient(s.x-s.r*k,s.y-s.r*k,s.x+s.r*k*.7,s.y+s.r*k);
+      const hi=dark?mix([26,41,38],[120,150,142],.10+.42*Math.pow(j/n,1.5)):mix([150,172,166],[232,240,237],.15+.6*(j/n)),lo=dark?[13,22,21]:mix([112,138,131],[190,206,201],j/n);
+      l.addColorStop(0,rgba(hi,1));l.addColorStop(1,rgba(lo,1));g.fillStyle=l;g.fill();
+      g.strokeStyle=rgba(dark?ink:[255,255,255],(dark?.10:.35)+.10*(j==0));g.lineWidth=.8;g.stroke()}
+    g.restore()});
+}
+
+/* ---------- 丙 星轨 ---------- */
+// 今天干过活的，一次一颗亮星（编的）
+const RUNS=[['paddock · P5-232',[127,168,240],2.6],['paddock · P5-240',[127,168,240],1.7],['ranch',[127,212,191],2.4],['canter',[227,158,114],2.2],['paddock · P5-235',[195,138,232],1.9],['cairn',[224,189,112],2.1],['paddock · P5-239',[127,168,240],1.6],['ranch · R78',[127,212,191],1.8],['paddock · P5-234',[195,138,232],1.6]];
+function stars(){
+  const cx=W*.625,cy=H*.47,far=Math.hypot(Math.max(cx,W-cx),Math.max(cy,H-cy))+20,r=rng(27),trails=[];
+  let R=H*.016;while(R<far){const n=1+(R>H*.07)+(R>H*.22)+(R>H*.42)+(R>H*.7);for(let i=0;i<n;i++)trails.push({R:R+r()*2.5,a:r()*Math.PI*2,b:Math.pow(r(),2.3),w:.55+Math.pow(r(),3)*1.3,c:r(),ph:r()*6.3});R+=lerp(4.6,8.4,smooth(0,H*.7,R))*(.7+.6*r())}
+  const spots=[[.105,-2.5],[.165,.35],[.215,2.35],[.270,-1.55],[.325,-.35],[.385,-3.0],[.450,-.85],[.520,-2.25],[.610,-1.25]];
+  const lead=RUNS.map((x,i)=>({R:H*spots[i][0],a:spots[i][1],b:1,w:x[2]*1.1,color:x[1],ph:i}));
+  return{cx,cy,trails,lead,far,land:field(true)};
+}
+let batch=new Map();
+function arc(m,s,len,turn,color,alpha){
+  // 尾巴淡、头上亮：分成几段，颜色、亮度、粗细相近的段合在一条路径里画
+  const from=s.a+turn-len,n=Math.max(3,Math.ceil(len/.13));
+  for(let i=0;i<n;i++){const u=(i+1)/n,a=Math.round(alpha*Math.pow(u,.85)*40)/40,w=Math.round(s.w*lerp(.55,1,u)*5)/5;if(!a)continue;
+    const key=color.join()+'|'+a+'|'+w;let b=batch.get(key);if(!b)batch.set(key,b={p:new Path2D(),color,a,w});
+    const q=from+len*i/n;b.p.moveTo(m.cx+Math.cos(q)*s.R,m.cy+Math.sin(q)*s.R);b.p.arc(m.cx,m.cy,s.R,q,from+len*(i+1)/n)}
+}
+function flushArcs(){g.lineCap='butt';for(const b of batch.values()){g.strokeStyle=rgba(b.color,b.a);g.lineWidth=b.w;g.stroke(b.p)}batch.clear()}
+function drawStars(t,open){
+  const m=model,dark=set.theme=='dark',grow=out(open),full=Math.max(.012,set.quiet*15*Math.PI/180),turn=t*.011; // 弧长照一小时 15 度；整片天转得比真的快，好看出在动
+  const tints=[[205,228,221],[186,210,236],[236,222,198]];
+  for(const s of m.trails){const x=m.cx+Math.cos(s.a)*s.R,y=m.cy+Math.sin(s.a)*s.R;
+    const color=dark?tints[Math.floor(s.c*3)]:T.ink,away=1-.55*smooth(H*.35,m.far,s.R);
+    arc(m,s,full*grow,turn+full*(grow-1),color,open*away*(1-.6*smooth(W*.33,W*.12,x)*smooth(H*.26,H*.1,y))*(.09+.52*s.b)*(.68+.32*Math.sin(t*1.7+s.ph*3))*(dark?1:.75))}
+  flushArcs();for(const s of m.lead)arc(m,s,full*grow,turn+full*(grow-1),dark?s.color:mix(s.color,T.bright,.35),open*.92);flushArcs();
+  for(const s of m.lead){const c=dark?s.color:mix(s.color,T.bright,.35),end=s.a+turn+full*(grow-1),x=m.cx+Math.cos(end)*s.R,y=m.cy+Math.sin(end)*s.R;
+    const u=((t/5.2+s.ph*.37)%1)/.62,beat=.25+.2*Math.sin(t*1.3+s.ph*1.7)+1.5*Math.exp(-Math.pow((u-1.04)/.10,2));
+    if(u<1.02&&open==1)for(let i=0;i<9;i++){const q=u-.30*(1-i/9),e=Math.min(1,q+.30/9);if(q<0||q>=1)continue;
+      g.strokeStyle=rgba(mix(c,dark?[255,255,255]:T.bright,.7),Math.pow((i+1)/9,1.6)*.95);g.lineWidth=s.w*1.25;g.beginPath();g.arc(m.cx,m.cy,s.R,end-full*(1-q),end-full*(1-e));g.stroke()}
+    for(let i=4;i>0;i--){g.fillStyle=rgba(c,open*(.05+.035*beat));g.beginPath();g.arc(x,y,s.w*(1+i*1.05),0,7);g.fill()}
+    g.fillStyle=rgba(mix(c,dark?[255,255,255]:c,.65),open);g.beginPath();g.arc(x,y,s.w*.92,0,7);g.fill()}
+  g.fillStyle=rgba(T.ink,open*.9);g.beginPath();g.arc(m.cx,m.cy,1.5,0,7);g.fill();
+  meteor(t+3,T.ink,open);
+  drawLand(m.land,t,smooth(.0,.75,open),T.ink,m.cx,.85);
+}
+
+const ARTS={field:[field,drawField,2.6],sand:[sand,drawSand,2.8],stars:[stars,drawStars,2.8]};
+function layout(){
+  [W,H]=set.size.split('x').map(Number);S=Math.min(1.15,Math.max(1,Math.min(W/1440,H/880)));T=THEMES[set.theme];
+  const dpr=2,room=document.body.classList.contains('bare')?W:innerWidth-24,k=Math.min(1,room/W,document.body.classList.contains('bare')?1:(innerHeight-80)/H);
+  win.style.cssText=`width:${W}px;height:${H}px;transform:scale(${k});--bg:${rgba(T.bg,1)};--text:${rgba(T.text,1)};--bright:${rgba(T.bright,1)};--dim:${rgba(T.dim,1)};--dimmer:${rgba(T.dimmer,1)};--accent:${rgba(T.accent,1)};--cap:${rgba(T.text,.1)}`;
+  box.style.width=W*k+'px';box.style.height=H*k+'px';cv.width=W*dpr;cv.height=H*dpr;cv.style.width=W+'px';cv.style.height=H+'px';g.setTransform(dpr,0,0,dpr,0,0);
+  const put=(sel,css)=>win.querySelector(sel).style.cssText=css;
+  put('.back',`right:${56*S}px;top:12px;font-size:${11.5*S}px;color:var(--dimmer)`);
+  put('.said',`left:${56*S}px;top:${62*S}px;font-size:${14.5*S}px;color:var(--dim)`);put('.said h1',`font-size:${37*S}px`);put('.said p',`margin:${7*S}px 0 0`);
+  put('.keys',`left:${56*S}px;bottom:${18*S}px;font-size:${11.5*S}px;color:var(--dimmer)`);put('.lim',`right:${56*S}px;bottom:${14*S}px;font-size:${12*S}px;color:var(--dim)`+(W<1100?';gap:18px;transform:scale(.8);transform-origin:100% 100%':''));
+  if(shown&&shown!=art())born=performance.now();shown=art();model=ARTS[shown][0]();
+  document.querySelectorAll('.seg').forEach(s=>s.querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed',set[s.dataset.key]==b.value)));
+  document.querySelectorAll('[data-for]').forEach(l=>l.style.display=l.dataset.for.split(' ').includes(set.art)?'':'none');
+  const hm=h=>`${String(Math.floor(h)%24).padStart(2,0)}:${String(Math.floor(h%1*60)).padStart(2,0)}`;
+  hour.value=set.hour;hour.nextElementSibling.value=hm(set.hour);quiet.value=set.quiet;quiet.nextElementSibling.value=set.quiet<1?Math.round(set.quiet*60)+' 分钟':set.quiet.toFixed(1)+' 小时';
+}
+function frame(){
+  const [,draw,long]=ARTS[art()],t=still??(performance.now()-born)/1000,off=set.motion=='off';
+  g.clearRect(0,0,W,H);
+  // 现在页面顶上那点光
+  const l=g.createLinearGradient(0,0,0,H*.6);l.addColorStop(0,rgba(T.accent,.045));l.addColorStop(1,rgba(T.accent,0));g.fillStyle=l;g.fillRect(0,0,W,H*.6);
+  draw(off?8:t,off?1:clamp(t/long));
+}
+let last=0;function tick(n){if(still==null&&n-last>14){last=n;frame()}requestAnimationFrame(tick)}
+document.querySelectorAll('.seg button').forEach(b=>b.onclick=()=>{const k=b.parentNode.dataset.key;set[k]=b.value;if(k=='art')born=performance.now();layout();frame()});
+hour.oninput=()=>{set.hour=+hour.value;layout()};quiet.oninput=()=>{set.quiet=+quiet.value;layout()};
+again.onclick=()=>born=performance.now();onresize=()=>{layout();frame()};
+layout();frame();requestAnimationFrame(tick);
+</script>
+</body>
+</html>
