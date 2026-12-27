@@ -65,6 +65,7 @@ fn rows(talk: &Talk, working: bool) -> Vec<String> {
                 Kind::Steps { live: true } => "working",
                 Kind::Command => "command",
                 Kind::Note => "note",
+                Kind::Time => "time",
                 Kind::Sent(at) => return format!("sent {}", talk.sent()[at].text),
             };
             format!("{kind} {}", ids.join(" ")).trim_end().to_owned()
@@ -314,7 +315,7 @@ fn an_item_of_a_kind_not_known_or_not_readable_leaves_the_rest() {
         rows(&talk, false),
         ["you u1", "worked x1 x2 c1", "agent a1"]
     );
-    assert_eq!(talk.steps(&talk.rows(false)[1]).len(), 1);
+    assert_eq!(talk.within(&talk.rows(false)[1]), 1);
 }
 
 #[test]
@@ -354,15 +355,15 @@ fn what_is_between_two_messages_is_one_line() {
     // At work, the last of them is going on.
     let busy: Vec<&str> = drawn.into_iter().chain(["working c5"]).collect();
     assert_eq!(rows(&talk, true), busy);
-    let words = |row: usize| talk.worked(&talk.rows(false)[row], 1000.0);
+    let words = |row: usize| talk.worked(&talk.rows(false)[row], 1000.0).to_string();
     // From what was said to the end of the last step…
-    assert_eq!(words(1), "Worked for 15s · 2 steps");
+    assert_eq!(words(1), "15s · 1 command");
     // …or from the first step, when nothing of the user's came right before it.
-    assert_eq!(words(3), "Worked for 3m 52s · 2 steps");
-    assert_eq!(words(5), "Worked for 5s · 1 step");
+    assert_eq!(words(3), "3m 52s · 2 commands");
+    assert_eq!(words(5), "5s · 1 command");
     let live = talk.rows(true);
     let live = live.last().unwrap();
-    assert_eq!(talk.worked(live, 478.0), "Working for 1m 8s · 1 step");
+    assert_eq!(talk.worked(live, 478.0).to_string(), "Working 1m 08s");
 }
 
 /// Thinking with no tool beside it says how long it thought in all, not from when to when; and only
@@ -375,7 +376,10 @@ fn thinking_alone_says_how_long_it_thought() {
         items.extend(steps.as_array().unwrap().iter().cloned());
         after(&mut talk, Value::Array(items));
         let row = talk.rows(working).pop().unwrap();
-        (talk.only_thought(&row), talk.worked(&row, 200.0))
+        (
+            talk.only_thought(&row),
+            talk.worked(&row, 200.0).to_string(),
+        )
     };
     let unknown = json!({"id": "t9", "kind": "thinking", "at": 130.0, "seconds": null});
     for (steps, words) in [
@@ -395,9 +399,9 @@ fn thinking_alone_says_how_long_it_thought() {
     }
     // With a tool, or still at it, as ever.
     let (think, run) = (thought("t1", 103.0, 3.0), ran("c1", 104.0, "ok", Some(6.0)));
-    let worked = "Worked for 10s · 2 steps".to_owned();
+    let worked = "10s · 1 command".to_owned();
     assert_eq!(line(json!([think, run]), false), (false, worked));
-    let working = "Working for 1m 40s · 1 step".to_owned();
+    let working = "Working 1m 40s".to_owned();
     assert_eq!(line(json!([think]), true), (false, working));
 }
 
@@ -427,7 +431,7 @@ fn at_work_with_no_step_yet_a_line_says_so_at_the_end() {
     );
     assert_eq!(rows(&talk, true), ["you u1", "working"]);
     let live = talk.rows(true).pop().unwrap();
-    assert_eq!(talk.worked(&live, 103.0), "Working for 3s");
+    assert_eq!(talk.worked(&live, 103.0).to_string(), "Working 3s");
 }
 
 #[test]
@@ -439,13 +443,21 @@ fn steps_say_what_they_did_to_what_and_for_how_long() {
         let mut talk = Talk::default();
         talk.take(&Ask::Last, section(item, "A", None));
         let step = chat::step(&talk.items()[0], Some("/home/me/demo"), Some("/home/me")).unwrap();
+        // The whole of a file's path is for when it is opened.
+        let path = ["read", "edit"]
+            .contains(&action)
+            .then_some("~/demo/src/lib.rs");
+        assert_eq!(step.path.as_deref(), path);
         (step.verb, step.target, step.changed, step.right)
     };
     let none = || (Value::Null, Value::Null);
+    // Of a file its name; what else was given, from the agent's directory.
     let words = |verb: &str, changed, right: &str| {
+        let file = ["Read", "Edited"].contains(&verb);
+        let target = if file { "lib.rs" } else { "src/lib.rs" };
         (
             verb.to_owned(),
-            "src/lib.rs".to_owned(),
+            target.to_owned(),
             changed,
             right.to_owned(),
         )
@@ -514,6 +526,7 @@ fn older_rows_come_in_over_the_ones_on_show() {
         (0..0, 3)
     );
     // New at the end, the live steps each in a line of their own: only what is new comes in.
+    talk.began(Some(25.0));
     let before = talk.entries(true, &closed);
     talk.take(
         &Ask::After("A".into()),
@@ -566,10 +579,10 @@ fn an_open_rows_steps_each_have_a_line_of_their_own() {
     };
     let (closed, open) = (HashSet::new(), HashSet::from(["c3".to_owned()]));
     assert_eq!(lines(&talk, false, &closed), ["row.", "row.", "row."]);
-    // The steps of the turn it works on are always out.
+    // The last steps of the turn it works on are always out, with what it said last.
     assert_eq!(
         lines(&talk, true, &closed),
-        ["row.", "row.", "row", "step c4."]
+        ["row", "step c2", "step c3", "step a1", "step c4."]
     );
     assert_eq!(
         lines(&talk, false, &open),
@@ -846,4 +859,403 @@ fn an_opened_step_shows_its_changes_or_its_output() {
         shown(&command, json!({"output": null})),
         [".|No output to show."]
     );
+}
+
+fn edited(id: &str, at: f64, file: Option<&str>, status: &str, lines: (Value, Value)) -> Value {
+    json!({"id": id, "kind": "tool", "at": at, "tool": "Edit", "action": "edit", "target": file,
+        "truncated": false, "status": status, "seconds": 0.1, "added": lines.0, "removed": lines.1})
+}
+
+fn read(id: &str, at: f64, file: &str) -> Value {
+    json!({"id": id, "kind": "tool", "at": at, "tool": "Read", "action": "read", "target": file,
+        "truncated": false, "status": "ok", "seconds": 0.1, "added": null, "removed": null})
+}
+
+/// A call there is no more to say of than its name, as Codex's are while they run.
+fn called(id: &str, at: f64, tool: &str) -> Value {
+    json!({"id": id, "kind": "tool", "at": at, "tool": tool, "action": "other", "target": null,
+        "truncated": false, "status": "ok", "seconds": 1.0, "added": null, "removed": null})
+}
+
+fn talk(items: Value) -> Talk {
+    let mut talk = Talk::default();
+    after(&mut talk, items);
+    talk
+}
+
+/// The lines of the list in words: a row by its kind, what is under it by its id.
+fn lines(talk: &Talk, working: bool, open: &[&str]) -> Vec<String> {
+    let open = open.iter().map(|id| (*id).to_owned()).collect();
+    let entries = talk.entries(working, &open);
+    let mut rows = rows(talk, working).into_iter();
+    let line = |entry: &chat::Entry| match entry.step {
+        Some(at) => format!("- {}", talk.items()[at].id),
+        None => rows.next().unwrap(),
+    };
+    entries.iter().map(line).collect()
+}
+
+/// What the agent says on its way goes into the line of the turn's steps, opened in the order it
+/// was said; what it said last stays out.
+#[test]
+fn a_word_on_the_way_goes_in_with_the_steps() {
+    let talk = talk(json!([
+        user("u1", 100.0, "改成一页一页写。"),
+        said("a1", 101.0, "先写测试，确认它现在会失败。"),
+        ran("c1", 102.0, "failed", Some(3.0)),
+        said("a2", 106.0, "失败的原因对，开始改 `export()`。"),
+        ran("c2", 107.0, "ok", Some(5.0)),
+        said("a3", 113.0, "改好了。"),
+        user("u2", 200.0, "提交吧"),
+        ran("c3", 201.0, "ok", Some(1.0)),
+        said("a4", 203.0, "提交好了。"),
+    ]));
+    assert_eq!(
+        lines(&talk, false, &[]),
+        [
+            "you u1",
+            "worked a1 c1 a2 c2",
+            "agent a3",
+            "you u2",
+            "worked c3",
+            "agent a4"
+        ]
+    );
+    assert_eq!(
+        lines(&talk, false, &["c2"])[1..7],
+        [
+            "worked a1 c1 a2 c2",
+            "- a1",
+            "- c1",
+            "- a2",
+            "- c2",
+            "agent a3"
+        ]
+    );
+}
+
+/// An agent goes on by itself when something it left running ends: what it told the user before
+/// has steps after it then, and must stay.
+#[test]
+fn only_a_short_word_goes_in_with_the_steps() {
+    let long = "很".repeat(121);
+    let edge = "短".repeat(120);
+    for (text, stays) in [
+        (edge.as_str(), false),
+        ("看一下 `load_all()` 在哪里用。", false),
+        ("One line\nand the next.", false),
+        (long.as_str(), true),
+        ("改好了。\n\n还没提交。", true),
+        ("- 顺序一样\n- 内存小了", true),
+        ("这样写：\n\n```\nfor page in pages {}\n```", true),
+        ("```\ncargo test\n```", true),
+        ("| a | b |\n|-|-|\n| c | d |", true),
+        ("## 结论", true),
+    ] {
+        let talk = talk(json!([
+            user("u1", 100.0, "Go"),
+            ran("c1", 101.0, "ok", Some(1.0)),
+            said("a1", 103.0, text),
+            ran("c2", 104.0, "ok", Some(1.0)),
+            said("a2", 106.0, "完成。"),
+        ]));
+        let shown = lines(&talk, false, &[]);
+        let expected = match stays {
+            true => vec!["you u1", "worked c1", "agent a1", "worked c2", "agent a2"],
+            false => vec!["you u1", "worked c1 a1 c2", "agent a2"],
+        };
+        assert_eq!(shown, expected, "{text}");
+    }
+}
+
+/// Stopped before it said what came of it, the last thing it said stays out where it was said; in
+/// a turn that a long message cuts in two, a word before it goes in with the steps before.
+#[test]
+fn without_a_conclusion_the_last_word_stays_out() {
+    for event in ["interrupted", "error"] {
+        let talk = talk(json!([
+            user("u1", 100.0, "Go"),
+            said("a1", 101.0, "先看代码。"),
+            ran("c1", 102.0, "ok", Some(1.0)),
+            said("a2", 104.0, "找到了，开始改。"),
+            ran("c2", 105.0, "ok", Some(1.0)),
+            {"id": "e1", "kind": "event", "at": 107.0, "event": event, "text": null},
+        ]));
+        assert_eq!(
+            lines(&talk, false, &[]),
+            ["you u1", "worked a1 c1", "agent a2", "worked c2", "note e1"]
+        );
+    }
+    let talk = talk(json!([
+        user("u1", 100.0, "Go"),
+        ran("c1", 102.0, "ok", Some(1.0)),
+        said("a1", 104.0, "都看完了。"),
+        said("a2", 105.0, "一、原因\n\n二、办法"),
+        said("a3", 106.0, "开始改。"),
+        ran("c2", 107.0, "ok", Some(1.0)),
+        said("a4", 109.0, "好了。"),
+    ]));
+    assert_eq!(
+        lines(&talk, false, &[]),
+        [
+            "you u1",
+            "worked c1 a1",
+            "agent a2",
+            "worked a3 c2",
+            "agent a4"
+        ]
+    );
+}
+
+/// At work: the word it said last and its last three steps are out under the line, all of them
+/// once it is opened. A word is in the line once the next is said.
+#[test]
+fn at_work_the_last_word_and_three_steps_are_out() {
+    let mut talk = talk(json!([
+        user("u1", 100.0, "Go"),
+        said("a1", 101.0, "先看代码。"),
+        ran("c1", 102.0, "ok", Some(1.0)),
+        ran("c2", 103.0, "ok", Some(1.0)),
+        said("a2", 104.0, "开始改。"),
+        ran("c3", 105.0, "ok", Some(1.0)),
+    ]));
+    let row = "working a1 c1 c2 a2 c3";
+    assert_eq!(
+        lines(&talk, true, &[]),
+        ["you u1", row, "- c1", "- c2", "- a2", "- c3"]
+    );
+    assert_eq!(
+        lines(&talk, true, &["c1"]),
+        ["you u1", row, "- a1", "- c1", "- c2", "- a2", "- c3"]
+    );
+    after(
+        &mut talk,
+        json!([
+            ran("c4", 106.0, "ok", Some(1.0)),
+            ran("c5", 107.0, "running", None)
+        ]),
+    );
+    assert_eq!(
+        lines(&talk, true, &[])[2..],
+        ["- a2", "- c3", "- c4", "- c5"]
+    );
+    after(&mut talk, json!([said("a3", 120.0, "都好了。")]));
+    assert_eq!(
+        lines(&talk, true, &[])[2..],
+        ["- c3", "- c4", "- c5", "- a3"]
+    );
+    assert_eq!(
+        lines(&talk, false, &[]),
+        ["you u1", "worked a1 c1 c2 a2 c3 c4 c5", "agent a3"]
+    );
+    // Its next turn began, or something was sent and when it began is not known: what is there is
+    // over.
+    talk.began(Some(300.0));
+    assert_eq!(
+        lines(&talk, true, &[])[1..],
+        ["worked a1 c1 c2 a2 c3 c4 c5", "agent a3", "working"]
+    );
+    talk.began(None);
+    talk.send("And the docs");
+    assert_eq!(
+        lines(&talk, true, &[])[1..],
+        [
+            "worked a1 c1 c2 a2 c3 c4 c5",
+            "agent a3",
+            "sent And the docs",
+            "working"
+        ]
+    );
+}
+
+/// The numbers in a turn's line come from what its steps are, by their action and never by a
+/// tool's name; what cannot be told is left out.
+#[test]
+fn a_turns_line_says_what_was_done() {
+    let none = || (Value::Null, Value::Null);
+    let line = |steps: Value| {
+        let mut items = vec![user("u1", 100.0, "Go")];
+        items.extend(steps.as_array().unwrap().iter().cloned());
+        let talk = talk(Value::Array(items));
+        talk.worked(&talk.rows(false)[1], 1000.0).to_string()
+    };
+    // The same file twice is one, its lines added up; what was read is not said beside them.
+    assert_eq!(
+        line(json!([
+            read("r1", 101.0, "src/export.rs"),
+            edited(
+                "e1",
+                110.0,
+                Some("tests/export.rs"),
+                "ok",
+                (json!(41), json!(0))
+            ),
+            edited(
+                "e2",
+                120.0,
+                Some("src/export.rs"),
+                "ok",
+                (json!(10), json!(9))
+            ),
+            edited(
+                "e3",
+                130.0,
+                Some("src/export.rs"),
+                "ok",
+                (json!(8), json!(0))
+            ),
+            edited("e4", 140.0, Some("src/other.rs"), "failed", none()),
+            ran("c1", 150.0, "failed", Some(3.0)),
+            ran("c2", 347.0, "ok", Some(5.0)),
+        ])),
+        "4m 12s · 2 files +59 −9 · 2 commands"
+    );
+    assert_eq!(
+        line(json!([
+            read("r1", 101.0, "a.rs"),
+            read("r2", 102.0, "b.rs"),
+            read("r3", 103.0, "a.rs"),
+            ran("c1", 206.0, "ok", None),
+        ])),
+        "1m 46s · 2 files read · 1 command"
+    );
+    // Lines not given for one of them, or a file: neither is made up.
+    assert_eq!(
+        line(json!([
+            edited("e1", 101.0, Some("a.rs"), "ok", (json!(1), json!(1))),
+            edited("e2", 102.9, Some("b.rs"), "ok", none())
+        ])),
+        "3s · 2 files"
+    );
+    assert_eq!(
+        line(json!([
+            edited("e1", 101.0, None, "ok", (json!(1), json!(1))),
+            ran("c1", 103.0, "ok", Some(0.2))
+        ])),
+        "3s · 1 command"
+    );
+    // Calls with nothing to tell of them are no commands; alone, they are steps.
+    assert_eq!(
+        line(json!([
+            called("x1", 101.0, "exec"),
+            ran("c1", 103.0, "ok", Some(1.0)),
+            called("x2", 105.0, "wait"),
+        ])),
+        "6s · 1 command"
+    );
+    // Nor is thinking that was no time, or nobody knows how long.
+    let unknown = json!({"id": "t2", "kind": "thinking", "at": 102.0, "seconds": null});
+    assert_eq!(
+        line(json!([
+            thought("t1", 101.0, 0.4),
+            unknown,
+            called("x1", 103.0, "exec"),
+            thought("t3", 108.0, 4.0),
+            called("x2", 109.0, "wait"),
+        ])),
+        "10s · 3 steps"
+    );
+}
+
+/// An item can become another under its id: a call that ended turns into the command it was, and
+/// that into one that failed. The line and what is under it are of what it is now.
+#[test]
+fn the_numbers_follow_a_step_that_becomes_another() {
+    let mut talk = talk(json!([
+        user("u1", 100.0, "Go"),
+        called("x1", 101.0, "exec"),
+        called("x2", 102.0, "exec"),
+        said("a1", 104.0, "Done."),
+    ]));
+    let line = |talk: &Talk| talk.worked(&talk.rows(false)[1], 1000.0).to_string();
+    assert_eq!(line(&talk), "3s · 2 steps");
+    after(&mut talk, json!([ran("x1", 101.0, "ok", Some(1.0))]));
+    assert_eq!(line(&talk), "3s · 1 command");
+    let lines = (json!(3), json!(1));
+    after(
+        &mut talk,
+        json!([
+            ran("x1", 101.0, "failed", Some(1.0)),
+            edited("x2", 102.0, Some("a.rs"), "ok", lines)
+        ]),
+    );
+    assert_eq!(line(&talk), "2s · 1 file +3 −1 · 1 command");
+    after(
+        &mut talk,
+        json!([edited(
+            "x2",
+            102.0,
+            Some("a.rs"),
+            "failed",
+            (Value::Null, Value::Null)
+        )]),
+    );
+    assert_eq!(line(&talk), "2s · 1 command");
+    assert_eq!(rows(&talk, false), ["you u1", "worked x1 x2", "agent a1"]);
+}
+
+/// Thinking that was no time, or nobody knows how long, is not among the opened steps.
+#[test]
+fn thinking_of_no_time_is_not_listed() {
+    let unknown = json!({"id": "t2", "kind": "thinking", "at": 102.0, "seconds": null});
+    let talk = talk(json!([
+        user("u1", 100.0, "Go"),
+        thought("t1", 101.0, 0.4),
+        ran("c1", 102.0, "ok", Some(1.0)),
+        unknown,
+        thought("t3", 108.0, 4.0),
+        said("a1", 109.0, "Done."),
+    ]));
+    assert_eq!(
+        lines(&talk, false, &["c1"]),
+        ["you u1", "worked t1 c1 t2 t3", "- c1", "- t3", "agent a1"]
+    );
+}
+
+/// The time is written between two turns half an hour apart or more, counted from the end of the
+/// one before.
+#[test]
+fn a_long_pause_between_two_turns_has_the_time_in_it() {
+    let talk = talk(json!([
+        user("u1", 1000.0, "First"),
+        ran("c1", 1010.0, "ok", Some(600.0)),
+        said("a1", 1620.0, "Done."),
+        user("u2", 3419.0, "Soon"),
+        said("a2", 3420.0, "Yes."),
+        user("u3", 5220.0, "Later"),
+    ]));
+    assert_eq!(
+        rows(&talk, false),
+        [
+            "you u1",
+            "worked c1",
+            "agent a1",
+            "you u2",
+            "agent a2",
+            "time",
+            "you u3"
+        ]
+    );
+}
+
+/// The chats' width is one for all, kept in the layout file; a file from before has none.
+#[test]
+fn the_chats_width_is_saved_with_the_layout() {
+    let temp = common::tempdir();
+    let path = temp.path().join("layout.json");
+    let (workspace, _) = Workspace::new(Shown::Agent("demo/main".into()));
+    let layout = Layout::of(&workspace, |_| Content::Empty);
+    let (mut store, _) = Store::open(Some(path.clone()));
+    store.save(&layout);
+    let read = || -> Value { serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap() };
+    let mut file = read();
+    assert!(file.get("chat_width").is_none(), "none was set");
+    file["chat_width"] = json!(860.0);
+    std::fs::write(&path, file.to_string()).unwrap();
+    let (mut store, saved) = Store::open(Some(path.clone()));
+    assert!(store.problem().is_none());
+    let mut saved = saved.unwrap();
+    saved.sidebar_collapsed = true;
+    store.save(&saved);
+    assert_eq!(read()["chat_width"], json!(860.0));
 }

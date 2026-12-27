@@ -31,6 +31,8 @@ pub(super) struct Chats {
     sent: HashMap<Who, inbox::Sent>,
     /// Tells the chats how things stand, once there has been one.
     beat: Option<Task<()>>,
+    /// How wide what is said is in all of them, where it was dragged; saved with the layout.
+    pub(super) width: Option<f32>,
 }
 
 impl Chats {
@@ -38,6 +40,7 @@ impl Chats {
     pub(super) fn of(saved: Option<&Layout>) -> Self {
         Chats {
             chosen: saved.map(|saved| saved.chats.clone()).unwrap_or_default(),
+            width: saved.and_then(|saved| saved.chat_width),
             ..Chats::default()
         }
     }
@@ -60,6 +63,15 @@ impl PaddockWindow {
         let who = self.chat_who(pane)?;
         let chosen = self.chats.chosen.contains(&who);
         self.chats.views.get(&who).filter(|_| chosen).cloned()
+    }
+
+    /// The ground of `pane`'s panel and of the tab joined to it: its terminal's, or while it shows
+    /// its chat that one's.
+    pub(super) fn pane_ground(&self, pane: PaneId) -> Hsla {
+        match self.chat_in(pane) {
+            Some(_) => chat_view::ground(&self.theme),
+            None => hsla(self.theme.terminal().background, 1.0),
+        }
     }
 
     /// What has the keyboard in `pane`: its chat while it shows it, so that nothing typed there
@@ -147,8 +159,8 @@ impl PaddockWindow {
                 remote: self.remote().cloned(),
             };
             let (theme, mono) = (self.theme.clone(), mono_font(&self.template));
-            let name = who.1.clone();
-            let chat = cx.new(|cx| ChatView::new(name, client, theme, mono, cx));
+            let (name, width) = (who.1.clone(), self.chats.width);
+            let chat = cx.new(|cx| ChatView::new(name, client, theme, mono, width, cx));
             let of = who.clone();
             cx.subscribe_in(
                 &chat,
@@ -159,6 +171,7 @@ impl PaddockWindow {
                         this.send_from_chat(&of, *number, text.clone(), window, cx)
                     }
                     ChatEvent::Stop => this.stop_from_chat(&of, window, cx),
+                    ChatEvent::Width(width) => this.widen_chats(*width, cx),
                 },
             )
             .detach();
@@ -181,6 +194,15 @@ impl PaddockWindow {
                 }
             }
         }));
+    }
+
+    /// The width was dragged in one chat: it is every one's, and saved.
+    fn widen_chats(&mut self, width: Option<f32>, cx: &mut Context<Self>) {
+        self.chats.width = width;
+        for chat in self.chats.views.values() {
+            chat.update(cx, |chat, cx| chat.set_width(width, cx));
+        }
+        self.save_layout(cx);
     }
 
     /// `Open Terminal` in `who`'s chat.
@@ -274,7 +296,7 @@ impl PaddockWindow {
                 .filter(|_| status == Some(Status::Waiting))
                 .and_then(overview::asked),
             typed: agent.and_then(|agent| agent.last_human_input),
-            model: model.join(" · "),
+            model: model.join(" "),
             branch: git.and_then(|git| match &git.head {
                 Head::Branch(branch) => Some(branch.clone()),
                 _ => None,
@@ -1105,16 +1127,13 @@ esac
         if !at_home("what_was_said_keeps_its_lines") {
             return;
         }
-        let said = |id: &str, text: &str| json!({"id": id, "kind": "assistant", "at": now(), "text": text, "truncated": false});
-        let mut last = part(0..0, None);
-        last["items"] = json!([
+        conversation(json!([
             user("u1", "First\n\n    then"),
             said("a1", "one two"),
             user("u2", "\n\n\nFirst\n\n    then\n\n"),
             json!({"id": "t1", "kind": "thinking", "at": now(), "seconds": 12.0}),
             said("m59", "one\ntwo\n**three** four"),
-        ]);
-        std::fs::write(home("last"), last.to_string()).unwrap();
+        ]));
         let (_root, cx) = chatting(cx);
         let copied = |what: &'static str, cx: &mut VisualTestContext| {
             clicks(what, 3, cx);
@@ -1237,5 +1256,156 @@ esac
         until(cx, "unsupported", |cx| there(cx, "chat-none"));
         click(cx, "chat-terminal");
         assert!(!there(cx, "chat"));
+    }
+
+    fn said(id: &str, text: &str) -> Value {
+        json!({"id": id, "kind": "assistant", "at": now(), "text": text, "truncated": false})
+    }
+
+    fn ran(id: &str) -> Value {
+        json!({"id": id, "kind": "tool", "at": now(), "tool": "Bash", "action": "run",
+            "target": "cargo test", "truncated": false, "status": "ok", "seconds": 3.0,
+            "added": null, "removed": null})
+    }
+
+    /// The conversation has `items` alone; the last of them has to be `m59`.
+    fn conversation(items: Value) {
+        let mut last = part(0..0, None);
+        last["items"] = items;
+        std::fs::write(home("last"), last.to_string()).unwrap();
+    }
+
+    /// Something long the user said is cut to a few lines until it is opened, and copied whole
+    /// either way; what has eight lines is not.
+    #[gpui::test]
+    fn a_long_message_is_cut_short_until_it_is_opened(cx: &mut gpui::TestAppContext) {
+        if !at_home("a_long_message_is_cut_short_until_it_is_opened") {
+            return;
+        }
+        let lines = |count: usize| -> String {
+            let lines = (1..=count).map(|n| format!("line {n} of what was pasted"));
+            lines.collect::<Vec<_>>().join("\n")
+        };
+        conversation(json!([
+            user("u1", &lines(8)),
+            user("u2", &lines(23)),
+            said("m59", "Done.")
+        ]));
+        let (_root, cx) = chatting(cx);
+        let tall = |what: &'static str, cx: &mut VisualTestContext| {
+            cx.debug_bounds(what).expect(what).size.height
+        };
+        assert!(!there(cx, "chat-more-u1"), "eight lines are shown");
+        assert!(there(cx, "chat-more-u2"));
+        let cut = tall("chat-u2", cx);
+        assert!(cut < tall("chat-u1", cx), "{cut:?}");
+        clicks("chat-u2", 3, cx);
+        cx.simulate_keystrokes("cmd-c");
+        let copied = cx.read_from_clipboard().and_then(|item| item.text());
+        assert_eq!(copied, Some(lines(23)));
+        click(cx, "chat-more-u2");
+        assert!(tall("chat-u2", cx) > cut * 3.0);
+        click(cx, "chat-latest");
+        click(cx, "chat-more-u2");
+        assert_eq!(tall("chat-u2", cx), cut);
+    }
+
+    /// A word in the line of a turn's steps is neither on show nor copied, until it is found: the
+    /// line opens.
+    #[gpui::test]
+    fn a_word_that_is_folded_away_comes_out_when_it_is_found(cx: &mut gpui::TestAppContext) {
+        if !at_home("a_word_that_is_folded_away_comes_out_when_it_is_found") {
+            return;
+        }
+        conversation(json!([
+            user("u1", "Look into it"),
+            said("a1", "See where the needle is."),
+            ran("c1"),
+            said("m59", "Done with it."),
+        ]));
+        let (_root, cx) = chatting(cx);
+        assert!(!there(cx, "chat-a1") && there(cx, "chat-steps"));
+        // From one end to the other.
+        let from = cx.debug_bounds("chat-u1").unwrap();
+        let to = cx.debug_bounds("chat-m59").unwrap();
+        let (button, none) = (gpui::MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_down(from.origin, button, none);
+        cx.simulate_mouse_move(to.bottom_right(), Some(button), none);
+        cx.simulate_mouse_up(to.bottom_right(), button, none);
+        cx.simulate_keystrokes("cmd-c");
+        let copied = cx.read_from_clipboard().and_then(|item| item.text());
+        assert_eq!(copied.as_deref(), Some("Look into it\n\nDone with it."));
+        cx.simulate_keystrokes("cmd-f");
+        cx.simulate_input("needle");
+        assert!(!there(cx, "chat-a1"));
+        cx.simulate_keystrokes("enter");
+        assert!(there(cx, "chat-a1") && there(cx, "chat-step-c1"));
+    }
+
+    /// The width is dragged at either side, kept with the layout, and given back by a double
+    /// click; in a pane without the room for it the chat is as wide as goes, and it stays set.
+    #[gpui::test]
+    fn the_width_that_was_dragged_stays(cx: &mut gpui::TestAppContext) {
+        if !at_home("the_width_that_was_dragged_stays") {
+            return;
+        }
+        let file = || Store::open(Some(home("layout.json")));
+        let kept = || -> Value {
+            let file: Value = serde_json::from_str(&written("layout.json")).unwrap();
+            file["chat_width"].clone()
+        };
+        let wide = |cx: &mut VisualTestContext| {
+            f32::from(cx.debug_bounds("chat-m59").expect("read").size.width)
+        };
+        let (root, vcx) = open(file(), cx);
+        vcx.simulate_resize(size(px(1600.0), px(800.0)));
+        pane(&root, vcx);
+        turn_to(&root, true, vcx);
+        until(vcx, "read", |cx| there(cx, "chat-m59"));
+        assert_eq!(wide(vcx), 720.0);
+        assert_eq!(kept(), Value::Null);
+        let (button, none) = (gpui::MouseButton::Left, Modifiers::default());
+        let drag = |side: &'static str, by: f32, cx: &mut VisualTestContext| {
+            let from = cx.debug_bounds(side).expect(side).center();
+            cx.simulate_mouse_down(from, button, none);
+            for part in [0.5, 1.0] {
+                let to = from + point(px(by * part), px(0.0));
+                cx.simulate_mouse_move(to, Some(button), none);
+            }
+            cx.simulate_mouse_up(from + point(px(by), px(0.0)), button, none);
+            cx.run_until_parked();
+        };
+        drag("chat-grip-right", 70.0, vcx);
+        assert_eq!(wide(vcx), 860.0, "as much at the other side");
+        assert_eq!(kept(), json!(860.0));
+        drag("chat-grip-left", 400.0, vcx);
+        assert_eq!(wide(vcx), 480.0, "no less");
+        drag("chat-grip-left", -190.0, vcx);
+        assert_eq!(kept(), json!(860.0));
+        // Pressed and let go, it stays; so it does in a pane too small for it.
+        drag("chat-grip-left", 0.0, vcx);
+        vcx.simulate_resize(size(px(1000.0), px(800.0)));
+        vcx.run_until_parked();
+        let pane = f32::from(vcx.debug_bounds("chat").unwrap().size.width);
+        assert_eq!(wide(vcx), pane - 96.0);
+        assert_eq!(kept(), json!(860.0));
+
+        let (_root, cx) = open(file(), cx);
+        cx.simulate_resize(size(px(1600.0), px(800.0)));
+        until(cx, "read", |cx| there(cx, "chat-m59"));
+        assert_eq!(wide(cx), 860.0);
+        let at = cx.debug_bounds("chat-grip-right").unwrap().center();
+        for click_count in 1..=2 {
+            cx.simulate_event(gpui::MouseDownEvent {
+                button,
+                position: at,
+                modifiers: none,
+                click_count,
+                first_mouse: false,
+            });
+            cx.simulate_mouse_up(at, button, none);
+        }
+        assert_eq!(wide(cx), 720.0);
+        assert_eq!(kept(), Value::Null);
     }
 }

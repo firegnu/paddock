@@ -1,5 +1,5 @@
 //! The active tab joined to the pane's panel under it (P5-165): it grows down from its capsule's
-//! top to the panel's top edge in the terminal's ground, its top corners rounded and a small curve
+//! top to the panel's top edge in the panel's ground, its top corners rounded and a small curve
 //! out at either side of its foot meeting that edge. The panel's rim goes up round it, left open
 //! where the two meet; its status colour or the working light runs along that outline instead.
 //! Where no one panel lies under the whole of it (over a seam, over the right sidebar, over
@@ -307,15 +307,19 @@ impl PaddockWindow {
     pub(super) fn tab_ground(&self, look: TabLook, ui: &UiFont) -> AnyElement {
         let spots = self.spots.clone();
         let joint = self.joint.clone();
+        let panes = self.workspace.tab().panes().into_iter();
+        let grounds: HashMap<PaneId, Hsla> =
+            panes.map(|pane| (pane, self.pane_ground(pane))).collect();
         let terminal = hsla(self.theme.terminal().background, 1.0);
         let scale = ui.scale(1.0);
         let ground = move |phase: f32| {
-            let (spots, joint) = (spots.clone(), joint.clone());
+            let (spots, joint, grounds) = (spots.clone(), joint.clone(), grounds.clone());
             canvas(
                 |_, _, _| {},
                 move |_, _, window, _| {
                     if let Some(joint) = joint.get() {
-                        paint_ground(&joint.shape, terminal.opacity(joint.shown), window);
+                        let ground = grounds.get(&joint.pane).copied().unwrap_or(terminal);
+                        paint_ground(&joint.shape, ground.opacity(joint.shown), window);
                         return;
                     }
                     let Some(inside) = spots.borrow().get(&Spot::ActiveTab).copied() else {

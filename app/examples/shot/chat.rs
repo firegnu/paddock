@@ -17,6 +17,8 @@ pub enum Scene {
     Typing,
     /// Something not sent is in its terminal: it goes along.
     Merged,
+    /// The user pasted a lot.
+    Long,
 }
 
 impl Scene {
@@ -29,6 +31,7 @@ impl Scene {
             "unsupported" => Scene::Unsupported,
             "typing" => Scene::Typing,
             "merged" => Scene::Merged,
+            "long" => Scene::Long,
             other => bail!("--chat takes no {other}"),
         })
     }
@@ -108,6 +111,12 @@ impl Told {
         let more = json!({"tool": tool, "action": action, "target": target, "truncated": false,
             "status": status, "seconds": seconds, "added": null, "removed": null});
         self.add(ago, "tool", more)
+    }
+
+    /// A call that says no more than its tool's name, as many of Codex's are.
+    fn bare(&mut self, ago: f64, tool: &str) -> &mut Self {
+        self.tool(ago, tool, "", Some(0.1))
+            .with("target", Value::Null)
     }
 
     /// Of the last one.
@@ -209,6 +218,7 @@ pub fn write(scene: Scene, home: &Path, cwd: &Path, now: f64) -> Result<()> {
         3600.0,
         "导出大表的时候内存会涨到几个 G，先查一下为什么，别急着改。",
     );
+    told.agent(3595.0, "先看导出这块的代码。");
     told.tool(
         3590.0,
         "Read",
@@ -216,6 +226,10 @@ pub fn write(scene: Scene, home: &Path, cwd: &Path, now: f64) -> Result<()> {
         Some(0.1),
     );
     told.tool(3580.0, "Bash", "rg \"load_all\" src", Some(0.1));
+    told.bare(3578.0, "exec");
+    let becomes = told.items.len() - 1;
+    told.bare(3576.0, "wait");
+    told.agent(3575.0, "找到了，再确认一下存储层有没有按页读的入口。");
     told.tool(3570.0, "Task", "Find every caller of export", Some(48.0));
     details.push((told.id(), json!({"input": text(&json!({"description": "Find every caller of export",
         "prompt": "Look for every place that calls export() and say what it does with it.\nChange nothing."}).to_string()),
@@ -226,31 +240,44 @@ pub fn write(scene: Scene, home: &Path, cwd: &Path, now: f64) -> Result<()> {
         &format!("{}/src/store/page.rs", cwd.display()),
         Some(0.1),
     );
-    told.agent(3490.0, "原因在 `export()`：它先用 `load_all()` 把整张表读进内存，拼成一个大字符串，再一次写出去。表有多大，内存就涨多少，而且同时留着两份。\n\n存储层本来就有按页读的 `pages()`，导出没用上。");
-    told.add(700.0, "event", json!({"event": "compacted", "text": null}));
+    told.agent(3490.0, "原因在 `export()`：它先用 `load_all()` 把整张表读进内存，拼成一个大字符串，再一次写出去。表有多大，内存就涨多少，而且同时留着两份。\n\n| 行数 | 表的大小 | 内存最高 | 说明 |\n|---|---|---|---|\n| 10 万 | 52 MB | 108 MB | 平时用的样例 |\n| 200 万 | 1.0 GB | 2.1 GB | 导出时会换页 |\n\n存储层本来就有按页读的 `pages()`，导出没用上。");
+    told.add(3400.0, "event", json!({"event": "compacted", "text": null}));
     told.user(600.0, "改成一页一页写，顺序不能变，补一个测试。")
         .with("images", json!(1));
     told.thought(590.0, 12.0);
+    told.agent(585.0, "先写测试，确认它现在会失败。");
     told.tool(
         570.0,
-        "Edit",
-        &format!("{}/src/export.rs", cwd.display()),
-        Some(0.1),
-    );
-    told.with("added", json!(18)).with("removed", json!(9));
-    details.push((
-        told.id(),
-        json!({"changes": [{"file": "src/export.rs", "old": text(OLD), "new": text(NEW)}]}),
-    ));
-    told.tool(
-        540.0,
         "Edit",
         &format!("{}/tests/export.rs", cwd.display()),
         Some(0.1),
     );
     told.with("added", json!(41)).with("removed", json!(0));
-    told.tool(500.0, "Bash", "cargo test export", Some(3.2))
+    told.tool(560.0, "Bash", "cargo test export", Some(3.2))
         .with("status", json!("failed"));
+    // Too long to go in with the steps; its lines come to end at a comma or a bracket.
+    told.agent(550.0, "失败的原因和预想的一样：旧的写法先把所有行拼在一起，测试里限了内存，所以在第二页就停下了。接下来改 `export()`（只动这一个函数），每读一页就写一页，写完就放掉；顺序由 `pages()` 保证，不用另外排。改完先跑这一个测试，再跑全部的，两份输出要一个字节都不差。");
+    told.tool(
+        540.0,
+        "Edit",
+        &format!("{}/src/export.rs", cwd.display()),
+        Some(0.1),
+    );
+    told.with("added", json!(15)).with("removed", json!(8));
+    details.push((
+        told.id(),
+        json!({"changes": [{"file": "src/export.rs", "old": text(OLD), "new": text(NEW)}]}),
+    ));
+    // The same file again: one file, its lines in all.
+    told.tool(
+        520.0,
+        "Edit",
+        &format!("{}/src/export.rs", cwd.display()),
+        Some(0.1),
+    );
+    told.with("added", json!(3)).with("removed", json!(1));
+    told.bare(515.0, "wait");
+    told.agent(480.0, "最后一页少了一行，看看是不是没写满就退出了。");
     told.tool(
         470.0,
         "Edit",
@@ -268,7 +295,7 @@ pub fn write(scene: Scene, home: &Path, cwd: &Path, now: f64) -> Result<()> {
     ));
     told.tool(400.0, "Bash", "cargo test export", Some(5.1));
     details.push((told.id(), json!({"input": text(&json!({"command": "cargo test export"}).to_string()), "output": text(OUTPUT)})));
-    told.agent(348.0, "改好了，现在一次只留 1000 行在内存里。\n\n- 顺序和原来一样，新测试会对比前后两份输出。\n- 第一次测试没过：最后一页不满时少写了一行，已经在 `page.rs` 里修了。\n\n我用 200 万行的样例试了一次，内存最高 38 MB，原来是 2.1 GB。");
+    told.agent(348.0, "改好了，现在一次只留 1000 行在内存里。\n\n- **顺序**：和原来一样，新测试会对比前后两份输出。\n- **内存**：200 万行的样例最高 38 MB，原来是 2.1 GB。\n- **最后一页**：不满一页时少写了一行，已经在 `page.rs` 里修了。\n\n```rust\nfor page in self.pages(1000) {\n    render_into(&page?, out)?;\n}\n```\n\n要提交的话说一声。");
     match scene {
         // As it comes when several lines were pasted, thinking alone, and an answer in lines.
         Scene::Idle => {
@@ -278,8 +305,16 @@ pub fn write(scene: Scene, home: &Path, cwd: &Path, now: f64) -> Result<()> {
         }
         Scene::Working => {
             told.user(68.0, "可以。再加一个进度条，每一页更新一次。");
+            told.agent(66.0, "先看一眼现在的参数。");
             told.tool(
                 60.0,
+                "Read",
+                &format!("{}/src/args.rs", cwd.display()),
+                Some(0.1),
+            );
+            told.agent(50.0, "先看命令行那边怎么接，再写进度条。");
+            told.tool(
+                45.0,
                 "Read",
                 &format!("{}/src/cli.rs", cwd.display()),
                 Some(0.1),
@@ -292,6 +327,40 @@ pub fn write(scene: Scene, home: &Path, cwd: &Path, now: f64) -> Result<()> {
             );
             told.with("added", json!(52)).with("removed", json!(0));
             told.tool(8.0, "Bash", "cargo test progress", None);
+            // What was done in the first turn turns out to be a command, and one that failed.
+            let mut changed = told.items[becomes].clone();
+            for (name, value) in [
+                ("tool", "Bash"),
+                ("action", "run"),
+                ("target", "cargo tree -i csv"),
+                ("status", "failed"),
+            ] {
+                changed[name] = json!(value);
+            }
+            put("after-0", section(&[changed], "end", None))?;
+        }
+        Scene::Long => {
+            let tests = [
+                "empty … ok",
+                "streams_pages … ok",
+                "keeps_order … ok",
+                "last_page_is_short … ok",
+                "unicode_names … FAILED",
+                "quotes_are_escaped … ok",
+                "wide_rows … ok",
+                "closes_on_error … ok",
+                "resumes … ok",
+                "two_at_once … ok",
+            ];
+            let tests = tests.map(|test| format!("test export::{test}")).join("\n");
+            told.user(341.0, &format!("测试那边报了这些，你看看：\n{tests}"));
+            told.tool(
+                330.0,
+                "Read",
+                &format!("{}/tests/export.rs", cwd.display()),
+                Some(0.1),
+            );
+            told.agent(300.0, "只有 `unicode_names` 没过，和这次改动无关：样例文件在 macOS 上换了一种编码写法。\n\n要不要顺手修，你定。");
         }
         Scene::Asking => {
             told.user(68.0, "可以。再加一个进度条，每一页更新一次。");

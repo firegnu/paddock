@@ -116,6 +116,10 @@ pub struct Layout {
     /// from before read as they did.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub chats: BTreeSet<(Option<String>, String)>,
+    /// How wide what is said is in every chat, in points at the base interface size (DESIGN §13
+    /// P5-237); left out while nobody set it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_width: Option<f32>,
 }
 
 /// Another machine's tabs and panes as saved, and its sidebar's folded groups.
@@ -157,6 +161,7 @@ impl Board {
             window_size: WindowSize::default(),
             machines: BTreeMap::new(),
             chats: BTreeSet::new(),
+            chat_width: None,
         }
     }
 
@@ -300,6 +305,7 @@ impl Layout {
             window_size: WindowSize::default(),
             machines: BTreeMap::new(),
             chats: BTreeSet::new(),
+            chat_width: None,
         }
     }
 

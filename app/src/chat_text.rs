@@ -3,11 +3,12 @@
 //! the place in its words rather than by where it is on screen.
 use crate::{
     chat::{Line, Tone},
+    chat_words::{Folded, Words},
     markdown::{self, Block},
 };
 use gpui::{
-    App, Bounds, Canvas, Font, Hsla, Pixels, Point, ShapedLine, Styled, StyledText, TextAlign,
-    TextLayout, TextRun, Window, canvas, div, fill, point, prelude::*, px, size,
+    App, Bounds, Canvas, Font, Hsla, Pixels, Point, ShapedLine, Styled, TextAlign, TextRun, Window,
+    canvas, fill, point, px, size,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -138,8 +139,7 @@ impl Selection {
     }
 }
 
-/// A message's words in the order `markdown_view::blocks_by` asks for them, each with what follows
-/// it when copied: a tab between a table's cells, else a line break.
+/// A message's words in the order `chat_draw.rs` draws them, each with what follows it when copied: a tab between a table's cells, else a line break.
 pub fn pieces(blocks: &[Block]) -> Vec<(String, char)> {
     let words = |spans: &[markdown::Span]| -> String {
         spans.iter().map(|span| span.text.as_str()).collect()
@@ -178,7 +178,7 @@ pub fn word(text: &str, at: usize) -> Range<usize> {
 type End<'a> = (usize, &'a Spot);
 
 enum Shape {
-    Words(TextLayout),
+    Words(Rc<Folded>),
     /// One line, from its left end.
     Line(Box<ShapedLine>, Point<Pixels>),
 }
@@ -214,9 +214,7 @@ impl Drawn {
             far(a).partial_cmp(&far(b)).unwrap_or(Ordering::Equal)
         })?;
         let at = match &piece.shape {
-            Shape::Words(layout) => match layout.index_for_position(position) {
-                Ok(at) | Err(at) => at,
-            },
+            Shape::Words(folded) => folded.at(position - piece.bounds.origin),
             Shape::Line(line, origin) => line.closest_index_for_x(position.x - origin.x),
         };
         Some(Spot {
@@ -227,23 +225,16 @@ impl Drawn {
     }
 
     /// `words`, found by the mouse as `item`'s piece `piece`.
-    pub fn words(&self, item: &str, piece: usize, words: StyledText) -> gpui::Div {
-        let (drawn, layout, item) = (self.clone(), words.layout().clone(), item.to_owned());
-        div().relative().child(words).child(
-            canvas(
-                |_, _, _| (),
-                move |_, _, _, _| {
-                    drawn.0.borrow_mut().push(Piece {
-                        item,
-                        piece,
-                        bounds: layout.bounds(),
-                        shape: Shape::Words(layout),
-                    })
-                },
-            )
-            .absolute()
-            .size_full(),
-        )
+    pub fn words(&self, item: &str, piece: usize, words: Words) -> Words {
+        let (drawn, item) = (self.clone(), item.to_owned());
+        words.told(move |folded, bounds| {
+            drawn.0.borrow_mut().push(Piece {
+                item,
+                piece,
+                bounds,
+                shape: Shape::Words(folded),
+            })
+        })
     }
 }
 

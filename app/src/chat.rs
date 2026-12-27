@@ -1,12 +1,14 @@
 //! A chat with an agent (DESIGN §13 P5-230), the part that needs no window: the conversation put
 //! together from the sections `corral transcript` gives (ranch R71), the rows it is shown in, the
-//! steps between two messages folded into one line, and what each step and line says.
-//! `chat_view.rs` draws it. What was said is held in memory alone: never logged, never kept on disk.
-use crate::card::how_long;
+//! steps of a turn and the short words on its way folded into one line (P5-237), and what each step
+//! and line says. `chat_view.rs` draws it. What was said is held in memory alone: never logged,
+//! never kept on disk.
+use crate::{card::how_long, markdown};
 use serde::Deserialize;
 use serde_json::Value;
 use std::{
     collections::{HashMap, HashSet},
+    fmt,
     ops::Range,
 };
 
@@ -133,7 +135,50 @@ impl Item {
     fn step(&self) -> bool {
         matches!(self.what, What::Thinking { .. } | What::Tool { .. })
     }
+
+    /// A step there is something to say of: not thinking that was no time, or nobody knows how
+    /// long.
+    fn counts(&self) -> bool {
+        match self.what {
+            What::Thinking { seconds } => seconds.is_some_and(|seconds| seconds >= 1.0),
+            _ => self.step(),
+        }
+    }
+
+    fn said(&self) -> bool {
+        matches!(self.what, What::Assistant { .. })
+    }
+
+    /// Something short the agent said, one paragraph: on its way to what it says in the end, it
+    /// goes in with the steps.
+    fn brief(&self) -> bool {
+        let What::Assistant {
+            text,
+            truncated: false,
+        } = &self.what
+        else {
+            return false;
+        };
+        let text = text.trim();
+        text.chars().nth(BRIEF).is_none()
+            && matches!(markdown::blocks(text)[..], [markdown::Block::Paragraph(_)])
+    }
+
+    /// When it was over.
+    fn ended(&self) -> Option<f64> {
+        match self.what {
+            What::Tool { seconds, .. } => Some(self.at? + seconds.unwrap_or(0.0)),
+            _ => self.at,
+        }
+    }
 }
+
+/// The most letters of what is said short.
+const BRIEF: usize = 120;
+/// The steps out under the line of a turn that goes on.
+const OUT: usize = 3;
+/// Between two turns this far apart the time is written, in seconds.
+const APART: f64 = 1800.0;
 
 /// A part of a conversation, the oldest first, as corral answered.
 #[derive(Clone, Debug, Default)]
@@ -223,11 +268,14 @@ pub struct Took {
 pub enum Kind {
     You,
     Agent,
-    /// The steps between two messages, in one line; `live` for the last ones while it works.
+    /// The steps of a turn and the short words between them, in one line; `live` for those of the
+    /// turn it works on.
     Steps {
         live: bool,
     },
     Command,
+    /// The time, over the first thing in a turn long after the one before.
+    Time,
     /// Something that happened, in one faint line.
     Note,
     /// What was sent from here and is not in the conversation yet, by its place in [`Talk::sent`].
@@ -235,20 +283,20 @@ pub enum Kind {
 }
 
 /// A row on show, and the items in it, by their places in [`Talk::items`]; none for the line that
-/// says the agent works before its first step.
+/// says the agent works before its first step, nor for a time, which is over the item it is at.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Row {
     pub kind: Kind,
     pub items: Range<usize>,
 }
 
-/// A line of the list the conversation is shown in: a row's own, or one of its steps' under it
-/// while the row is open. Each step has its own, so that of a long turn only those in view are
-/// drawn.
+/// A line of the list the conversation is shown in: a row's own, or that of a step or a word in it
+/// while the row is open. Each has its own, so that of a long turn only those in view are drawn.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Entry {
     pub row: Row,
-    /// The step's place in [`Talk::items`]; none for the row's own line.
+    /// The place of the step, or of the word between them, in [`Talk::items`]; none for the row's
+    /// own line.
     pub step: Option<usize>,
     /// The last line of its row.
     pub last: bool,
@@ -260,7 +308,10 @@ impl Entry {
     /// Whether it is the same line, whatever was read before, after or into it: steps go on in
     /// the same row at either end.
     pub fn same(&self, other: &Entry) -> bool {
+        // A word said on the way stood alone until a step came after it.
+        let steps = |entry: &Entry| matches!(entry.row.kind, Kind::Steps { .. });
         self.step.is_some() == other.step.is_some()
+            && steps(self) == steps(other)
             && (self.ends.0 == other.ends.0 || self.ends.1 == other.ends.1)
     }
 
@@ -288,14 +339,64 @@ pub struct Jump {
     pub at: Option<f64>,
 }
 
+/// What the line of a row of steps says.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Worked {
+    /// How long it took; empty when that is not known and there is more to say.
+    pub time: String,
+    pub did: Vec<Did>,
+}
+
+/// A number in that line, of what can be told from the steps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Did {
+    /// The files changed, and the lines added and removed in them.
+    Changed(usize, Option<(u64, u64)>),
+    Read(usize),
+    Commands(usize),
+    Steps(usize),
+}
+
+impl Did {
+    /// In words, without the lines.
+    pub fn words(self) -> String {
+        let of = |count: usize, one: &str| match count {
+            1 => format!("1 {one}"),
+            _ => format!("{count} {one}s"),
+        };
+        match self {
+            Did::Changed(files, _) => of(files, "file"),
+            Did::Read(files) => format!("{} read", of(files, "file")),
+            Did::Commands(count) => of(count, "command"),
+            Did::Steps(count) => of(count, "step"),
+        }
+    }
+}
+
+impl fmt::Display for Worked {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let did = self.did.iter().map(|did| match did {
+            Did::Changed(_, Some((added, removed))) => {
+                format!("{} +{added} −{removed}", did.words())
+            }
+            _ => did.words(),
+        });
+        let time = Some(self.time.clone()).filter(|time| !time.is_empty());
+        let parts: Vec<String> = time.into_iter().chain(did).collect();
+        f.write_str(&parts.join(" · "))
+    }
+}
+
 /// A step in words.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Step {
     /// `None` for a thought.
     pub action: Option<Action>,
     pub verb: String,
-    /// What it was used on, in one line.
+    /// What it was used on, in one line; of a file its name.
     pub target: String,
+    /// Where that file is.
+    pub path: Option<String>,
     /// The lines added and removed.
     pub changed: Option<(u64, u64)>,
     /// How it ended and how long it took.
@@ -312,6 +413,7 @@ pub fn step(item: &Item, cwd: Option<&str>, home: Option<&str>) -> Option<Step> 
                 action: None,
                 verb: "Thought".into(),
                 target: String::new(),
+                path: None,
                 changed: None,
                 right: seconds.map(took).unwrap_or_default(),
                 failed: false,
@@ -352,10 +454,19 @@ pub fn step(item: &Item, cwd: Option<&str>, home: Option<&str>) -> Option<Step> 
         (false, Some(time)) if changed.is_none() => time,
         _ => String::new(),
     };
+    let target = one_line(target.as_deref().unwrap_or_default());
+    let name = match action {
+        Action::Read | Action::Edit => target.rsplit('/').find(|part| !part.is_empty()),
+        _ => None,
+    };
     Some(Step {
         action: Some(action),
         verb: verb.to_owned(),
-        target: short(&one_line(target.as_deref().unwrap_or_default()), cwd, home),
+        path: name.map(|_| short(&target, None, home)),
+        target: match name {
+            Some(name) => name.to_owned(),
+            None => short(&target, cwd, home),
+        },
         changed,
         right,
         failed,
@@ -381,6 +492,16 @@ fn took(seconds: f64) -> String {
     match seconds {
         ..10.0 => format!("{:.1}s", seconds.max(0.0)),
         _ => how_long(seconds),
+    }
+}
+
+/// How long a turn took, to read at a glance: `9s`, `1m 08s`, `1h 05m`.
+fn long(seconds: f64) -> String {
+    let s = seconds.max(0.0) as u64;
+    match s {
+        0..60 => format!("{s}s"),
+        60..3600 => format!("{}m {:02}s", s / 60, s % 60),
+        _ => format!("{}h {:02}m", s / 3600, s % 3600 / 60),
     }
 }
 
@@ -459,6 +580,8 @@ pub struct Talk {
     landed: HashMap<u64, String>,
     /// The messages that what was left in the agent's input box went with.
     merged: HashSet<String>,
+    /// Since when the turn it works on runs, as far as that is known.
+    began: Option<f64>,
 }
 
 impl Talk {
@@ -535,6 +658,11 @@ impl Talk {
 
     pub fn items(&self) -> &[Item] {
         &self.items
+    }
+
+    /// Since when the agent has been at its turn, as corral tells: what came before is over.
+    pub fn began(&mut self, at: Option<f64>) {
+        self.began = at;
     }
 
     /// Whether anything has been read, if only that there is nothing yet.
@@ -620,56 +748,148 @@ impl Talk {
         took
     }
 
+    /// Where what the agent does now begins: at its last steps and the short words between them,
+    /// after what the user said last and what it said at length.
+    fn live(&self) -> usize {
+        // Sent since, and nothing more is known: what it said last was the end of its turn.
+        let over = self.began.is_none()
+            && !self.sent.is_empty()
+            && self.items.last().is_some_and(Item::said);
+        // The clocks of its log and of corral are not the same to the second.
+        let since = |item: &Item| match item.at.zip(self.began) {
+            Some((at, began)) => at >= began - 1.0,
+            None => true,
+        };
+        let now = self.items.iter().rev().take_while(|item| {
+            let on = item.step() || item.what == What::Other || item.brief();
+            on && !over && since(item)
+        });
+        self.items.len() - now.count()
+    }
+
+    /// The words said on the way, by their places before `live`: short, with a step after them in
+    /// the turn and something said later in it.
+    fn on_the_way(&self, live: usize) -> HashSet<usize> {
+        let mut words = HashSet::new();
+        // From the end, of the turn so far: a step, and something said.
+        let (mut step, mut said) = (false, false);
+        for (at, item) in self.items.iter().enumerate().rev() {
+            match item.what {
+                What::User { .. } | What::Command { .. } => (step, said) = (false, false),
+                What::Assistant { .. } => {
+                    if at < live && step && said && item.brief() {
+                        words.insert(at);
+                    }
+                    said = true;
+                }
+                _ => step |= item.counts(),
+            }
+        }
+        words
+    }
+
     /// The rows on show; `working` while the agent works, whose last steps are still going on.
     pub fn rows(&self, working: bool) -> Vec<Row> {
+        let end = self.items.len();
+        let live = if working { self.live() } else { end };
+        let words = self.on_the_way(live);
         let mut rows = Vec::new();
-        let mut steps: Option<usize> = None;
-        let fold = |steps: &mut Option<usize>, to: usize, live: bool, rows: &mut Vec<Row>| {
-            if let Some(from) = steps.take()
-                && self.items[from..to].iter().any(Item::step)
-            {
-                rows.push(Row {
-                    kind: Kind::Steps { live },
-                    items: from..to,
-                });
-            }
-        };
-        for (at, item) in self.items.iter().enumerate() {
+        // The end of the turn so far, and whether the next thing the user does starts another.
+        let mut ended: Option<f64> = None;
+        let mut at = 0;
+        while at < live {
+            let item = &self.items[at];
             let kind = match &item.what {
                 What::User { .. } => Kind::You,
-                What::Assistant { .. } => Kind::Agent,
+                What::Assistant { .. } if !words.contains(&at) => Kind::Agent,
                 What::Command { .. } => Kind::Command,
                 What::Event { .. } => Kind::Note,
-                What::Thinking { .. } | What::Tool { .. } | What::Other => {
-                    steps.get_or_insert(at);
+                _ => {
+                    let on = |at: &usize| {
+                        let item = &self.items[*at];
+                        item.step() || item.what == What::Other || words.contains(at)
+                    };
+                    let to = at + (at..live).take_while(on).count();
+                    self.fold(at..to, &words, &mut rows);
+                    ended = self.ended(at..to, ended);
+                    at = to;
                     continue;
                 }
             };
-            fold(&mut steps, at, false, &mut rows);
+            if matches!(kind, Kind::You | Kind::Command) {
+                let long = item.at.zip(ended).is_some_and(|(at, to)| at - to >= APART);
+                if long {
+                    rows.push(Row {
+                        kind: Kind::Time,
+                        items: at..at,
+                    });
+                }
+                ended = None;
+            }
+            ended = self.ended(at..at + 1, ended);
             rows.push(Row {
                 kind,
                 items: at..at + 1,
             });
+            at += 1;
         }
-        let end = self.items.len();
-        fold(&mut steps, end, working, &mut rows);
-        let live = Kind::Steps { live: true };
-        let started = rows.last().is_some_and(|row| row.kind == live);
+        let now = Row {
+            kind: Kind::Steps { live: true },
+            items: live..end,
+        };
+        let started = live < end
+            && self.items[live..]
+                .iter()
+                .any(|item| !matches!(item.what, What::Other));
+        if started {
+            rows.push(now.clone());
+        }
         rows.extend((0..self.sent.len()).map(|at| Row {
             kind: Kind::Sent(at),
             items: end..end,
         }));
         if working && !started {
             rows.push(Row {
-                kind: live,
                 items: end..end,
+                ..now
             });
         }
         rows
     }
 
-    /// The rows on show in lines: a row of steps has each of them under it while it is live, or
-    /// when one of them is in `open`.
+    /// The steps and the words in `items` as rows: one for them all, or without a step to go in
+    /// with, each word its own.
+    fn fold(&self, items: Range<usize>, words: &HashSet<usize>, rows: &mut Vec<Row>) {
+        let mut row = |kind: Kind, items: Range<usize>| rows.push(Row { kind, items });
+        let steps = Kind::Steps { live: false };
+        if self.items[items.clone()].iter().any(Item::counts) {
+            return row(steps, items);
+        }
+        let mut from = items.start;
+        for at in items.clone().chain([items.end]) {
+            let word = words.contains(&at) && at < items.end;
+            if !word && at < items.end {
+                continue;
+            }
+            if self.items[from..at].iter().any(Item::step) {
+                row(steps, from..at);
+            }
+            if word {
+                row(Kind::Agent, at..at + 1);
+            }
+            from = at + 1;
+        }
+    }
+
+    /// When the last of `items` was over, or `before` that.
+    fn ended(&self, items: Range<usize>, before: Option<f64>) -> Option<f64> {
+        let ends = self.items[items].iter().filter_map(Item::ended);
+        ends.chain(before).reduce(f64::max)
+    }
+
+    /// The rows on show in lines: a row of steps has each of them under it, with the words between
+    /// them, when one of them is in `open`; while it is live, else what was said last and the last
+    /// steps.
     pub fn entries(&self, working: bool, open: &HashSet<String>) -> Vec<Entry> {
         let id = |item: Option<&Item>| item.map_or(String::new(), |item| item.id.clone());
         let mut entries = Vec::new();
@@ -680,6 +900,10 @@ impl Talk {
                     let name = format!("sent {}", self.sent[at].number);
                     (name.clone(), name)
                 }
+                Kind::Time => {
+                    let name = format!("time {}", id(self.items.get(row.items.start)));
+                    (name.clone(), name)
+                }
                 _ => (id(items.first()), id(items.last())),
             };
             entries.push(Entry {
@@ -688,15 +912,12 @@ impl Talk {
                 ends,
                 row: row.clone(),
             });
-            if self.is_open(&row, open) {
-                let steps = row.items.clone().filter(|&at| self.items[at].step());
-                entries.extend(steps.map(|at| Entry {
-                    row: row.clone(),
-                    step: Some(at),
-                    last: false,
-                    ends: (id(self.items.get(at)), id(self.items.get(at))),
-                }));
-            }
+            entries.extend(self.under(&row, open).into_iter().map(|at| Entry {
+                row: row.clone(),
+                step: Some(at),
+                last: false,
+                ends: (id(self.items.get(at)), id(self.items.get(at))),
+            }));
             if let Some(entry) = entries.last_mut() {
                 entry.last = true;
             }
@@ -704,75 +925,95 @@ impl Talk {
         entries
     }
 
-    /// Whether a row of steps shows them.
-    pub fn is_open(&self, row: &Row, open: &HashSet<String>) -> bool {
-        match row.kind {
-            Kind::Steps { live } => {
-                live || self.steps(row).iter().any(|item| open.contains(&item.id))
-            }
-            _ => false,
+    /// What is out under a row, in the order it was.
+    fn under(&self, row: &Row, open: &HashSet<String>) -> Vec<usize> {
+        let Kind::Steps { live } = row.kind else {
+            return Vec::new();
+        };
+        let all = row.items.clone();
+        let all = all.filter(|&at| self.items[at].counts() || self.items[at].said());
+        if self.is_open(row, open) {
+            return all.collect();
         }
+        if !live {
+            return Vec::new();
+        }
+        let (words, steps): (Vec<usize>, Vec<usize>) = all.partition(|&at| self.items[at].said());
+        let mut out = steps[steps.len().saturating_sub(OUT)..].to_vec();
+        out.extend(words.last());
+        out.sort_unstable();
+        out
     }
 
-    /// The steps in a row.
-    pub fn steps(&self, row: &Row) -> Vec<&Item> {
+    /// Whether a row of steps shows them all.
+    pub fn is_open(&self, row: &Row, open: &HashSet<String>) -> bool {
+        matches!(row.kind, Kind::Steps { .. })
+            && self.items[row.items.clone()]
+                .iter()
+                .any(|item| open.contains(&item.id))
+    }
+
+    /// The steps and the words in a row there is something to say of.
+    pub fn within(&self, row: &Row) -> usize {
         let items = self.items[row.items.clone()].iter();
-        items.filter(|item| item.step()).collect()
+        items.filter(|item| item.counts() || item.said()).count()
     }
 
     /// Whether all there is in a row of steps is thinking, over by now: there is nothing to open.
     pub fn only_thought(&self, row: &Row) -> bool {
-        let thinking = |item: &&Item| matches!(item.what, What::Thinking { .. });
-        row.kind == Kind::Steps { live: false } && self.steps(row).iter().all(thinking)
+        let thinking = |item: &Item| matches!(item.what, What::Thinking { .. } | What::Other);
+        row.kind == Kind::Steps { live: false }
+            && self.items[row.items.clone()].iter().all(thinking)
     }
 
-    /// The line a row of steps is folded into, at `now`: from what the user said right before, or
-    /// else the first step, to the end of the last one. Of thinking alone, how long that was in
-    /// all, as far as it is known.
-    pub fn worked(&self, row: &Row, now: f64) -> String {
-        let live = row.kind == Kind::Steps { live: true };
-        let steps = self.steps(row);
+    /// The line a row of steps is folded into, at `now`: how long it took, from what the user said
+    /// right before, or else the first thing in it, to the end of the last one, and what was done.
+    /// Of thinking alone, how long that was in all, as far as it is known.
+    pub fn worked(&self, row: &Row, now: f64) -> Worked {
+        let items = &self.items[row.items.clone()];
         if self.only_thought(row) {
-            let long = steps.iter().filter_map(|item| match item.what {
+            let long = items.iter().filter_map(|item| match item.what {
                 What::Thinking { seconds } => seconds,
                 _ => None,
             });
-            return match long.sum::<f64>() {
-                long @ 1.0.. => format!("Thought for {}", how_long(long)),
-                _ => "Thought".into(),
+            return Worked {
+                time: match long.sum::<f64>() {
+                    long @ 1.0.. => format!("Thought for {}", how_long(long)),
+                    _ => "Thought".into(),
+                },
+                did: Vec::new(),
             };
         }
         let before = row.items.start.checked_sub(1).map(|at| &self.items[at]);
         let asked = before
             // Not since then when what it works on is still on its way.
-            .filter(|_| !steps.is_empty() || self.sent.is_empty())
-            .filter(|item| steps.is_empty() || matches!(item.what, What::User { .. }))
+            .filter(|_| !items.is_empty() || self.sent.is_empty())
+            .filter(|item| items.is_empty() || matches!(item.what, What::User { .. }))
             .and_then(|item| item.at);
         let began = asked.or_else(|| {
-            let first = steps.first()?;
+            let first = items.first()?;
             match first.what {
                 What::Thinking { seconds } => Some(first.at? - seconds.unwrap_or(0.0)),
                 _ => first.at,
             }
         });
-        let ended = if live {
-            Some(now)
-        } else {
-            let ends = steps.iter().filter_map(|item| match item.what {
-                What::Tool { seconds, .. } => Some(item.at? + seconds.unwrap_or(0.0)),
-                _ => item.at,
-            });
-            ends.reduce(f64::max)
-        };
-        let verb = if live { "Working" } else { "Worked" };
-        let time = began.zip(ended).map(|(from, to)| how_long(to - from));
-        let mut line = time.map_or(verb.to_owned(), |time| format!("{verb} for {time}"));
-        match steps.len() {
-            0 => {}
-            1 => line.push_str(" · 1 step"),
-            many => line.push_str(&format!(" · {many} steps")),
+        if row.kind == (Kind::Steps { live: true }) {
+            let time = began.map(|from| format!("Working {}", long(now - from)));
+            return Worked {
+                time: time.unwrap_or("Working".into()),
+                did: Vec::new(),
+            };
         }
-        line
+        let ended = self.ended(row.items.clone(), None);
+        let time = began.zip(ended).map(|(from, to)| long(to - from));
+        let did = did(items);
+        Worked {
+            time: match time {
+                None if did.is_empty() => "Worked".into(),
+                time => time.unwrap_or_default(),
+            },
+            did,
+        }
     }
 
     /// What the jump list has: each thing the user said, or with a `query` each message on either
@@ -797,6 +1038,56 @@ impl Talk {
         });
         found.collect()
     }
+}
+
+/// What was done in `items`, by what each step is and never by its tool's name; what cannot be
+/// told from them is left out. The same file counts once.
+fn did(items: &[Item]) -> Vec<Did> {
+    let (mut changed, mut read) = (HashSet::new(), HashSet::new());
+    // The lines in all the files; whether each is known, and each file.
+    let (mut lines, mut all, mut named) = ((0, 0), true, true);
+    let mut commands = 0;
+    for item in items {
+        let What::Tool {
+            action,
+            target,
+            status,
+            added,
+            removed,
+            ..
+        } = &item.what
+        else {
+            continue;
+        };
+        let file = target.as_deref().filter(|target| !target.trim().is_empty());
+        let done = !matches!(status, Progress::Failed | Progress::Running);
+        match action {
+            Action::Run => commands += 1,
+            Action::Edit if done => {
+                all &= added.is_some() || removed.is_some();
+                named &= file.is_some();
+                changed.extend(file);
+                lines.0 += added.unwrap_or(0);
+                lines.1 += removed.unwrap_or(0);
+            }
+            Action::Read if done => read.extend(file),
+            _ => {}
+        }
+    }
+    let mut did = Vec::new();
+    if named && !changed.is_empty() {
+        did.push(Did::Changed(changed.len(), all.then_some(lines)));
+    } else if named && !read.is_empty() {
+        did.push(Did::Read(read.len()));
+    }
+    if commands > 0 {
+        did.push(Did::Commands(commands));
+    }
+    let steps = items.iter().filter(|item| item.counts()).count();
+    if did.is_empty() && steps > 0 {
+        did.push(Did::Steps(steps));
+    }
+    did
 }
 
 /// How a line of an opened step is drawn.

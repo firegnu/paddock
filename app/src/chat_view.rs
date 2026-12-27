@@ -7,12 +7,16 @@ use crate::{
     chat::{self, Ask, Entry, Item, Jump, Kind, Line, Section, Talk, Text, What},
     chat_text::{self, Aside, Drawn, Selection, Spot},
     corral::Client,
+    fonts::UiFont,
     inbox::{self, Way},
     markdown, menu,
     overview::Asked,
     text_input::{self, Changed, TextInput},
     theme::Theme,
-    view::hsla,
+    view::{
+        hsla,
+        tween::{Curve, Tween},
+    },
 };
 use gpui::{
     AsyncApp, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, Font,
@@ -23,6 +27,7 @@ use gpui::{
 use std::{
     cell::Cell,
     collections::{HashMap, HashSet, VecDeque},
+    ops::Range,
     rc::Rc,
     sync::{
         Arc,
@@ -33,6 +38,7 @@ use std::{
 
 #[path = "chat_draw.rs"]
 mod draw;
+pub use draw::ground;
 
 /// Seconds since the epoch, as corral counts them.
 fn now() -> f64 {
@@ -50,6 +56,45 @@ fn colors(theme: &Theme) -> text_input::Colors {
         selection: hsla(theme.fg(|t| t.focus), 0.3),
         faded: theme.is_faded(),
     }
+}
+
+/// Whether nothing is to move: with the system's Reduce Motion on. In a test each step is looked
+/// at as it ends.
+fn still() -> bool {
+    cfg!(test) || crate::reduce_motion::on()
+}
+
+/// The name a line of the list moves by.
+fn name(entry: &Entry) -> String {
+    match entry.step {
+        Some(_) => format!("in {}", entry.id()),
+        None => format!("line {}", entry.id()),
+    }
+}
+
+/// The place of the item a line of the list shows; none for a row's own line of steps, or a time.
+fn place_of(entry: &Entry) -> Option<usize> {
+    let own = matches!(
+        entry.row.kind,
+        Kind::You | Kind::Agent | Kind::Command | Kind::Note
+    );
+    entry.step.or(own.then_some(entry.row.items.start))
+}
+
+/// An opened step in lines: where its file is, for the line over it has only the name, then what
+/// was done.
+fn inside(item: &Item, detail: &chat::Detail, home: Option<&str>) -> Vec<Line> {
+    // Of several each is named over its own changes.
+    let one = detail
+        .changes
+        .as_ref()
+        .is_none_or(|changes| changes.len() < 2);
+    let path = chat::step(item, None, home).and_then(|step| step.path);
+    let path = path.filter(|_| one).map(|path| Line {
+        text: path.into(),
+        tone: chat::Tone::Faint,
+    });
+    path.into_iter().chain(chat::lines(item, detail)).collect()
 }
 
 gpui::actions!(
@@ -72,6 +117,18 @@ pub const BEAT: Duration = Duration::from_secs(1);
 /// or to look through.
 const SECTION: usize = 50;
 const MANY: usize = 200;
+/// How wide what is said is until someone drags it, and the least it can be, in points at the base
+/// interface size; and the room kept at either side of it in its pane.
+pub const WIDTH: f32 = 720.0;
+const LEAST: f32 = 480.0;
+const BESIDE: f32 = 48.0;
+/// How long what opens, closes or is new takes, and how.
+const MOVES: Duration = Duration::from_millis(180);
+const CURVE: Curve = Curve(0.3, 0.7, 0.2, 1.0);
+/// The lines that move at once: those after are out of view.
+const MOVING: usize = 40;
+/// How long `Copied` stands where `Copy` was.
+const COPIED: Duration = Duration::from_millis(1400);
 /// The beats before it reads again after corral could not, and before the agent can be stopped
 /// again: Esc twice is another thing to it.
 const PAUSE: u8 = 5;
@@ -120,6 +177,8 @@ pub enum ChatEvent {
     Send(u64, String),
     /// Press Esc in the agent's terminal.
     Stop,
+    /// The width was dragged there, or none: back to [`WIDTH`]. It is every chat's.
+    Width(Option<f32>),
 }
 
 /// What became of something sent.
@@ -172,6 +231,22 @@ struct Jumps {
     _typing: Subscription,
 }
 
+/// Something closing, and what goes once it has.
+enum Shut {
+    /// A row's steps: what keeps it open.
+    Row(Vec<String>),
+    /// What an item had in it.
+    Item(String),
+}
+
+/// A side of the words being dragged: how far the pointer is out from their edge, which side, and
+/// whether they were moved.
+struct Grip {
+    out: f32,
+    right: bool,
+    moved: bool,
+}
+
 pub struct ChatView {
     name: String,
     client: Client,
@@ -194,8 +269,27 @@ pub struct ChatView {
     talk: Talk,
     entries: Vec<Entry>,
     list: ListState,
-    /// The rows of steps that are open, by a step in each.
+    /// The rows of steps that are open, by a step or a word in each.
     open: HashSet<String>,
+    /// The long messages of the user's that are shown whole.
+    whole: HashSet<String>,
+    /// The lines each of the user's messages takes, by the room it has and how long it is.
+    lines: HashMap<String, (Pixels, usize, usize)>,
+    /// What moves, by its name, as far as it is open or in; and what goes when it is closed.
+    moves: HashMap<String, Tween>,
+    shut: Vec<(String, Shut)>,
+    /// The width that was set.
+    width: Option<f32>,
+    grip: Option<Grip>,
+    /// How wide the conversation was drawn last.
+    room: Rc<Cell<Pixels>>,
+    /// The line under the pointer; and whether it is by the box.
+    over: Option<(bool, String)>,
+    near: bool,
+    /// What the agent runs on is told under the box.
+    told: bool,
+    /// What was copied by its button just now.
+    copied: Option<(String, Task<()>)>,
     seen: HashMap<String, Seen>,
     /// The agent's messages as read from Markdown.
     blocks: HashMap<String, Rc<Vec<markdown::Block>>>,
@@ -245,6 +339,7 @@ impl ChatView {
         client: Client,
         theme: Rc<Theme>,
         mono: Font,
+        width: Option<f32>,
         cx: &mut Context<Self>,
     ) -> Self {
         let list = ListState::new(0, ListAlignment::Top, px(400.0));
@@ -276,6 +371,17 @@ impl ChatView {
             entries: Vec::new(),
             list,
             open: HashSet::new(),
+            whole: HashSet::new(),
+            lines: HashMap::new(),
+            moves: HashMap::new(),
+            shut: Vec::new(),
+            width,
+            grip: None,
+            room: Rc::default(),
+            over: None,
+            near: false,
+            told: false,
+            copied: None,
             seen: HashMap::new(),
             blocks: HashMap::new(),
             said: Vec::new(),
@@ -327,6 +433,15 @@ impl ChatView {
         (self.sending, self.refused) = (Some(number), None);
         self.input.update(cx, |input, cx| input.set_text("", cx));
         self.settle(false);
+        if let Some(sent) = self
+            .entries
+            .iter()
+            .rev()
+            .find(|e| matches!(e.row.kind, Kind::Sent(_)))
+        {
+            let name = name(sent);
+            self.go(name, 0.0, 1.0);
+        }
         self.go_to_end(cx);
         cx.emit(ChatEvent::Send(number, text));
         cx.notify();
@@ -451,6 +566,69 @@ impl ChatView {
         cx.notify();
     }
 
+    /// How wide what is said is from now on.
+    pub fn set_width(&mut self, width: Option<f32>, cx: &mut Context<Self>) {
+        if width != self.width {
+            self.width = width;
+            self.list.remeasure();
+            cx.notify();
+        }
+    }
+
+    /// The width there is room for in the pane, in points at the base interface size.
+    fn most(&self, scale: f32) -> f32 {
+        f32::from(self.room.get()) / scale - 2.0 * BESIDE
+    }
+
+    /// The width it is drawn at: what was set, or as wide as goes.
+    fn wide(&self, scale: f32) -> f32 {
+        self.width.unwrap_or(WIDTH).min(self.most(scale).max(0.0))
+    }
+
+    /// How far `x` is from the middle of the conversation, out to the side that is dragged.
+    fn aside(&self, x: Pixels, right: bool, scale: f32) -> f32 {
+        let out = f32::from(x - self.list.viewport_bounds().center().x) / scale;
+        if right { out } else { -out }
+    }
+
+    /// A handle was pressed: dragged, the width follows; twice, it is as it was at first.
+    fn hold_grip(&mut self, event: &MouseDownEvent, right: bool, cx: &mut Context<Self>) {
+        if event.click_count == 2 {
+            self.set_width(None, cx);
+            cx.emit(ChatEvent::Width(None));
+            return;
+        }
+        let scale = UiFont::get(cx).scale(1.0);
+        self.grip = Some(Grip {
+            out: self.aside(event.position.x, right, scale) - self.wide(scale) / 2.0,
+            right,
+            moved: false,
+        });
+        cx.notify();
+    }
+
+    /// The width follows the pointer, as much at the other side.
+    fn widen(&mut self, x: Pixels, scale: f32, cx: &mut Context<Self>) {
+        let Some(Grip { out, right, .. }) = self.grip else {
+            return;
+        };
+        let width = 2.0 * (self.aside(x, right, scale) - out);
+        let width = width.round().min(self.most(scale)).max(LEAST);
+        if width != self.wide(scale) {
+            self.set_width(Some(width), cx);
+            if let Some(grip) = &mut self.grip {
+                grip.moved = true;
+            }
+        }
+    }
+
+    fn let_go(&mut self, cx: &mut Context<Self>) {
+        if self.grip.take().is_some_and(|grip| grip.moved) {
+            cx.emit(ChatEvent::Width(self.width));
+        }
+        cx.notify();
+    }
+
     /// How things stand with the agent and the pane, from the window. What is new is read at once
     /// when its turn went on, it came on show, or it can be read again.
     pub fn tell(&mut self, facts: Facts, cx: &mut Context<Self>) {
@@ -466,8 +644,11 @@ impl ChatView {
         {
             (self.newer, self.pause) = (true, 0);
         }
+        self.talk.began(self.facts.turn.3);
         if self.working() != working {
             (self.stopping, self.refused) = (0, None);
+        }
+        if self.working() != working || self.facts.turn.3 != old.turn.3 {
             self.settle(false);
         }
         // Someone goes on typing there: it is as long again.
@@ -479,9 +660,9 @@ impl ChatView {
         }
         if self.facts.way != old.way {
             let words = match self.facts.way {
-                Some(Way::Steer) => "Add to what it’s doing…".to_owned(),
+                Some(Way::Steer) => "Add to what it’s doing".to_owned(),
                 _ => format!(
-                    "Message {}…",
+                    "Message {}",
                     self.name.rsplit('/').next().unwrap_or_default()
                 ),
             };
@@ -555,6 +736,7 @@ impl ChatView {
 
     fn read(&mut self, next: Read, older: bool, cx: &mut Context<Self>) {
         let (client, name, stop) = (self.client.clone(), self.name.clone(), self.stop.clone());
+        let home = self.facts.home.clone();
         let task = cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
             let (next, answer) = cx
                 .background_spawn(async move {
@@ -568,7 +750,7 @@ impl ChatView {
                                     (What::User { .. } | What::Assistant { .. }, Some(text)) => {
                                         Whole::Text(text)
                                     }
-                                    _ => Whole::Lines(chat::lines(item, &detail)),
+                                    _ => Whole::Lines(inside(item, &detail, home.as_deref())),
                                 }
                             }),
                         ),
@@ -602,6 +784,8 @@ impl ChatView {
         };
         self.problem = None;
         let more = section.more;
+        // Of what comes while it is read along: not of what was said before it was opened.
+        let along = self.talk.read() && matches!(ask, Ask::After(_));
         let took = self.talk.take(&ask, section);
         match &ask {
             // The same again would be the same.
@@ -616,6 +800,10 @@ impl ChatView {
         }
         if took.reset {
             self.open.clear();
+            self.whole.clear();
+            self.lines.clear();
+            self.moves.clear();
+            self.shut.clear();
             self.seen.clear();
             self.blocks.clear();
             self.wanted.clear();
@@ -624,11 +812,15 @@ impl ChatView {
         }
         for id in took.changed {
             self.blocks.remove(&id);
+            self.lines.remove(&id);
             if self.seen.contains_key(&id) {
                 self.wanted.push_back(id);
             }
         }
         self.settle(took.reset);
+        if along && !took.reset && self.list.is_following_tail() {
+            self.come_in(&took.new);
+        }
         let first = self
             .jumps
             .as_ref()
@@ -661,6 +853,10 @@ impl ChatView {
             (self.newer, self.pause) = (true, PAUSE);
             return;
         }
+        let was = match seen {
+            Seen::Lines(..) => 1.0,
+            _ => 0.0,
+        };
         *seen = match (whole, &*seen) {
             (Ok(Whole::Text(text)), _) => {
                 self.blocks.remove(&id);
@@ -675,6 +871,74 @@ impl ChatView {
             }
             (Err(error), _) => Seen::Failed(error.to_string()),
         };
+        // Read again it is out already.
+        if was < 1.0 {
+            self.go(format!("box {id}"), was, 1.0);
+        }
+    }
+
+    /// `name` goes from one share of itself to another: 0 closed or not there, 1 all of it. At
+    /// once where nothing is to move.
+    fn go(&mut self, name: String, from: f32, to: f32) {
+        self.moves.remove(&name);
+        if !still() {
+            let mut tween = Tween::at(from);
+            tween.go(to, Instant::now(), MOVES, CURVE);
+            self.moves.insert(name, tween);
+        }
+    }
+
+    /// How much of `name` there is now, when it is on its way.
+    fn share(&self, name: &str) -> Option<f32> {
+        let tween = self.moves.get(name)?;
+        Some(tween.value(Instant::now()))
+    }
+
+    /// What has closed goes, and what has come is as it stays. Whether anything moves still.
+    fn moved(&mut self) -> bool {
+        let now = Instant::now();
+        self.moves.retain(|_, tween| tween.moving(now));
+        let (closing, closed) = std::mem::take(&mut self.shut)
+            .into_iter()
+            .partition(|(name, _)| self.moves.contains_key(name));
+        self.shut = closing;
+        for (_, shut) in closed {
+            self.close(shut);
+        }
+        !self.moves.is_empty()
+    }
+
+    fn close(&mut self, shut: Shut) {
+        match shut {
+            Shut::Row(ids) => {
+                for id in ids {
+                    self.open.remove(&id);
+                }
+                self.hold();
+                self.settle(false);
+            }
+            Shut::Item(id) => {
+                self.seen.remove(&id);
+            }
+        }
+    }
+
+    /// The items `new` were said or done just now: they come in at the end. A step only grows
+    /// clear, as another goes from over it.
+    fn come_in(&mut self, new: &[String]) {
+        let new: HashSet<&str> = new.iter().map(String::as_str).collect();
+        let entries = self.entries.iter().rev().take(MOVING);
+        let entries = entries.filter(|entry| {
+            let own = entry.step.is_some() || matches!(entry.row.kind, Kind::Agent | Kind::Note);
+            own && new.contains(entry.id())
+        });
+        let names = entries.map(|entry| match entry.step {
+            Some(_) => format!("new {}", entry.id()),
+            None => name(entry),
+        });
+        for name in names.collect::<Vec<_>>() {
+            self.go(name, 0.0, 1.0);
+        }
     }
 
     /// The lines of the list anew: those that are the same lines still stay where they are on
@@ -752,30 +1016,127 @@ impl ChatView {
         let Some(entry) = self.entries.get(at).cloned() else {
             return;
         };
-        let steps = self.talk.steps(&entry.row).into_iter();
-        let ids: Vec<String> = steps.map(|item| item.id.clone()).collect();
-        if self.talk.is_open(&entry.row, &self.open) {
-            for id in ids {
-                self.open.remove(&id);
+        let row = format!("row {}", entry.id());
+        let items = &self.talk.items()[entry.row.items.clone()];
+        let ids: Vec<String> = items.iter().map(|item| item.id.clone()).collect();
+        // What is under it, now and with it closed or open.
+        let under = |entries: &[Entry]| -> Vec<String> {
+            let under = entries.iter().skip(at + 1);
+            let under = under.take_while(|entry| entry.step.is_some());
+            under.map(name).collect()
+        };
+        let was = under(&self.entries);
+        // Clicked again on its way, it goes back.
+        let closing = self.shut.iter().any(|(name, _)| *name == row);
+        if self.talk.is_open(&entry.row, &self.open) && !closing {
+            let mut open = self.open.clone();
+            open.retain(|id| !ids.contains(id));
+            let stay = under(&self.talk.entries(self.working(), &open));
+            let go = was.into_iter().filter(|name| !stay.contains(name));
+            for name in go.take(MOVING).collect::<Vec<_>>() {
+                self.go(name, 1.0, 0.0);
             }
+            self.go(row.clone(), 1.0, 0.0);
+            self.shut.push((row, Shut::Row(ids)));
         } else {
+            self.shut.retain(|(name, _)| *name != row);
             self.open.extend(ids.into_iter().last());
+            self.hold();
+            self.settle(false);
+            let out = under(&self.entries).into_iter();
+            let out = out.filter(|name| closing || !was.contains(name));
+            for name in out.take(MOVING).collect::<Vec<_>>() {
+                self.go(name, 0.0, 1.0);
+            }
+            self.go(row, 0.0, 1.0);
         }
-        self.hold();
-        self.settle(false);
+        self.moved();
         cx.notify();
     }
 
     /// Opens an item, read in full for it, or closes it.
     fn toggle_item(&mut self, id: String, cx: &mut Context<Self>) {
-        if self.seen.remove(&id).is_none() {
+        let name = format!("box {id}");
+        let closing = self.shut.iter().any(|(shut, _)| *shut == name);
+        if closing {
+            self.shut.retain(|(shut, _)| *shut != name);
+            self.go(name, 0.0, 1.0);
+        } else if self.seen.contains_key(&id) {
+            self.go(name.clone(), 1.0, 0.0);
+            self.shut.push((name, Shut::Item(id)));
+        } else {
             self.seen.insert(id.clone(), Seen::Reading);
             self.wanted.push_front(id);
             self.pause = 0;
         }
+        self.moved();
         self.hold();
         self.go_on(cx);
         cx.notify();
+    }
+
+    /// Shows all of something long the user said, or cuts it short again.
+    fn toggle_whole(&mut self, id: String, cx: &mut Context<Self>) {
+        let whole = !self.whole.remove(&id);
+        if whole {
+            self.whole.insert(id.clone());
+        }
+        self.go(format!("all {id}"), 0.0, 1.0);
+        self.hold();
+        // Read down to its end, it is back at its start.
+        let top = self.list.logical_scroll_top().item_ix;
+        if !whole && self.entries.get(top).is_some_and(|entry| entry.id() == id) {
+            self.list.scroll_to(ListOffset {
+                item_ix: top,
+                offset_in_item: px(0.0),
+            });
+        }
+        cx.notify();
+    }
+
+    /// `text` to the clipboard by the button `name`, which says so for a moment.
+    fn copy_text(&mut self, name: String, text: String, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        let over = cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+            cx.background_executor().timer(COPIED).await;
+            let _ = this.update(cx, |this, cx| {
+                this.copied = None;
+                cx.notify();
+            });
+        });
+        self.copied = Some((name, over));
+        cx.notify();
+    }
+
+    /// The pointer came over the line `name`, or left it.
+    fn point(&mut self, name: (bool, String), over: bool, cx: &mut Context<Self>) {
+        let was = self.over.clone();
+        if over {
+            self.over = Some(name);
+        } else if self.over.as_ref() == Some(&name) {
+            self.over = None;
+        }
+        if self.over != was {
+            cx.notify();
+        }
+    }
+
+    /// The last line of the turn that line `at` is in, and the turn's lines.
+    fn turn(&self, at: usize) -> Range<usize> {
+        let starts = |entry: &Entry| {
+            matches!(
+                entry.row.kind,
+                Kind::You | Kind::Command | Kind::Time | Kind::Sent(_)
+            )
+        };
+        let from = self.entries[..=at].iter().rposition(starts).unwrap_or(0);
+        let mut to = from + 1;
+        // The time is over what begins the turn.
+        if self.entries[from].row.kind == Kind::Time {
+            to += 1;
+        }
+        let rest = self.entries.iter().skip(to);
+        from..(to + rest.take_while(|entry| !starts(entry)).count()).min(self.entries.len())
     }
 
     /// What a message says, as far as it was read, and whether that is not all of it.
@@ -832,11 +1193,9 @@ impl ChatView {
         if self.selection.is_empty() || self.input.read(cx).selected() {
             return;
         }
-        // Not the steps that are folded away.
+        // Not the steps and the words that are folded away.
         let shown = self.entries.iter();
-        let shown: HashSet<usize> = shown
-            .map(|entry| entry.step.unwrap_or(entry.row.items.start))
-            .collect();
+        let shown: HashSet<usize> = shown.filter_map(place_of).collect();
         let place = |id: &str| self.talk.place(id);
         let words = self
             .selection
@@ -995,10 +1354,26 @@ impl ChatView {
     /// To the message `id`, its start at the top.
     fn jump(&mut self, id: String, cx: &mut Context<Self>) {
         let place = self.talk.place(&id);
-        let entry = |entry: &Entry| Some(entry.row.items.start) == place && entry.step.is_none();
-        if let Some(at) = self.entries.iter().position(entry) {
+        let there = |entry: &Entry| place.is_some() && place_of(entry) == place;
+        // A word folded in with the steps, or the end of something long: it comes out.
+        if !self.entries.iter().any(there) {
+            self.open.insert(id.clone());
+            self.settle(false);
+        }
+        let finds = |jumps: &Jumps| !jumps.field.read(cx).text().trim().is_empty();
+        if self.jumps.as_ref().is_some_and(finds) {
+            self.whole.insert(id.clone());
+        }
+        if let Some(at) = self.entries.iter().position(there) {
+            // Under a line of steps, that line stays over it: it is close to it, and the top of
+            // the view fades out.
+            let over = at.checked_sub(1).filter(|&over| {
+                let entry = &self.entries[over];
+                let word = |at: usize| matches!(self.talk.items()[at].what, What::Assistant { .. });
+                matches!(entry.row.kind, Kind::Steps { .. }) && !entry.step.is_some_and(word)
+            });
             self.list.scroll_to(ListOffset {
-                item_ix: at,
+                item_ix: over.unwrap_or(at),
                 offset_in_item: px(0.0),
             });
         }
