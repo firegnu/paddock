@@ -113,6 +113,7 @@ textarea:not(:placeholder-shown)+.go,.go.stop{background:var(--accent);color:var
 .grip{position:absolute;top:42px;bottom:0;width:18px;cursor:col-resize;touch-action:none;display:grid;place-items:center;z-index:2}
 .grip:before{content:"";width:2px;height:56px;border-radius:3px;background:rgba(var(--a),0);transition:background .16s}.grip:hover:before,.grip.on:before{background:rgba(var(--a),.55)}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}.sheen{color:var(--bright);background:none}}
+.bare .top,.bare .half>h2{display:none}.bare .row{padding:0}
 </style>
 </head>
 <body>
@@ -125,7 +126,7 @@ textarea:not(:placeholder-shown)+.go,.go.stop{background:var(--accent);color:var
 <div class="half"><h2>精修</h2><div class="pane" id="pane"></div></div></div>
 <script>
 {
-const q=new URLSearchParams(location.search);
+const q=new URLSearchParams(location.search);if(q.get("bare"))document.body.classList.add("bare");
 const ic=(d,s=14,w=1.6)=>`<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
 const I={read:ic('<path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4"/>'),edit:ic('<path d="m4 20 1-4L16 5l3 3L8 19z"/>'),run:ic('<path d="m5 8 4 4-4 4M12 16h7"/>'),up:ic('<path d="M12 19V5M6 11l6-6 6 6"/>',16,2),stop:ic('<rect x="7" y="7" width="10" height="10" rx="2" fill="currentColor"/>',15),ch:`<span class="ch">${ic('<path d="m9 6 6 6-6 6"/>',11,2)}</span>`};
 const mark=on=>`<svg class="mk ${on?'on':''}" width="15" height="15" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.200" stroke-linecap="round">${[...Array(10)].map((_,i)=>`<path d="M12 9V2.500" transform="rotate(${i*36} 12 12)"/>`).join('')}</svg>`;

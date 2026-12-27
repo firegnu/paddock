@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>Paddock 聊天界面：去掉终端味</title>
+<meta name="viewport" content="width=device-width">
+<style>
+:root{
+  --page:#060a0a; --bg:#0d1716; --float:#14201f; --line:#1f302d;
+  --text:#c9d6d2; --bright:#eef4f2; --dim:#8ea29c; --dimmer:#667c76; --accent:#7fd4bf; --onacc:#0b1716; --brand:#dd8465;
+  --t:219,231,227; --a:127,212,191; --y:224,189,112; --sh:0,0,0; --hi:255,255,255;
+  --idle:#93c78a; --work:#86aef5; --wait:#e0bd70; --add:#93c78a; --del:#ec8f8a;
+}
+[data-t=light]{
+  --page:#dfe4dd; --bg:#fafbf7; --float:#ffffff; --line:#dbe1da;
+  --text:#3b4945; --bright:#16211e; --dim:#5f716b; --dimmer:#84948e; --accent:#1f7f6b; --onacc:#fff; --brand:#c4633f;
+  --t:40,60,55; --a:31,127,107; --y:176,122,16; --sh:40,60,50; --hi:255,255,255;
+  --idle:#5f8a00; --work:#2f66c4; --wait:#96660a; --add:#4c7000; --del:#c9403d;
+}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--page);color:var(--text);font:15px/1.8 Geist,-apple-system,"PingFang SC",sans-serif;-webkit-font-smoothing:antialiased;display:flex;flex-direction:column}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer;text-align:left}
+button:focus-visible{outline:2px solid var(--accent);outline-offset:3px;border-radius:6px}
+svg{display:block;flex:none}
+code,pre,.mono{font-family:"Berkeley Mono","SF Mono",Menlo,monospace}
+p,ul,table{margin:0}
+.top{flex:none;display:flex;flex-wrap:wrap;gap:10px 14px;align-items:center;padding:12px 20px;font-size:13px;line-height:1.5;color:var(--dim)}
+.top h1{font-size:15px;margin:0 6px 0 0;color:var(--text)}
+.seg{display:flex;border-radius:9px;padding:3px;background:rgba(var(--t),.08)}
+.seg button{padding:3px 12px;border-radius:7px;color:var(--dim)}
+.seg button[aria-pressed=true]{background:rgba(var(--a),.2);color:var(--bright)}
+.row{flex:1;min-height:0;display:flex;gap:18px;padding:0 20px 18px}
+.half{flex:1;display:flex;flex-direction:column}.half[hidden]{display:none}
+.half>h2{margin:0;padding:2px 4px 8px;font-size:13px;line-height:1.5;font-weight:600;color:var(--bright)}
+iframe{flex:1;border:0;border-radius:13px;background:var(--bg)}
+.pane{flex:1;min-height:0;border-radius:13px;background:var(--bg);outline:1px solid var(--line);display:flex;flex-direction:column;position:relative;overflow:hidden;--w:720px}
+.ph{height:42px;flex:none;display:flex;align-items:center;gap:9px;padding:0 14px;font-size:13px;color:var(--dimmer)}
+.ph b{color:var(--bright);font-weight:600}.ph .seg{margin-left:auto;padding:2px}.ph .seg button{padding:1px 11px;font-size:12px;line-height:1.6}
+.dot{width:7px;height:7px;border-radius:8px;background:var(--idle)}
+
+.log{flex:1;min-height:0;overflow-y:auto;scrollbar-width:none;padding-bottom:150px;-webkit-mask:linear-gradient(transparent,#000 26px calc(100% - 150px),transparent calc(100% - 62px));mask:linear-gradient(transparent,#000 26px calc(100% - 150px),transparent calc(100% - 62px))}
+.log::-webkit-scrollbar{display:none}
+.col{width:min(var(--w),100% - 96px);margin:0 auto;padding-top:30px}
+
+/* 一轮 */
+.when{text-align:center;font-size:11.5px;line-height:1.5;color:var(--dimmer);letter-spacing:.02em;margin:44px 0 20px;font-variant-numeric:tabular-nums}
+.when:first-child{margin-top:0}
+.turn{position:relative}.turn+.turn{margin-top:38px}
+.you{display:grid;justify-items:end}
+.q{max-width:80%;padding:9px 16px 10px;border-radius:18px;background:rgba(var(--a),.095);box-shadow:inset 0 1px 0 rgba(var(--hi),.035);color:var(--bright);line-height:1.68;overflow:hidden;white-space:pre-line}
+.q.long{max-height:158px;-webkit-mask:linear-gradient(#000 92px,transparent 150px);mask:linear-gradient(#000 92px,transparent 150px)}
+.q.long.all{max-height:none;-webkit-mask:none;mask:none}
+.more{font-size:12.5px;line-height:1.5;color:var(--dim);margin:4px 14px 0}.more:hover{color:var(--bright)}
+
+/* 干了什么 */
+.wk{display:flex;align-items:center;gap:0;margin:20px 0 0;font-size:12.5px;line-height:22px;color:var(--dimmer);font-variant-numeric:tabular-nums}
+.wk .mk{color:var(--brand);margin-right:10px}.wk .tm{color:var(--dim)}
+.wk i{width:3px;height:3px;border-radius:3px;background:rgba(var(--t),.24);margin:0 9px}
+.wk .ch{margin-left:7px;opacity:0;transition:opacity .16s,transform .18s}.turn:hover .wk .ch,.wk:focus-visible .ch,.wk.open .ch{opacity:1}.wk.open .ch{transform:rotate(90deg)}
+.wk:hover .tm{color:var(--bright)}
+.p{color:var(--add)}.d{color:var(--del)}.p+.d{margin-left:5px}
+.fold{display:grid;grid-template-rows:0fr;transition:grid-template-rows .22s cubic-bezier(.3,.7,.2,1)}.fold>div{overflow:hidden}
+.wk.open+.fold{grid-template-rows:1fr}
+.path{margin:9px 0 3px 7px;padding-left:18px;border-left:1px solid rgba(var(--t),.1)}
+.st{display:flex;gap:10px;align-items:center;font-size:12.5px;line-height:27px;color:var(--dim);white-space:nowrap}
+.st svg{color:var(--dimmer)}.st .mono{font-size:12px;overflow:hidden;text-overflow:ellipsis}.st .r{margin-left:auto;padding-left:14px;color:var(--dimmer);font-variant-numeric:tabular-nums}
+.mid{font-size:13.5px;line-height:1.65;color:var(--dim);padding:5px 0}.path .mid:first-child{padding-top:0}
+
+/* 眼下 */
+.saying{margin-top:14px;color:var(--text)}
+.now{margin:9px 0 0}
+.now .st:nth-last-child(3){opacity:.36}.now .st:nth-last-child(2){opacity:.62}
+.now .st:last-child{color:var(--bright)}.now .st:last-child svg{color:var(--work)}
+.sheen{background:linear-gradient(100deg,var(--dim) 38%,var(--bright) 50%,var(--dim) 62%) 100% 0/260% 100%;-webkit-background-clip:text;background-clip:text;color:transparent;animation:sheen 2.6s linear infinite}
+@keyframes sheen{to{background-position:-60% 0}}
+.mk.on{animation:turn 7s linear infinite}@keyframes turn{to{transform:rotate(360deg)}}
+
+/* 它的话 */
+.a{margin-top:15px}.a>*+*{margin-top:14px}
+.a>p:first-child{color:var(--bright)}
+.a strong{color:var(--bright);font-weight:600}
+.a ul{list-style:none;padding:0;display:grid;gap:7px}.a li{padding-left:18px;position:relative}
+.a li:before{content:"";position:absolute;left:3px;top:12px;width:4px;height:4px;border-radius:4px;background:rgba(var(--t),.38)}
+.a code{font-size:.865em;background:rgba(var(--t),.07);border-radius:5px;padding:2px 5.5px;color:var(--bright)}
+.pre{position:relative;border-radius:12px;background:rgba(var(--t),.035);box-shadow:inset 0 0 0 1px rgba(var(--t),.055)}
+.pre pre{margin:0;padding:13px 17px 14px;font-size:12.5px;line-height:1.72;overflow-x:auto;color:var(--text)}.pre code{all:unset}
+.pre button,.end{font-size:12px;line-height:20px;color:var(--dimmer);opacity:0;transition:opacity .16s}
+.pre button{position:absolute;right:13px;top:9px}.pre:hover button,.turn:hover .end{opacity:1}
+.pre button:hover,.end button:hover{color:var(--bright)}
+.end{position:absolute;left:0;bottom:-25px;display:flex;gap:14px;font-variant-numeric:tabular-nums}
+table{width:100%;border-collapse:collapse;font-size:14px;line-height:1.6;font-variant-numeric:tabular-nums}
+th{text-align:left;font-size:12px;font-weight:500;color:var(--dimmer);padding:0 16px 7px 0}
+td{padding:8px 16px 8px 0;border-top:1px solid rgba(var(--t),.075)}td:first-child{color:var(--bright)}th:not(:first-child),td:not(:first-child){text-align:right}th:last-child,td:last-child{padding-right:0}
+
+/* 底部 */
+.foot{position:absolute;left:0;right:0;bottom:13px;display:grid;justify-items:center;gap:8px}
+.comp{width:min(var(--w) + 36px,100% - 60px);border-radius:24px;background:var(--float);display:flex;align-items:flex-end;gap:10px;padding:7px 7px 7px 19px;box-shadow:0 0 0 1px rgba(var(--t),.065),0 16px 40px -14px rgba(var(--sh),.55);transition:box-shadow .16s}
+[data-t=light] .comp,[data-t=light] .ask{box-shadow:0 0 0 1px rgba(var(--t),.075),0 14px 34px -14px rgba(var(--sh),.3)}
+.comp:focus-within{box-shadow:0 0 0 1px rgba(var(--a),.3),0 0 0 4px rgba(var(--a),.055),0 16px 40px -14px rgba(var(--sh),.55)}
+.comp textarea{flex:1;border:0;outline:0;resize:none;background:none;color:var(--bright);font:inherit;line-height:24px;padding:5px 0;field-sizing:content;max-height:200px;caret-color:var(--accent)}
+.comp textarea::placeholder{color:var(--dimmer)}
+.go{width:34px;height:34px;flex:none;border-radius:34px;display:grid;place-items:center;color:var(--dimmer);background:rgba(var(--t),.06);transition:background .16s,color .16s}
+textarea:not(:placeholder-shown)+.go,.go.stop{background:var(--accent);color:var(--onacc)}.go.stop{background:rgba(var(--t),.12);color:var(--bright)}
+.meta{display:flex;align-items:center;font-size:11.5px;line-height:16px;color:var(--dimmer)}.meta i{width:3px;height:3px;border-radius:3px;background:rgba(var(--t),.22);margin:0 9px}
+.ask{width:min(var(--w) + 36px,100% - 60px);border-radius:22px;background:var(--float);padding:15px 19px 14px;box-shadow:0 0 0 1px rgba(var(--y),.2),0 16px 40px -14px rgba(var(--sh),.55)!important}
+.ask small{display:flex;gap:8px;align-items:center;font-size:12px;line-height:18px;color:var(--wait)}.ask small .dot{background:var(--wait);width:6px;height:6px}
+.ask p{color:var(--bright);margin:5px 0 7px}.ask li{line-height:26px;font-size:14px;color:var(--dim)}.ask ul{padding:0;list-style:none}
+.ask button{display:block;margin:9px 0 0 auto;font-size:12.5px;line-height:28px;padding:0 14px;border-radius:28px;background:rgba(var(--y),.15);color:var(--bright)}
+
+.jump{position:absolute;right:12px;top:50%;transform:translateY(-50%);display:grid;gap:8px;justify-items:end}
+.jump i{width:8px;height:1.5px;border-radius:2px;background:rgba(var(--t),.2)}.jump i.on{width:14px;background:rgba(var(--a),.85)}
+.grip{position:absolute;top:42px;bottom:0;width:18px;cursor:col-resize;touch-action:none;display:grid;place-items:center;z-index:2}
+.grip:before{content:"";width:2px;height:56px;border-radius:3px;background:rgba(var(--a),0);transition:background .16s}.grip:hover:before,.grip.on:before{background:rgba(var(--a),.55)}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}.sheen{color:var(--bright);background:none}}
+/* 去掉终端味 */
+.bare .top,.bare .half>h2{display:none}.bare .row{padding:0}
+.soft .pane{background:linear-gradient(rgba(var(--hi),.012),transparent 40%),color-mix(in srgb,var(--bg) 93%,var(--text))}
+[data-t=light] .soft .pane{background:#fff}
+.soft{--float:#24302e}[data-t=light] .soft{--float:#fff}
+.soft .q{background:rgba(var(--a),.17)}
+.soft .a code{font:inherit;font-weight:500;font-size:.96em;background:rgba(var(--t),.06);padding:1px 6px}
+.soft .pre code{all:unset}
+.soft .path .st,.soft .now .st{font-size:13.5px;line-height:29px}
+.soft .st .mono{font:inherit;color:var(--dim)}.soft .st .mono b{font-weight:500;color:var(--text)}
+.soft .now .st:last-child .mono b{color:inherit}
+.soft .pre{background:rgba(0,0,0,.16);box-shadow:none}[data-t=light] .soft .pre{background:rgba(var(--t),.045)}
+.soft .meta{opacity:0;transition:opacity .16s}.soft .foot:hover .meta,.soft .foot:focus-within .meta{opacity:1}
+</style>
+</head>
+<body>
+<div class="top"><h1>去掉终端味</h1>
+ <div class="seg" id="look"><button data-v="both">和精修并排</button><button data-v="one">只看新的</button></div>
+ <div class="seg" id="scene"><button data-v="idle">空闲</button><button data-v="work">干活中</button><button data-v="ask">在问你</button><button data-v="long">贴了很长的话</button></div>
+ <div class="seg" id="theme"><button data-v="dark">深色</button><button data-v="light">浅色</button></div>
+ <span>点时间那一行能展开；正文两侧能拖宽窄，双击还原；底下能试着打字。内容是编的。</span></div>
+<div class="row"><div class="half" id="old"><h2>精修（正在做的）</h2><iframe title="精修" id="was"></iframe></div>
+<div class="half"><h2>去掉终端味</h2><div class="pane" id="pane"></div></div></div>
+<script>
+{
+const q=new URLSearchParams(location.search);document.body.classList.add("soft");const verb={read:"Read",edit:"Edited",run:"Ran"};
+const ic=(d,s=14,w=1.6)=>`<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
+const I={read:ic('<path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4"/>'),edit:ic('<path d="m4 20 1-4L16 5l3 3L8 19z"/>'),run:ic('<path d="m5 8 4 4-4 4M12 16h7"/>'),up:ic('<path d="M12 19V5M6 11l6-6 6 6"/>',16,2),stop:ic('<rect x="7" y="7" width="10" height="10" rx="2" fill="currentColor"/>',15),ch:`<span class="ch">${ic('<path d="m9 6 6 6-6 6"/>',11,2)}</span>`};
+const mark=on=>`<svg class="mk ${on?'on':''}" width="15" height="15" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.200" stroke-linecap="round">${[...Array(10)].map((_,i)=>`<path d="M12 9V2.500" transform="rotate(${i*36} 12 12)"/>`).join('')}</svg>`;
+const s=(i,w,r='')=>({i,w,r}),ch=(p,d)=>`<span class="p">+${p}</span>${d?`<span class="d">−${d}</span>`:''}`;
+const turns=[
+ {when:'Today 09:12',q:'导出大表的时候内存会涨到几个 G，先查一下为什么，别急着改。',t:'09:14',sum:['1m 46s','2 files read','1 command'],
+  w:['先看导出这块的代码。',s('read','src/export.rs'),s('run','rg "load_all" src','0.1s'),'找到了，再确认一下存储层有没有按页读的入口。',s('read','src/store/page.rs')],
+  a:`<p>原因在 <code>export()</code>：它先把整张表读进内存，拼成一个大字符串，再一次写出去，<strong>表有多大，内存就涨多少</strong>。</p><table><tr><th>行数</th><th>表的大小</th><th>内存最高</th></tr><tr><td>10 万</td><td>52 MB</td><td>108 MB</td></tr><tr><td>200 万</td><td>1.0 GB</td><td>2.1 GB</td></tr></table><p>存储层本来就有按页读的 <code>pages()</code>，导出没用上。</p>`},
+ {when:'10:05',q:'改成一页一页写，顺序不能变，补一个测试。',t:'10:09',sum:['4m 12s',`2 files&nbsp; ${ch(59,9)}`,'2 commands'],
+  w:['先写测试，确认它现在会失败。',s('edit','tests/export.rs',ch(41)),s('run','cargo test export','3.2s'),'失败的原因对，开始改。',s('edit','src/export.rs',ch(18,9)),s('run','cargo test export','5.1s')],
+  a:`<p>改好了，现在一次只留 1000 行在内存里。</p><ul><li><strong>顺序</strong>：和原来一样，新测试会对比前后两份输出。</li><li><strong>内存</strong>：200 万行的样例最高 38 MB，原来是 2.1 GB。</li><li><strong>最后一页</strong>：不满一页时少写了一行，已经在 <code>page.rs</code> 里修了。</li></ul><div class="pre"><pre><code>for page in self.pages(1000) {
+    out.write_all(render(&page?).as_bytes())?;
+}</code></pre><button>Copy</button></div><p>要提交的话说一声。</p>`},
+ {q:'可以，提交吧。',t:'10:11',sum:['9s','1 command'],w:[s('run','git commit -m "Stream exports by page"','0.2s')],a:`<p>提交好了，在本地的 <code>main</code> 上，还没推送。</p>`}];
+const extra={
+ work:{q:'再加一个进度条，每一页更新一次。',live:1,say:'先看命令行那边怎么接，再写进度条。',w:[s('read','src/cli.rs'),s('edit','src/progress.rs',ch(52)),s('run','cargo test progress','12s')]},
+ ask:{q:'再加一个进度条，每一页更新一次。',sum:['22s','1 file read'],w:[s('read','src/cli.rs')]},
+ long:{q:`测试那边报了这些，你看看：\n${['empty … ok','streams_pages … ok','keeps_order … ok','last_page_is_short … ok','unicode_names … FAILED','quotes_are_escaped … ok','wide_rows … ok','closes_on_error … ok','resumes … ok','two_at_once … ok'].map(x=>'test export::'+x).join('\n')}`,lines:11,t:'10:20',sum:['41s','1 file read'],w:[s('read','tests/export.rs')],a:`<p>只有 <code>unicode_names</code> 没过，和这次改动无关：样例文件在 macOS 上换了一种编码写法。</p><p>要不要顺手修，你定。</p>`}};
+const st=x=>typeof x=='string'?`<p class="mid">${x}</p>`:`<div class="st">${I[x.i]}<span class="mono">${x.r=="12s"?"Running":verb[x.i]} <b>${x.w.split("/").pop()}</b></span><span class="r">${x.r}</span></div>`;
+const turn=t=>`${t.when?`<div class="when">${t.when}</div>`:''}<div class="turn"><div class="you"><div class="q ${t.lines?'long':''}">${t.q}</div>${t.lines?`<button class="more">Show all ${t.lines} lines</button>`:''}</div>${t.live
+ ?`<div class="wk">${mark(1)}<span class="tm">Working 1m 08s</span></div><p class="saying">${t.say}</p><div class="now">${t.w.map(st).join('')}</div>`
+ :`<button class="wk">${mark()}<span class="tm">${t.sum[0]}</span>${t.sum.slice(1).map(x=>`<i></i><span>${x}</span>`).join('')}${I.ch}</button><div class="fold"><div><div class="path">${t.w.map(st).join('')}</div></div></div>`}${t.a?`<div class="a">${t.a}</div><div class="end"><button>Copy</button><span>${t.t}</span></div>`:''}</div>`;
+const pane=document.getElementById('pane');let look=q.get('v')||'both',sc=q.get('s')||'idle',th=q.get('t')||'dark',wide=+(q.get('w')||720);
+const place=()=>{pane.style.setProperty('--w',wide+'px');const m=(pane.clientWidth-pane.querySelector('.col').offsetWidth)/2;for(const g of pane.querySelectorAll('.grip'))g.style.left=(g.dataset.s<0?m-34:pane.clientWidth-m+16)+'px'};
+const paint=()=>{
+ document.documentElement.dataset.t=th;document.getElementById('old').hidden=look!='both';
+ if(look=='both')document.getElementById('was').src=`refined.html?bare=1&v=one&s=${sc}&t=${th}`;
+ const all=[...turns,...(extra[sc]?[extra[sc]]:[])];
+ pane.innerHTML=`<div class="ph"><span class="dot" style="background:var(--${{work:'work',ask:'wait'}[sc]||'idle'})"></span><b>demo</b>main<div class="seg"><button aria-pressed="true">Chat</button><button>Terminal</button></div></div>
+ <div class="log"><div class="col">${all.map(turn).join('')}</div></div>
+ <div class="foot">${sc=='ask'?`<div class="ask"><small><span class="dot"></span>Claude is asking</small><p>进度条要显示在哪里？</p><ul><li>只在终端里运行时显示</li><li>总是显示</li></ul><button>Answer in Terminal</button></div>`
+ :`<div class="comp"><textarea rows="1" placeholder="${sc=='work'?'Add to what it’s doing':'Message demo'}" aria-label="Message"></textarea><button class="go ${sc=='work'?'stop':''}" aria-label="${sc=='work'?'Stop':'Send'}">${sc=='work'?I.stop:I.up}</button></div>`}<div class="meta">Opus high<i></i>~/demo<i></i>main</div></div>
+ <div class="grip" data-s="-1"></div><div class="grip" data-s="1"></div><div class="jump">${all.map((_,i)=>`<i class="${i==all.length-1?'on':''}"></i>`).join('')}</div>`;
+ const l=pane.querySelector('.log');if(sc=='ask')l.style.paddingBottom='270px';place();if(q.get('open'))pane.querySelectorAll('button.wk')[+q.get('open')].click();l.scrollTop=q.get('top')?+q.get('top'):l.scrollHeight};
+pane.onclick=e=>{const b=e.target.closest('button');if(b?.matches('.wk'))b.classList.toggle('open');if(b?.matches('.more')){const a=b.previousElementSibling.classList.toggle('all');b.textContent=a?'Show less':'Show all 11 lines'}};
+pane.onpointerdown=e=>{const g=e.target.closest('.grip');if(!g)return;e.preventDefault();const r=pane.getBoundingClientRect(),mid=r.left+r.width/2;g.setPointerCapture(e.pointerId);g.classList.add('on');g.onpointermove=e=>{wide=Math.max(480,Math.min(pane.clientWidth-96,2*(g.dataset.s*(e.clientX-mid)-25)));place()};g.onpointerup=()=>{g.classList.remove('on');g.onpointermove=null}};
+pane.ondblclick=e=>{if(e.target.closest('.grip')){wide=720;place()}};
+addEventListener('resize',place);
+const set=(id,v)=>{for(const b of document.getElementById(id).children)b.setAttribute('aria-pressed',b.dataset.v==v)};
+const sync=()=>{set('look',look);set('scene',sc);set('theme',th);paint()};
+for(const id of['look','scene','theme'])document.getElementById(id).onclick=e=>{const v=e.target.dataset.v;if(!v)return;if(id=='look')look=v;else if(id=='scene')sc=v;else th=v;sync()};
+sync();
+}
+</script>
+</body>
+</html>
