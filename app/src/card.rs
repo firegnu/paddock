@@ -1,10 +1,10 @@
 //! What the Agents panel shows for each agent, worked out apart from drawing so it can be tested.
 //! Ages follow Saddle's Agents panel in `src/ui.rs` at commit `df1c727`; the rest is paddock's own
-//! card, read like a conversation (DESIGN §13 P5-18): the name, effort and how long; a preview of
-//! what the agent is doing, asking or last said; where it works; and, opened, the branch as chips,
-//! the rest in labelled cells, the full path and the instance.
+//! row (DESIGN §13 P5-18, P5-227): the repository or the name, the effort and how long; under it a
+//! preview of what the agent is doing, asking or last said, or the branch it works on; and, opened,
+//! the branch as chips, the rest in labelled cells, the full path and the instance.
 use crate::{
-    agents::{Panel, Status, group},
+    agents::{Panel, Rows, Status, group, rows},
     corral::Agent,
     git::{Head, Summary},
     kanban_repos,
@@ -163,7 +163,7 @@ pub enum Tone {
     Problem,
 }
 
-/// What the card says under the name, in up to two lines (six when open).
+/// What the row says under the name, in one line (up to six when open).
 #[derive(Clone, Debug, PartialEq)]
 pub enum Preview {
     /// Working or stalled: the tool, in the status's colour, then what its terminal title says it
@@ -183,7 +183,7 @@ pub enum Preview {
 pub enum Ink {
     /// The directory.
     Dim,
-    /// The `·` and `⎇` before the branch, and the untracked count.
+    /// The `⎇` before the branch, and the untracked count.
     Dimmer,
     Branch,
     /// Lines added: green.
@@ -194,8 +194,8 @@ pub enum Ink {
     Ahead,
 }
 
-/// `dir · ⎇ branch  +added -deleted ?untracked ↑ahead`, each Git part only when there is
-/// something to count.
+/// `⎇ branch  +added -deleted ?untracked ↑ahead`, each count only when there is something to
+/// count; the directory in the branch's place without one (P5-227).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Place {
     /// The directory, with home written `~`.
@@ -211,19 +211,9 @@ pub struct Place {
 impl Place {
     fn new(dir: String, git: Option<&Option<Summary>>) -> Self {
         let summary = git.and_then(Option::as_ref);
-        let branch = branch(git);
-        // A worktree named after its branch: the branch names it once.
-        let dir = match branch
-            .as_deref()
-            .and_then(|b| dir.strip_suffix(b)?.strip_suffix('/'))
-        {
-            Some("") => "/".to_owned(),
-            Some(parent) => parent.to_owned(),
-            None => dir,
-        };
         Self {
             dir,
-            branch,
+            branch: branch(git),
             changes: summary
                 .and_then(|s| s.changes.as_ref())
                 .filter(|c| c.added + c.deleted > 0)
@@ -235,11 +225,10 @@ impl Place {
 
     /// The line in pieces, each with its colour.
     pub fn spans(&self) -> Vec<(String, Ink)> {
-        let mut spans = vec![(self.dir.clone(), Ink::Dim)];
-        if let Some(branch) = &self.branch {
-            spans.push((" · ⎇ ".into(), Ink::Dimmer));
-            spans.push((branch.clone(), Ink::Branch));
-        }
+        let mut spans = match &self.branch {
+            Some(branch) => vec![("⎇ ".into(), Ink::Dimmer), (branch.clone(), Ink::Branch)],
+            None => vec![(self.dir.clone(), Ink::Dim)],
+        };
         let mut marks = Vec::new();
         if let Some((added, deleted)) = self.changes {
             marks.push((format!("+{added}"), Ink::Added));
@@ -262,50 +251,39 @@ impl Place {
         self.spans().into_iter().map(|(text, _)| text).collect()
     }
 
-    /// The line as it fits. The directory gives way first, from the middle, but keeps its last
-    /// level (`~/…/paddock`, then `…/paddock`); then the branch, from its end; only then the last
-    /// level itself, from its end. The counts always stay.
+    /// The line as it fits: the branch is cut at its end, and its counts always stay. The
+    /// directory gives way from its middle, but keeps its last level (`~/…/paddock`, then
+    /// `…/paddock`), and only then that from its end.
     pub fn fit(&self, fits: &dyn Fn(&str) -> bool) -> Place {
-        let with = |dir: &str, branch: Option<&str>| Place {
-            dir: dir.to_owned(),
-            branch: branch.map(str::to_owned),
-            ..self.clone()
+        let with = |cut: &str| match &self.branch {
+            Some(_) => Place {
+                branch: Some(cut.to_owned()),
+                ..self.clone()
+            },
+            None => Place {
+                dir: cut.to_owned(),
+                ..self.clone()
+            },
         };
-        let line = |dir: &str, branch: Option<&str>| fits(&with(dir, branch).text());
-        let branch = self.branch.as_deref();
-        if line(&self.dir, branch) {
-            return self.clone();
-        }
-        let (head, rest) = match self.dir.strip_prefix('/') {
-            Some(rest) => ("", rest),
-            None => self.dir.split_once('/').unwrap_or((&self.dir, "")),
-        };
-        let levels: Vec<&str> = rest.split('/').filter(|l| !l.is_empty()).collect();
-        // The shortest the directory goes before the branch gives way, and what is left to cut.
-        let (lead, last) = match levels.last() {
-            Some(last) if levels.len() >= 2 => ("…/", *last),
-            _ => ("", self.dir.as_str()),
-        };
-        if levels.len() >= 2 {
-            for start in 1..levels.len() {
-                let candidate = format!("{head}/…/{}", levels[start..].join("/"));
-                if line(&candidate, branch) {
-                    return with(&candidate, branch);
+        let within = |cut: &str| fits(&with(cut).text());
+        with(&match &self.branch {
+            Some(branch) => elide(branch, &within),
+            None => {
+                let short = shorten(&self.dir, &within);
+                let (lead, last) = match self.dir.rsplit_once('/') {
+                    Some((above, last)) if above.contains('/') => ("…/", last),
+                    _ => ("", self.dir.as_str()),
+                };
+                if short == self.dir || short.contains("/…/") {
+                    short
+                } else {
+                    format!(
+                        "{lead}{}",
+                        elide(last, &|cut| within(&format!("{lead}{cut}")))
+                    )
                 }
             }
-        }
-        let dir = format!("{lead}{last}");
-        if line(&dir, branch) {
-            return with(&dir, branch);
-        }
-        let branch = branch.map(|branch| elide(branch, &|cut| line(&dir, Some(cut))));
-        if line(&dir, branch.as_deref()) {
-            return with(&dir, branch.as_deref());
-        }
-        let last = elide(last, &|cut| {
-            line(&format!("{lead}{cut}"), branch.as_deref())
-        });
-        with(&format!("{lead}{last}"), branch.as_deref())
+        })
     }
 }
 
@@ -695,6 +673,17 @@ pub struct Card {
     pub group: String,
     /// The name without its prefix, unless another card in its group has the same short name.
     pub short: String,
+    /// What the row is headed: the repository's name on the row that stands for it, else the
+    /// agent's short name (P5-227).
+    pub title: String,
+    /// Faint after the title: the effort, after the agent's short name on a repository's row
+    /// (`main · high`).
+    pub who: Option<String>,
+    /// The row stands for its group, which has no heading: what the heading would say of the
+    /// agents under it, and its fold and button (P5-227).
+    pub lead: Option<Box<Heading>>,
+    /// It lies under its group's controller, set in by a line (P5-227).
+    pub under: bool,
     pub status: Status,
     /// Labelled `role=controller` (P5-182): a crown on the card's avatar corner, and the first
     /// place in its group.
@@ -710,7 +699,7 @@ pub struct Card {
     pub unread: bool,
     /// The kind, in the avatar.
     pub brand: Option<Brand>,
-    /// The `effort` label, quiet after the name.
+    /// The `effort` label.
     pub effort: Option<String>,
     pub time: String,
     /// The age's colour: the status's, drawn lighter, while it works, waits or fails; `None` for
@@ -718,8 +707,11 @@ pub struct Card {
     pub time_color: Option<Pick>,
     /// Under the name; `None` when there is nothing to say.
     pub preview: Option<Preview>,
-    /// Where the agent works, under the preview.
+    /// Where the agent works, under the name when there is no preview.
     pub place: Place,
+    /// The directory in full, with home written `~`, and the branch under it: the row's hover
+    /// note.
+    pub tip: Option<String>,
     pub details: Details,
     pub instance: Option<String>,
     pub cwd: Option<String>,
@@ -743,12 +735,21 @@ pub struct Card {
     pub delegates: Option<crate::delegates::Delegates>,
 }
 
-/// Keeps the name readable on a tight first line: while `room(card)` leaves the name less than
-/// `floor`, the effort goes (the details still have it). The age always stays.
-pub fn yield_to_name(card: &mut Card, room: &dyn Fn(&Card) -> f32, floor: f32) {
-    if room(card) < floor {
-        card.effort = None;
-    }
+/// Cuts the first line's words to `room`: first what is faint after the title, `gap` from it, down
+/// to nothing, then the title itself. `title` and `who` measure them.
+pub fn fit_title(
+    card: &mut Card,
+    room: f32,
+    gap: f32,
+    title: &dyn Fn(&str) -> f32,
+    who: &dyn Fn(&str) -> f32,
+) {
+    let left = room - title(&card.title) - gap;
+    card.who = (card.who.take())
+        .map(|text| elide(&text, &|cut| who(cut) <= left))
+        .filter(|text| text != "…");
+    let taken = card.who.as_deref().map_or(0.0, |text| gap + who(text));
+    card.title = elide(&card.title, &|cut| title(cut) <= room - taken);
 }
 
 /// What a click on a card does.
@@ -769,7 +770,8 @@ pub fn click(card: &Card) -> Click {
 }
 
 /// A group's heading: its name, how many agents it has, and their statuses for its bar: those
-/// waiting, working, stalled, the rest, then the idle.
+/// waiting, working, stalled, the rest, then the idle. On a row that stands for its group
+/// ([`Card::lead`]), of the agents under it alone.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Heading {
     /// The group, as [`Panel::group`] names it: empty for the agents without one.
@@ -919,13 +921,10 @@ pub enum Line {
     /// A workspace's title; its lines follow, each saying it is in it.
     Workspace(Tray),
     Group(Heading),
-    /// A whole repository of a workspace with no agent now, by its name; `grouped`, one of those
-    /// listed under the workspace's opened composite line (P5-164), indented and without
-    /// `No agents` of its own.
+    /// A whole repository of a workspace with no agent now, by its name.
     Vacant {
         workspace: String,
         repo: String,
-        grouped: bool,
     },
     /// Two or more of them in a workspace with agents, in one line after its groups, their names
     /// in order (P5-134); `open`, their own lines follow.
@@ -964,7 +963,8 @@ fn bar_rank(status: Status) -> u8 {
 /// window; `home` the home directory, written `~`. Text is whole: the drawing fits it to the card.
 /// The workspaces come first, by name, each with its groups; then the groups in none; then, under
 /// the `Idle` shelf at the foot, the workspaces with no agent but those opened (P5-134, P5-164). A
-/// folded group is its heading alone, a folded workspace its title.
+/// group is listed as [`rows`] says: folded, it is its heading alone, or its controller's row
+/// (P5-227); a folded workspace is its title.
 pub fn lines(
     panel: &Panel,
     error: Option<&str>,
@@ -976,7 +976,8 @@ pub fn lines(
     listed(panel, error, selected, here, home, now, true)
 }
 
-/// [`lines`] with every card, whatever is folded: the collapsed strip's.
+/// [`lines`] with every card, whatever is folded, each group after its heading: the collapsed
+/// strip's.
 pub fn unfolded(
     panel: &Panel,
     error: Option<&str>,
@@ -1017,7 +1018,8 @@ fn listed(
         bar
     };
     let showing = |agents: &[&Agent]| agents.iter().any(|a| selected == Some(a.name.as_str()));
-    // A group of `workspace`, or of none: its heading, and its cards unless folded away.
+    // A group of `workspace`, or of none: its heading, unless its first agent's row stands for
+    // it, and its cards but those folded away.
     let section = |lines: &mut Vec<Line>, agents: &[&Agent], workspace: Option<&Workspace>| {
         let project = panel.group(agents[0]);
         let place = workspace.map(|workspace| workspace.name.as_str());
@@ -1044,26 +1046,55 @@ fn listed(
                 repos
             }
         };
-        let folded = panel.folded.group(place, project);
-        lines.push(Line::Group(Heading {
+        let shape = if folds {
+            rows(project, agents)
+        } else {
+            Rows::Headed
+        };
+        // Those the heading speaks of: all of them, or those under the row that stands for it.
+        let headed = match shape {
+            Rows::Headed => agents,
+            Rows::Alone | Rows::Led => &agents[1..],
+        };
+        let folded = shape != Rows::Alone && panel.folded.group(place, project);
+        let heading = Heading {
             group: project.to_owned(),
             title: format!("{title}/"),
-            count: agents.len(),
-            bar: bar(agents),
+            count: headed.len(),
+            bar: bar(headed),
             folded,
-            showing: showing(agents),
-            stack: stacked(agents, selected),
+            showing: showing(headed),
+            stack: stacked(headed, selected),
             workspace: place.map(str::to_owned),
             repos,
-        }));
-        if folded && folds {
-            return;
-        }
-        for a in agents {
+        };
+        let drawn = |a: &Agent| {
             let mut card = card(panel, a, group(&a.name), selected, here, home, now);
             if short_counts[&(project, card.short.as_str())] > 1 {
                 card.short.clone_from(&a.name);
+                card.title.clone_from(&a.name);
             }
+            card
+        };
+        if shape == Rows::Headed {
+            lines.push(Line::Group(heading));
+        } else {
+            // A group's controllers are listed first.
+            let mut card = drawn(agents[0]);
+            project.clone_into(&mut card.title);
+            card.who = Some(match &card.effort {
+                Some(effort) => format!("{} · {effort}", card.short),
+                None => card.short.clone(),
+            });
+            card.lead = Some(Box::new(heading));
+            lines.push(Line::Agent(Box::new(card)));
+        }
+        if folded && folds {
+            return;
+        }
+        for a in headed {
+            let mut card = drawn(a);
+            card.under = shape == Rows::Led;
             lines.push(Line::Agent(Box::new(card)));
         }
     };
@@ -1098,7 +1129,7 @@ fn listed(
         if folded && folds {
             continue;
         }
-        // Its whole repositories with no agent now keep a line, among its groups by name.
+        // Its whole repositories with no agent now keep a line, after its groups (P5-227).
         let mut vacant: Vec<String> = workspace
             .repos
             .iter()
@@ -1111,16 +1142,15 @@ fn listed(
             lines.push(Line::Empty(name.to_owned()));
             continue;
         }
-        let empty = |repo: String, grouped: bool| Line::Vacant {
+        let empty = |repo: String| Line::Vacant {
             workspace: name.to_owned(),
             repo,
-            grouped,
         };
-        // Two or more beside agents: one line after its groups, opened out on a click (P5-134).
+        for agents in agents.chunk_by(same_group) {
+            section(&mut lines, agents, Some(workspace));
+        }
+        // Two or more beside agents: in one line, opened out on a click (P5-134).
         if !agents.is_empty() && vacant.len() > 1 {
-            for agents in agents.chunk_by(same_group) {
-                section(&mut lines, agents, Some(workspace));
-            }
             let open = panel.folded.vacant_open(name);
             lines.push(Line::Vacancies {
                 workspace: name.to_owned(),
@@ -1128,19 +1158,11 @@ fn listed(
                 open,
             });
             if open || !folds {
-                lines.extend(vacant.into_iter().map(|repo| empty(repo, true)));
+                lines.extend(vacant.into_iter().map(empty));
             }
             continue;
         }
-        let mut vacant = vacant.into_iter().peekable();
-        for agents in agents.chunk_by(same_group) {
-            let group = panel.group(agents[0]);
-            while let Some(repo) = vacant.next_if(|repo| repo.as_str() < group) {
-                lines.push(empty(repo, false));
-            }
-            section(&mut lines, agents, Some(workspace));
-        }
-        lines.extend(vacant.map(|repo| empty(repo, false)));
+        lines.extend(vacant.into_iter().map(empty));
     }
     for agents in rest.chunk_by(same_group) {
         section(&mut lines, agents, None);
@@ -1185,6 +1207,19 @@ fn card(
         Status::Working | Status::Waiting | Status::Error | Status::Failed => Some(look.color),
         _ => None,
     };
+    let tip = a.cwd.as_deref().map(|cwd| {
+        let dir = tilde(cwd, home);
+        match branch(git) {
+            Some(branch) => format!("{dir}\n⎇ {branch}"),
+            None => dir,
+        }
+    });
+    let effort = a
+        .labels
+        .get("effort")
+        .and_then(|v| v.as_str())
+        .filter(|v| !v.is_empty())
+        .map(str::to_owned);
     let preview = preview(a, status, title(a, prefix), panel.reply(a, now));
     let preview_names_tool = matches!(preview, Some(Preview::Busy { tool: Some(_), .. }));
     let details = details(
@@ -1208,16 +1243,16 @@ fn card(
         // Open in a pane here, it is in view: not unread.
         unread: !is_here && panel.unread.contains(&a.name),
         brand: a.kind.as_deref().map(brand),
-        effort: a
-            .labels
-            .get("effort")
-            .and_then(|v| v.as_str())
-            .filter(|v| !v.is_empty())
-            .map(str::to_owned),
+        title: short.clone(),
+        who: effort.clone(),
+        lead: None,
+        under: false,
+        effort,
         time: short_time(origin.map(|v| now - v)),
         time_color,
         preview,
         place,
+        tip,
         details,
         look,
         short,
@@ -1294,9 +1329,22 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(groups, [("agents/", 1), ("p/", 2), ("q/", 1)]);
+        // One agent alone has no heading: its row is titled with the group's name (P5-227).
+        assert_eq!(groups, [("agents/", 1), ("p/", 2)]);
         let shorts: Vec<_> = cards(&lines).iter().map(|c| c.short.as_str()).collect();
         assert_eq!(shorts, ["solo", "a", "b", "c"]);
+        let titles: Vec<_> = (cards(&lines).iter())
+            .map(|c| (c.title.as_str(), c.who.as_deref(), c.lead.is_some()))
+            .collect();
+        assert_eq!(
+            titles,
+            [
+                ("solo", None, false),
+                ("a", None, false),
+                ("b", None, false),
+                ("q", Some("c"), true),
+            ]
+        );
     }
 
     fn summary(added: u64, deleted: u64) -> Option<Summary> {
@@ -1321,6 +1369,7 @@ mod tests {
             agent("p/c", "idle"),
             agent("p/d", "idle"),
             agent("q/e", "idle"),
+            agent("q/f", "idle"),
         ]);
         let stacks = |selected: Option<&str>| -> Vec<(String, Vec<String>)> {
             lines(&panel, None, selected, &[], None, 100.0)
@@ -1337,14 +1386,14 @@ mod tests {
             stacks(Some("p/c")),
             [
                 ("p/".to_owned(), stack(&["p/c", "p/a", "p/b"])),
-                ("q/".to_owned(), stack(&["q/e"])),
+                ("q/".to_owned(), stack(&["q/e", "q/f"])),
             ]
         );
         // Its agent is not one of this group's: the group's first leads.
         assert_eq!(stacks(Some("q/e"))[0].1, stack(&["p/a", "p/b", "p/c"]));
         // Nothing shown: as listed.
         assert_eq!(stacks(None)[0].1, stack(&["p/a", "p/b", "p/c"]));
-        assert_eq!(stacks(None)[1].1, stack(&["q/e"]));
+        assert_eq!(stacks(None)[1].1, stack(&["q/e", "q/f"]));
     }
 
     #[test]
@@ -1572,12 +1621,11 @@ mod tests {
             ahead: 1,
             ..place("~/code/paddock", Some("main"))
         };
-        assert_eq!(full.text(), "~/code/paddock · ⎇ main  +25 -3 ?2 ↑1");
+        assert_eq!(full.text(), "⎇ main  +25 -3 ?2 ↑1");
         let inks: Vec<Ink> = full.spans().into_iter().map(|(_, ink)| ink).collect();
         assert_eq!(
             inks,
             [
-                Ink::Dim,
                 Ink::Dimmer,
                 Ink::Branch,
                 Ink::Dimmer,
@@ -1591,17 +1639,17 @@ mod tests {
             ]
         );
         // A clean worktree shows no counts; untracked files and commits ahead show alone.
-        assert_eq!(place("~/x", Some("main")).text(), "~/x · ⎇ main");
+        assert_eq!(place("~/x", Some("main")).text(), "⎇ main");
         let untracked = Place {
             untracked: 4,
             ..place("~/x", Some("main"))
         };
-        assert_eq!(untracked.text(), "~/x · ⎇ main  ?4");
+        assert_eq!(untracked.text(), "⎇ main  ?4");
         let ahead = Place {
             ahead: 3,
             ..place("~/x", Some("main"))
         };
-        assert_eq!(ahead.text(), "~/x · ⎇ main  ↑3");
+        assert_eq!(ahead.text(), "⎇ main  ↑3");
         // Changes from Git: none counted means none shown; binary files stay in the details.
         let git = |added, deleted, binary| {
             Some(Summary {
@@ -1618,17 +1666,18 @@ mod tests {
         };
         assert_eq!(
             Place::new("~/x".into(), Some(&git(0, 0, 2))).text(),
-            "~/x · ⎇ main"
+            "⎇ main"
         );
         assert_eq!(
             Place::new("~/x".into(), Some(&git(0, 7, 0))).text(),
-            "~/x · ⎇ main  +0 -7"
+            "⎇ main  +0 -7"
         );
+        // No branch: the directory.
         assert_eq!(Place::new("~/x".into(), Some(&None)).text(), "~/x");
     }
 
     #[test]
-    fn a_tight_place_line_keeps_the_project_and_gives_up_the_branch_next() {
+    fn a_tight_place_line_keeps_the_counts_and_cuts_the_branch() {
         let within = |n: usize| move |text: &str| text.chars().count() <= n;
         let line = Place {
             changes: Some((12, 3)),
@@ -1636,81 +1685,20 @@ mod tests {
             ..place("~/Developer/personal_projs/paddock", Some("p5-8-cards"))
         };
         let fit = |n| line.fit(&within(n)).text();
-        assert_eq!(
-            fit(80),
-            "~/Developer/personal_projs/paddock · ⎇ p5-8-cards  +12 -3 ↑1"
-        );
-        // Whole levels go from the middle of the directory first…
-        assert_eq!(
-            fit(52),
-            "~/…/personal_projs/paddock · ⎇ p5-8-cards  +12 -3 ↑1"
-        );
-        assert_eq!(fit(40), "~/…/paddock · ⎇ p5-8-cards  +12 -3 ↑1");
-        // …down to the last level, the project…
-        assert_eq!(fit(35), "…/paddock · ⎇ p5-8-cards  +12 -3 ↑1");
-        // …then the branch, from its end; the counts stay…
-        assert_eq!(fit(30), "…/paddock · ⎇ p5-8…  +12 -3 ↑1");
-        assert_eq!(fit(26), "…/paddock · ⎇ …  +12 -3 ↑1");
-        // …and only then the last level itself, from its end.
-        assert_eq!(fit(23), "…/pad… · ⎇ …  +12 -3 ↑1");
-        // A long branch gives way while the project still shows.
-        let long = Place {
-            changes: Some((400, 0)),
-            ..place(
-                "~/Developer/personal_projs/paddock",
-                Some("feature/an-unusually-long-branch-name"),
-            )
-        };
-        assert_eq!(
-            long.fit(&within(37)).text(),
-            "…/paddock · ⎇ feature/an-un…  +400 -0"
-        );
-        // Without Git, only the directory; one with a single level is cut from its end.
+        assert_eq!(fit(80), "⎇ p5-8-cards  +12 -3 ↑1");
+        // The branch from its end; the counts stay.
+        assert_eq!(fit(18), "⎇ p5-8…  +12 -3 ↑1");
+        assert_eq!(fit(1), "⎇ …  +12 -3 ↑1");
+        // Without a branch, only the directory: whole levels go from its middle, and one with a
+        // single level is cut from its end.
         assert_eq!(place("/opt/a/b/c", None).fit(&within(6)).text(), "/…/b/c");
+        let project = place("~/Developer/paddock", None);
+        assert_eq!(project.fit(&within(11)).text(), "~/…/paddock");
+        assert_eq!(project.fit(&within(9)).text(), "…/paddock");
+        assert_eq!(project.fit(&within(6)).text(), "…/pad…");
         assert_eq!(
             place("/tmp-very-long", None).fit(&within(6)).text(),
             "/tmp-…"
-        );
-    }
-
-    #[test]
-    fn a_worktree_named_after_its_branch_names_it_once() {
-        let git = |branch: &str| {
-            Some(Summary {
-                main_repository: None,
-                head: Head::Branch(branch.into()),
-                ahead: Some((3, "origin/main".into())),
-                changes: Some(Changes {
-                    added: 186,
-                    deleted: 14,
-                    binary: 0,
-                }),
-                untracked: Some(0),
-            })
-        };
-        let worktree = Place::new(
-            "~/Developer/personal_projs/canter-worktrees/p1-9-readonly".into(),
-            Some(&git("p1-9-readonly")),
-        );
-        assert_eq!(
-            worktree.text(),
-            "~/Developer/personal_projs/canter-worktrees · ⎇ p1-9-readonly  +186 -14 ↑3"
-        );
-        // Tight, the directory still gives way first and the branch stays whole.
-        let within = |n: usize| move |text: &str| text.chars().count() <= n;
-        assert_eq!(
-            worktree.fit(&within(54)).text(),
-            "~/…/canter-worktrees · ⎇ p1-9-readonly  +186 -14 ↑3"
-        );
-        // A directory named otherwise than its branch reads as before.
-        assert_eq!(
-            Place::new("~/code/canter".into(), Some(&git("main"))).text(),
-            "~/code/canter · ⎇ main  +186 -14 ↑3"
-        );
-        // Only a whole last level counts.
-        assert_eq!(
-            Place::new("~/code/xmain".into(), Some(&git("main"))).text(),
-            "~/code/xmain · ⎇ main  +186 -14 ↑3"
         );
     }
 
@@ -1839,29 +1827,31 @@ mod tests {
     }
 
     #[test]
-    fn the_effort_makes_room_for_the_name() {
+    fn what_is_faint_makes_room_for_the_title() {
         let mut labels = serde_json::Map::new();
         labels.insert("effort".into(), "xhigh".into());
         let a = Agent {
-            last_tool: Some("Bash".into()),
-            kind: Some("claude".into()),
             labels,
-            ..agent("p/a", "working")
+            ..agent("p/builder", "working")
         };
-        let panel = panel(vec![a]);
+        // Beside another, so its own name is its title.
+        let panel = panel(vec![a, agent("p/other", "idle")]);
         let lines = lines(&panel, None, None, &[], None, 100.0);
-        let card = cards(&lines)[0].clone();
-        // 100 of room, less 30 for the effort.
-        let room = |c: &Card| 100.0 - if c.effort.is_some() { 30.0 } else { 0.0 };
-        let kept = |floor: f32| {
+        let card = (cards(&lines).into_iter())
+            .find(|card| card.name == "p/builder")
+            .unwrap()
+            .clone();
+        // A letter is 1 wide.
+        let wide = |text: &str| text.chars().count() as f32;
+        let kept = |room: f32| {
             let mut card = card.clone();
-            yield_to_name(&mut card, &room, floor);
-            (card.effort.is_some(), card.time.clone())
+            fit_title(&mut card, room, 1.0, &wide, &wide);
+            (card.title, card.who)
         };
-        assert_eq!(kept(60.0), (true, "—".into()));
-        assert_eq!(kept(90.0), (false, "—".into()));
-        // Even when nothing more can go, the age stays; the name is cut instead.
-        assert_eq!(kept(200.0), (false, "—".into()));
+        assert_eq!(kept(13.0), ("builder".into(), Some("xhigh".into())));
+        assert_eq!(kept(11.0), ("builder".into(), Some("xh…".into())));
+        assert_eq!(kept(9.0), ("builder".into(), None));
+        assert_eq!(kept(5.0), ("buil…".into(), None));
     }
 
     #[test]
@@ -2073,10 +2063,8 @@ mod tests {
                 title: None
             })
         );
-        assert_eq!(
-            card.place.text(),
-            "~/code/paddock · ⎇ p2d-render  +25 -3 ?3 ↑2"
-        );
+        assert_eq!(card.place.text(), "⎇ p2d-render  +25 -3 ?3 ↑2");
+        assert_eq!(card.tip.as_deref(), Some("~/code/paddock\n⎇ p2d-render"));
         // In its details: the branch and changes, the rest in cells, the full path, the instance.
         let chips = |card: &Card| -> Vec<String> {
             card.details
@@ -2342,7 +2330,7 @@ mod tests {
         let voice_group = |lines: &[Line]| {
             lines
                 .iter()
-                .any(|line| matches!(line, Line::Group(h) if h.group == "voice"))
+                .any(|line| matches!(line, Line::Agent(card) if card.title == "voice"))
         };
         // Voice off: the hub has its own group, as before.
         let open = lines(&panel, None, None, &[], None, 100.0);

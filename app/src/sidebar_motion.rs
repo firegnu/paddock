@@ -232,12 +232,7 @@ impl CardMotion {
 impl Sidebar {
     /// The cards whose agents have gone, each fading out where it was drawn last, over the list
     /// (`stale`, dimmed) and doing nothing when clicked.
-    pub(super) fn leaving_cards(
-        &self,
-        stale: bool,
-        grounds: Grounds,
-        in_well: Grounds,
-    ) -> Vec<AnyElement> {
+    pub(super) fn leaving_cards(&self, stale: bool, grounds: Grounds) -> Vec<AnyElement> {
         let leaving: Vec<(Card, Bounds<f32>, f32)> = (self.cards.borrow().leaving().into_iter())
             .map(|(card, at, shown)| (card.clone(), at, shown))
             .collect();
@@ -254,11 +249,7 @@ impl Sidebar {
                     leave: Box::new(|_, _, _| {}),
                     stop: none(),
                     details: none(),
-                };
-                let grounds = if card.workspace.is_some() {
-                    in_well
-                } else {
-                    grounds
+                    fold: None,
                 };
                 div()
                     .absolute()
@@ -278,6 +269,9 @@ impl Sidebar {
                         grounds,
                         asking: false,
                         ripple: None,
+                        width: self.width,
+                        last: true,
+                        options: None,
                     })
                     .into_any_element()
             })

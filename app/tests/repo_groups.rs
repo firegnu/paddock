@@ -60,7 +60,7 @@ fn repository_groups_replace_prefixes_after_loading_and_merge_equal_names() {
     // No Git result yet: the original prefix groups are used.
     assert_eq!(
         groups(&panel).into_iter().map(|g| g.0).collect::<Vec<_>>(),
-        ["agents/", "gone/", "jb-finetune/", "jbfinetune/", "unread/"]
+        ["agents/", "jb-finetune/"]
     );
     repository(&mut panel, "/repos/jb-finetune/sub", "/repos/jb-finetune");
     repository(&mut panel, "/trees/generation", "/repos/jb-finetune");
@@ -69,13 +69,11 @@ fn repository_groups_replace_prefixes_after_loading_and_merge_equal_names() {
         groups(&panel),
         vec![
             ("agents/".into(), 1, vec![Status::Idle]),
-            ("gone/".into(), 1, vec![Status::Idle]),
             (
                 "jb-finetune/".into(),
                 3,
                 vec![Status::Waiting, Status::Working, Status::Idle]
             ),
-            ("unread/".into(), 1, vec![Status::Idle]),
         ]
     );
     panel.select(Some("jbfinetune/dev".into()));
@@ -196,18 +194,13 @@ fn a_folded_group_keeps_its_heading_count_and_bar_and_leaves_out_its_cards() {
         "# paddock/ 2 [Working, Idle]",
         "paddock/dev",
         "paddock/main",
-        "# ranch/ 1 [Waiting]",
         "ranch/main",
     ];
     assert_eq!(shown(&panel, None), open);
     panel.folded.toggle_group(None, "paddock");
     assert_eq!(
         shown(&panel, None),
-        [
-            "# paddock/ 2 [Working, Idle] folded",
-            "# ranch/ 1 [Waiting]",
-            "ranch/main",
-        ]
+        ["# paddock/ 2 [Working, Idle] folded", "ranch/main",]
     );
     // Its bar follows its agents while it stays folded; the active pane's agent in it is said.
     panel.absorb(
@@ -216,6 +209,12 @@ fn a_folded_group_keeps_its_heading_count_and_bar_and_leaves_out_its_cards() {
                 name: "paddock/main".into(),
                 cwd: Some("/w/paddock".into()),
                 state: Some("blocked".into()),
+                ..Default::default()
+            },
+            Agent {
+                name: "paddock/dev".into(),
+                cwd: Some("/w/paddock".into()),
+                state: Some("idle".into()),
                 ..Default::default()
             },
             Agent {
@@ -230,11 +229,7 @@ fn a_folded_group_keeps_its_heading_count_and_bar_and_leaves_out_its_cards() {
     );
     assert_eq!(
         shown(&panel, Some("paddock/main")),
-        [
-            "# paddock/ 1 [Waiting] folded showing",
-            "# ranch/ 1 [Idle]",
-            "ranch/main",
-        ]
+        ["# paddock/ 2 [Waiting, Idle] folded showing", "ranch/main",]
     );
     // The strip shows every agent whatever is folded.
     let tiles: Vec<String> = card::unfolded(&panel, None, None, &[], None, 100.0)
@@ -244,15 +239,15 @@ fn a_folded_group_keeps_its_heading_count_and_bar_and_leaves_out_its_cards() {
             _ => None,
         })
         .collect();
-    assert_eq!(tiles, ["paddock/main", "ranch/main"]);
+    assert_eq!(tiles, ["paddock/main", "paddock/dev", "ranch/main"]);
     // Opened again, the lines are what they were.
     panel.folded.toggle_group(None, "paddock");
     assert_eq!(
         shown(&panel, None),
         [
-            "# paddock/ 1 [Waiting]",
+            "# paddock/ 2 [Waiting, Idle]",
             "paddock/main",
-            "# ranch/ 1 [Idle]",
+            "paddock/dev",
             "ranch/main",
         ]
     );
@@ -261,27 +256,30 @@ fn a_folded_group_keeps_its_heading_count_and_bar_and_leaves_out_its_cards() {
 #[test]
 fn moving_between_cards_skips_folded_groups() {
     let mut panel = panel(&[
+        // Two in each: a repository's only agent cannot be folded away (P5-227).
         ("a/one", "/w/a", "idle"),
+        ("a/two", "/w/a", "idle"),
         ("b/one", "/w/b", "idle"),
         ("b/two", "/w/b", "idle"),
         ("c/one", "/w/c", "idle"),
+        ("c/two", "/w/c", "idle"),
     ]);
     panel.folded.toggle_group(None, "b");
-    panel.select(Some("a/one".into()));
+    panel.select(Some("a/two".into()));
     panel.move_selection(1, 100.0);
     assert_eq!(panel.selected.as_deref(), Some("c/one"));
     panel.move_selection(-1, 100.0);
-    assert_eq!(panel.selected.as_deref(), Some("a/one"));
+    assert_eq!(panel.selected.as_deref(), Some("a/two"));
     // From a card folded away, to the nearest one in view either way.
     panel.select(Some("b/two".into()));
     panel.move_selection(1, 100.0);
     assert_eq!(panel.selected.as_deref(), Some("c/one"));
     panel.select(Some("b/one".into()));
     panel.move_selection(-1, 100.0);
-    assert_eq!(panel.selected.as_deref(), Some("a/one"));
+    assert_eq!(panel.selected.as_deref(), Some("a/two"));
     // Everything folded: the selection stays.
     panel.folded.toggle_group(None, "a");
     panel.folded.toggle_group(None, "c");
     panel.move_selection(1, 100.0);
-    assert_eq!(panel.selected.as_deref(), Some("a/one"));
+    assert_eq!(panel.selected.as_deref(), Some("a/two"));
 }

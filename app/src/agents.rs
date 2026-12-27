@@ -478,13 +478,25 @@ impl Panel {
         self.select(Some(in_view[at].name.clone()));
     }
 
-    /// Whether the agent's card shows: it is listed (P5-209), and neither its group nor its
-    /// workspace is folded.
+    /// Whether the agent's row shows: it is listed (P5-209), its workspace is not folded, and
+    /// neither is its group, but for the row that stands for the group itself (P5-227).
     fn in_view(&self, agent: &Agent) -> bool {
         let workspace = self.workspace(agent);
-        self.listed(agent)
-            && !workspace.is_some_and(|name| self.folded.workspace(name))
-            && !self.folded.group(workspace, self.group(agent))
+        if !self.listed(agent) || workspace.is_some_and(|name| self.folded.workspace(name)) {
+            return false;
+        }
+        let group = self.group(agent);
+        if !self.folded.group(workspace, group) {
+            return true;
+        }
+        let of_group: Vec<&Agent> = (self.agents.iter())
+            .filter(|a| self.listed(a) && self.workspace(a) == workspace && self.group(a) == group)
+            .collect();
+        match rows(group, &of_group) {
+            Rows::Alone => true,
+            Rows::Led => controller(agent),
+            Rows::Headed => false,
+        }
     }
 
     /// The main worktree of the repository the agent works in, once Git has told. This only
@@ -611,7 +623,6 @@ impl Panel {
                 .and_then(|name| workspaces.iter().position(|w| w.name == name))
                 .unwrap_or(workspaces.len())
         };
-        let controller = |agent: &Agent| agent.role() == Some(crate::corral::Role::Controller);
         let mut agents: Vec<_> = self.agents.iter().map(|a| (rank(a), a)).collect();
         agents.sort_by(|(rank_a, a), (rank_b, b)| {
             rank_a
@@ -701,6 +712,35 @@ impl Status {
             other => other,
         }
     }
+}
+
+/// How a group's agents are listed (P5-227).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Rows {
+    /// One agent: its row stands for the repository, and is never folded away.
+    Alone,
+    /// One controller and others: its row stands for the repository, the others under it. Folded,
+    /// the others go.
+    Led,
+    /// Under a heading: several agents with no controller or more than one, or those of no
+    /// repository and no prefix. Folded, all of them go.
+    Headed,
+}
+
+/// How `agents`, all those listed of `group`, are listed.
+pub fn rows(group: &str, agents: &[&Agent]) -> Rows {
+    if group.is_empty() {
+        return Rows::Headed;
+    }
+    match agents {
+        [_] => Rows::Alone,
+        _ if agents.iter().filter(|a| controller(a)).count() == 1 => Rows::Led,
+        _ => Rows::Headed,
+    }
+}
+
+fn controller(agent: &Agent) -> bool {
+    agent.role() == Some(crate::corral::Role::Controller)
 }
 
 pub fn group(name: &str) -> &str {
