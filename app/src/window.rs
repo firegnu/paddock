@@ -2455,6 +2455,7 @@ impl PaddockWindow {
             right_sidebar: self.right.saved(),
             machines,
             chats: self.chats.chosen.clone(),
+            chat_width: self.chats.width,
             ..Layout::of(workspace, |pane| self.content(0, pane, cx))
         };
         self.store.save(&layout);
@@ -5995,7 +5996,7 @@ impl PaddockWindow {
     ) -> AnyElement {
         let active = pane == self.workspace.active_pane();
         let header = header_shown(self.workspace.tab().panes().len());
-        let background = hsla(self.theme.terminal().background, 1.0);
+        let background = self.pane_ground(pane);
         // The veil cross-fades as the keys go from pane to pane (P5-148a; `dimmed` at rest).
         let veil = self.pane_veil(pane);
         let opacity = self.pane_shown(pane);
@@ -6019,6 +6020,7 @@ impl PaddockWindow {
         let chat = self.chat_in(pane);
         let chatting = chat.is_some();
         self.panel()
+            .bg(background)
             .when(opacity < 1.0, |this| this.opacity(opacity))
             .id(("pane", pane as usize))
             .group(SharedString::from(format!("pane-{pane}")))
@@ -6295,15 +6297,7 @@ impl PaddockWindow {
             .pl(ui.px(PANE_HEADER_START))
             .pr(ui.px(PANE_HEADER_END))
             .text_size(ui.px(PANE_HEADER_TEXT))
-            .child(self.badge(
-                pane,
-                agents,
-                now,
-                hsla(self.theme.terminal().background, 1.0),
-                None,
-                BADGE,
-                &ui,
-            ))
+            .child(self.badge(pane, agents, now, self.pane_ground(pane), None, BADGE, &ui))
             // Another machine's agent: the machine before its name (P5-122).
             .children(machine.map(|machine| {
                 let ink = self.machine_ink();

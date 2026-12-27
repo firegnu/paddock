@@ -43,11 +43,11 @@ use std::{
 
 const HELP: &str = "shot --out FILE.png [--layer none|overview|menubar|kanban|inbox|settings|look] [--look FOLDER] [--light] \
 [--asks command|long|wide|question|questions|nothing] [--limits plenty|low|used-up|old|unknown|missing] [--mouse X,Y] \
-[--chat idle|working|asking|approval|unsupported|typing|merged] \
+[--chat idle|working|asking|approval|unsupported|typing|merged|long] \
 [--size WIDTHxHEIGHT] [--ui-size PX] [--sidebar WIDTH] [--workspaces] [--do 'STEP']...
 --workspaces adds more repositories and agents, in workspaces and in none.
 Steps run after --layer and --mouse in the front window (coordinates in points):
-  click X,Y | drag X,Y X,Y | move X,Y | scroll X,Y DY (points, negative scrolls down)
+  click X,Y | double X,Y | drag X,Y X,Y | move X,Y | scroll X,Y DY (points, negative scrolls down)
   key cmd-shift-a | type TEXT | wait SECONDS
 Use --do 'key cmd' before a click for a Command-click, e.g. on a terminal link.
 Each step saves FILE-01.png, FILE-02.png, ... and the last also saves FILE.png.";
@@ -55,6 +55,7 @@ Each step saves FILE-01.png, FILE-02.png, ... and the last also saves FILE.png."
 #[derive(Debug, PartialEq)]
 enum Step {
     Click(Point<Pixels>),
+    Double(Point<Pixels>),
     Drag(Point<Pixels>, Point<Pixels>),
     Move(Point<Pixels>),
     Scroll(Point<Pixels>, f32),
@@ -82,6 +83,7 @@ fn step(text: &str) -> Result<Step> {
     let parts: Vec<_> = text.split_whitespace().collect();
     Ok(match parts.as_slice() {
         ["click", at] => Step::Click(position(at)?),
+        ["double", at] => Step::Double(position(at)?),
         ["drag", start, end] => Step::Drag(position(start)?, position(end)?),
         ["move", at] => Step::Move(position(at)?),
         ["scroll", at, dy] => Step::Scroll(position(at)?, number(dy)?),
@@ -101,7 +103,7 @@ fn step(text: &str) -> Result<Step> {
         }
         ["wait", seconds] => Step::Wait(Duration::try_from_secs_f64(seconds.parse()?)?),
         _ => bail!(
-            "expected click, drag, move, scroll, key, type or wait and its arguments (see --help)"
+            "expected click, double, drag, move, scroll, key, type or wait and its arguments (see --help)"
         ),
     })
 }
@@ -788,6 +790,7 @@ fn layout(stage: &Stage, ask: &Ask) -> Layout {
             .iter()
             .map(|scene| (None, scene.agent().to_owned()))
             .collect(),
+        chat_width: None,
     }
 }
 
@@ -861,7 +864,12 @@ fn perform(cx: &mut HeadlessAppContext, shown: AnyWindowHandle, action: &Step) -
             modifiers,
         })
     };
-    if let Step::Click(at) | Step::Drag(at, _) | Step::Move(at) | Step::Scroll(at, _) = action {
+    if let Step::Click(at)
+    | Step::Double(at)
+    | Step::Drag(at, _)
+    | Step::Move(at)
+    | Step::Scroll(at, _) = action
+    {
         ensure!(
             inside(at) && !matches!(action, Step::Drag(_, end) if !inside(end)),
             "position outside the front window"
@@ -919,36 +927,43 @@ fn perform(cx: &mut HeadlessAppContext, shown: AnyWindowHandle, action: &Step) -
                 }),
             )?;
         }
-        Step::Click(at) | Step::Drag(at, _) => {
+        Step::Click(at) | Step::Double(at) | Step::Drag(at, _) => {
             if modifiers.platform {
                 // Terminal file links are checked off the UI thread on hover.
                 go_on(cx, Duration::from_millis(150))?;
             }
-            event(
-                cx,
-                PlatformInput::MouseDown(MouseDownEvent {
-                    position: *at,
-                    click_count: 1,
-                    modifiers,
-                    ..Default::default()
-                }),
-            )?;
-            let end = if let Step::Drag(_, end) = action {
-                event(cx, movement((*at + *end) * 0.5, Some(MouseButton::Left)))?;
-                event(cx, movement(*end, Some(MouseButton::Left)))?;
-                *end
+            let clicks = if matches!(action, Step::Double(_)) {
+                2
             } else {
-                *at
+                1
             };
-            event(
-                cx,
-                PlatformInput::MouseUp(MouseUpEvent {
-                    position: end,
-                    click_count: 1,
-                    modifiers,
-                    ..Default::default()
-                }),
-            )?;
+            for click_count in 1..=clicks {
+                event(
+                    cx,
+                    PlatformInput::MouseDown(MouseDownEvent {
+                        position: *at,
+                        click_count,
+                        modifiers,
+                        ..Default::default()
+                    }),
+                )?;
+                let end = if let Step::Drag(_, end) = action {
+                    event(cx, movement((*at + *end) * 0.5, Some(MouseButton::Left)))?;
+                    event(cx, movement(*end, Some(MouseButton::Left)))?;
+                    *end
+                } else {
+                    *at
+                };
+                event(
+                    cx,
+                    PlatformInput::MouseUp(MouseUpEvent {
+                        position: end,
+                        click_count,
+                        modifiers,
+                        ..Default::default()
+                    }),
+                )?;
+            }
             if modifiers.platform {
                 event(cx, PlatformInput::ModifiersChanged(Default::default()))?;
             }
