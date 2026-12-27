@@ -5,7 +5,7 @@
 //! seconds (P5-34), a cell whose commits rose at a refresh swells once, and a hovered day shows its
 //! card; clicking the header folds it to one line. With the system's Reduce Motion on, nothing
 //! moves. Colours are the theme's: solid steps from the accent deep in the sidebar's colour to the
-//! accent white-hot, the busiest two glowing.
+//! accent white-hot. Nothing glows and the panel has no edge (P5-227): it moves by its colours.
 use crate::{
     activity::{self, Ask, Counts, Day, Poller},
     fonts::UiFont,
@@ -47,11 +47,11 @@ impl EventEmitter<Folded> for ActivityView {}
 // Sizes, in points at the base interface size.
 /// Apart from the sidebar's edges, as the cards are.
 const MARGIN_X: f32 = 10.0;
-const PAD_X: f32 = 12.0;
+const PAD_X: f32 = 13.0;
 const PAD_TOP: f32 = 11.0;
 const PAD_BOTTOM: f32 = 10.0;
 const FOLDED_Y: f32 = 9.0;
-const RADIUS: f32 = 12.0;
+const RADIUS: f32 = 14.0;
 const ROW_GAP: f32 = 8.0;
 /// A line's height for its text's size, as the sidebar sets it.
 const LINE: f32 = 1.3;
@@ -87,10 +87,8 @@ const HOT: f32 = 0.6;
 /// the text is hardly brighter than the accent (Kanagawa's carpYellow on fujiWhite), it goes on
 /// towards white until it is.
 const HOT_STEP: f32 = 1.18;
-/// A cell the sweep lights at its brightest: this far towards [`FLASH`], its glow this much
-/// stronger again.
+/// A cell the sweep lights at its brightest: this far towards [`FLASH`].
 const SWEEP_LIFT: f32 = 0.7;
-const SWEEP_BURN: f32 = 0.6;
 /// The sweep's light: the accent this far towards the text, whiter than the busiest level.
 const FLASH: f32 = 0.85;
 /// How often the sweep is drawn as it crosses the grid.
@@ -99,19 +97,21 @@ const SWEEP_FPS: f32 = 30.0;
 const TICK: Duration = Duration::from_millis(250);
 /// The repositories a day's card names before the rest are put together.
 const NAMED: usize = 3;
-/// Today's glow without motion, part way through a breath.
-const STILL_GLOW: f32 = 0.4;
-/// How often today's breath is drawn: it never stops, and a slow glow needs few frames.
-const GLOW_FPS: f32 = 15.0;
-/// Today's ring: how far from its cell, and how wide.
+/// Today's ring without motion, part way through a breath.
+const STILL: f32 = 0.4;
+/// How often today's breath is drawn: it never stops, and a slow one needs few frames.
+const BREATH_FPS: f32 = 15.0;
+/// Today's ring: how far from its cell, and how wide; and how strong at a breath's end.
 const HALO_GAP: f32 = 1.0;
 const HALO_WIDTH: f32 = 1.25;
+const HALO_FAINT: f32 = 0.6;
 
 /// The theme's colours the panel uses.
 #[derive(Clone, Copy)]
 struct Colors {
     ground: Hsla,
-    edge: Hsla,
+    /// The panel's own ground, that of the list's workspaces (P5-227), as see-through.
+    panel: Hsla,
     /// The five levels, no commits to the busiest (see [`ramp`]).
     levels: [Hsla; 5],
     accent: Hsla,
@@ -131,15 +131,12 @@ impl Colors {
         let text = fg(|t| t.agents_text);
         let accent = fg(|t| t.agents_accent);
         let base = hsla(theme.bg(|t| t.agents_bg), 1.0);
-        // The panel lies over the list's end (P5-70): its ground is the sidebar's colour, a little
-        // towards the text, and lets what scrolls under it show faintly. Over the material, its
-        // edge a tint of the text as the sidebar's grounds are; on the sidebar's own colour, its
-        // rule.
-        let (tint, edge, frost) = if frosted {
+        // The panel lies over the list's end (P5-70) and lets what scrolls under it show faintly.
+        let (tint, frost) = if frosted {
             let lit = theme.frost().lit;
-            (lit * 0.35, text.opacity(lit), Some(lit))
+            (lit * 0.35, Some(lit))
         } else {
-            (0.025, fg(|t| t.agents_rule), None)
+            (0.025, None)
         };
         // Over the material on a light theme (P5-175) the ground is whole: GPUI adds a
         // see-through layer's alpha to the sidebar's wash's, which would grey a light one.
@@ -152,7 +149,7 @@ impl Colors {
         let levels = ramp(base, accent, text, frost, theme.is_light());
         Self {
             ground,
-            edge,
+            panel: crate::sidebar::well(theme, base).opacity(see_through),
             levels,
             accent,
             hot: levels[4],
@@ -167,27 +164,8 @@ impl Colors {
     fn level(&self, level: usize) -> Hsla {
         self.levels[level.min(4)]
     }
-
-    /// The busiest two levels' glow in the accent, the busiest with a thin bright edge as well;
-    /// `lit` (0 to 1) brightens it as the sweep passes and `opacity` fades it in with its cell.
-    fn burn(&self, level: usize, lit: f32, opacity: f32, ui: &UiFont) -> Vec<BoxShadow> {
-        let glow = |color: Hsla, alpha: f32, blur: f32, spread: f32| BoxShadow {
-            color: color.opacity((alpha * (1.0 + SWEEP_BURN * lit)).min(1.0) * opacity),
-            offset: point(px(0.0), px(0.0)),
-            blur_radius: ui.px(blur),
-            spread_radius: ui.px(spread),
-            inset: false,
-        };
-        match level {
-            3 => vec![glow(self.accent, 0.45, 6.0, 0.0)],
-            4 => vec![
-                glow(self.accent, 0.75, 9.0, 2.0),
-                glow(self.text, 0.6, 2.0, 0.0),
-            ],
-            _ => Vec::new(),
-        }
-    }
 }
+
 /// The accent `share` of the way towards the text, then towards white as far as it takes to stand
 /// [`HOT_STEP`] above the accent: the busiest level, and the sweep's light, which must not dim it.
 /// On a `light` theme (P5-175) the busiest level is the darkest: towards the dark text, then
@@ -629,16 +607,13 @@ impl ActivityView {
         }
         let size = sizes.cell * scale;
         let hovered = self.hovered == Some(day);
-        // Busy days burn; a day with commits lights up as the sweep passes, but today breathes.
+        // A day with commits lights up as the sweep passes, but today breathes.
         let lit = match sweep {
             Some(since) if level > 0 && day != today => motion::sweep(since, col + row),
             _ => 0.0,
         };
         let color = motion::mix(c.level(level), c.flash, SWEEP_LIFT * lit);
-        let mut shadows = c.burn(level, lit, opacity, ui);
-        if hovered {
-            shadows.push(ring(c.text.opacity(0.85), ui.scale(1.0)));
-        }
+        let edge = hovered.then(|| ring(c.text.opacity(0.85), ui.scale(1.0)));
         let inner = div()
             .size(px(size))
             .rounded(px(size * CELL_ROUND))
@@ -646,8 +621,8 @@ impl ActivityView {
                 a: color.a * opacity,
                 ..color
             })
-            .shadow(shadows);
-        // Today's ring, a little apart from the cell, and its glow: laid first, under the cell.
+            .shadow(edge.into_iter().collect());
+        // Today's ring, a little apart from the cell: laid first, under the cell.
         let halo = (day == today && opacity >= 1.0).then(|| {
             let reach = ui.scale(HALO_GAP + HALO_WIDTH);
             let ring = div()
@@ -659,15 +634,16 @@ impl ActivityView {
                 .border(ui.px(HALO_WIDTH));
             let hot = c.hot;
             if glowing {
-                let ui = ui.clone();
                 ring.with_animation(
                     "activity-today",
-                    Animation::new(motion::GLOW).repeat().with_max_fps(GLOW_FPS),
-                    move |ring, t| halo(ring, hot, motion::glow(t), &ui),
+                    Animation::new(motion::GLOW)
+                        .repeat()
+                        .with_max_fps(BREATH_FPS),
+                    move |ring, t| halo(ring, hot, motion::glow(t)),
                 )
                 .into_any_element()
             } else {
-                halo(ring, hot, STILL_GLOW, ui).into_any_element()
+                halo(ring, hot, STILL).into_any_element()
             }
         });
         let card = (hovered && counts.is_some()).then(|| {
@@ -772,9 +748,7 @@ impl ActivityView {
             .mx(px(MARGIN_X))
             .line_height(relative(LINE))
             .rounded(ui.px(RADIUS))
-            .border_1()
-            .border_color(c.edge)
-            .bg(c.ground)
+            .bg(c.panel)
             .flex()
             .flex_col()
             .px(ui.px(PAD_X));
@@ -910,7 +884,6 @@ impl ActivityView {
                             .size(ui.px(SWATCH))
                             .rounded(ui.px(SWATCH * CELL_ROUND))
                             .bg(c.level(level))
-                            .shadow(c.burn(level, 0.0, 1.0, &ui))
                     }))
                     .when(roomy, |legend| {
                         legend.child(div().ml(ui.px(2.0)).child("More"))
@@ -942,7 +915,7 @@ pub fn sweeps(active: bool, still: bool) -> bool {
 
 /// The room inside the panel, at the sidebar's `width`.
 fn inner(width: f32, ui: &UiFont) -> f32 {
-    width - 2.0 * MARGIN_X - 2.0 * ui.scale(PAD_X) - 2.0
+    width - 2.0 * MARGIN_X - 2.0 * ui.scale(PAD_X)
 }
 
 /// As many weeks as fit, the cells grown a little to fill the width exactly.
@@ -963,17 +936,15 @@ fn line(ui: &UiFont, size: f32) -> f32 {
     (LINE * ui.scale(size)).round()
 }
 
-/// The panel's height, its edges included, at the sidebar's `width`: the sidebar keeps this much
-/// room, and a gap, at the end of the list it lies over (P5-70). Each row is drawn this high.
+/// The panel's height at the sidebar's `width`: the sidebar keeps this much room, and a gap, at
+/// the end of the list it lies over (P5-70). Each row is drawn this high.
 pub fn height(width: f32, ui: &UiFont, folded: bool) -> f32 {
-    let edges = 2.0;
     if folded {
-        return edges + 2.0 * ui.scale(FOLDED_Y) + line(ui, SUM_SIZE);
+        return 2.0 * ui.scale(FOLDED_Y) + line(ui, SUM_SIZE);
     }
     let sizes = sizes(width, ui);
     let grid = 7.0 * sizes.cell + 6.0 * sizes.gap;
-    edges
-        + ui.scale(PAD_TOP)
+    ui.scale(PAD_TOP)
         + line(ui, SUM_SIZE)
         + ui.scale(MONTHS_HEIGHT)
         + grid
@@ -988,9 +959,9 @@ pub fn card_left() -> f32 {
 }
 
 /// Where the card's words start (`Activity`, the summary), from the sidebar's left edge: past its
-/// margin, its 1-point edge and its side.
+/// margin and its side.
 pub fn text_left(ui: &UiFont) -> f32 {
-    MARGIN_X + 1.0 + ui.scale(PAD_X)
+    MARGIN_X + ui.scale(PAD_X)
 }
 
 /// The clickable header row both shapes start with: `Activity`, brighter under the mouse.
@@ -1025,17 +996,9 @@ fn ring(color: Hsla, width: f32) -> BoxShadow {
     }
 }
 
-/// Today's ring, white-hot (`hot`), `swell` (0 to 1) of the way through a breath: brighter, and
-/// its glow from about 4 points wide to about 14.
-fn halo(ring: Div, hot: Hsla, swell: f32, ui: &UiFont) -> Div {
-    ring.border_color(hot.opacity(0.75 + 0.25 * swell))
-        .shadow(vec![BoxShadow {
-            color: hot.opacity(0.4 + 0.4 * swell),
-            offset: point(px(0.0), px(0.0)),
-            blur_radius: ui.px(4.0 + 10.0 * swell),
-            spread_radius: ui.px(1.0 + 3.0 * swell),
-            inset: false,
-        }])
+/// Today's ring, white-hot (`hot`), `swell` (0 to 1) of the way through a breath: brighter.
+fn halo(ring: Div, hot: Hsla, swell: f32) -> Div {
+    ring.border_color(hot.opacity(HALO_FAINT + (1.0 - HALO_FAINT) * swell))
 }
 
 /// `1,234`.
@@ -1115,8 +1078,8 @@ mod tests {
                 // See-through as it was, but whole over the material on a light theme.
                 let whole = frosted && light;
                 let alpha = if whole { 1.0 } else { SEE_THROUGH };
-                assert_eq!(c.ground.a, alpha, "{name}, frosted {frosted}");
-                let ground = over(c.ground, column.into());
+                assert_eq!(c.panel.a, alpha, "{name}, frosted {frosted}");
+                let ground = over(c.panel, column.into());
                 // The panel's ground, then the five levels: a day without commits shows as a
                 // cell, and each level stands well apart from the one below, brighter on a dark
                 // theme, darker on a light one.

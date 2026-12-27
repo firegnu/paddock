@@ -102,13 +102,7 @@ fn shown(panel: &Panel, selected: Option<&str>) -> Vec<String> {
                 heading.folded,
                 heading.showing,
             ),
-            Line::Vacant { repo, grouped, .. } => {
-                if grouped {
-                    format!("  - {repo}")
-                } else {
-                    format!("  - {repo} No agents")
-                }
-            }
+            Line::Vacant { repo, .. } => format!("  - {repo}"),
             Line::Vacancies { repos, open, .. } => {
                 let arrow = if open { "v" } else { ">" };
                 if open {
@@ -151,7 +145,6 @@ fn without_workspaces_or_folds_the_lines_are_what_they_were() {
             "# paddock/ 2 [Working, Idle]",
             "paddock/dev",
             "paddock/main",
-            "# ranch/ 1 [Waiting] showing",
             "ranch/main",
         ]
     );
@@ -484,7 +477,6 @@ fn the_agents_of_a_repository_are_under_one_heading_whatever_their_names_or_work
         shown(&panel, None),
         [
             "= My-Harness 1 [Idle]",
-            "  # ranch/ 1 [Idle]",
             "  ranch/main",
             "# paddock/ 4 [Working, Working, Idle, Idle]",
             "paddock/dev-agy-1",
@@ -506,7 +498,6 @@ fn the_agents_of_a_repository_are_under_one_heading_whatever_their_names_or_work
             "  paddock/dev-repo-1",
             "  paddock/main",
             "  paddock/test",
-            "  # ranch/ 1 [Idle]",
             "  ranch/main",
         ]
     );
@@ -553,19 +544,16 @@ fn workspaces_come_first_by_name_with_their_groups_and_empty_repositories() {
             // By name, whatever the case; in each, its groups by name, a repository with no
             // agent now among them.
             "= Agent tools 4 [Waiting, Working, Idle, Idle] showing",
-            "  # cairn/ 1 [Idle]",
             "  cairn/main",
             "  # paddock/ 2 [Working, Idle] showing",
             "  paddock/dev",
             "  paddock/main",
-            "  # ranch/ 1 [Waiting]",
             "  ranch/main",
-            "  - saddle No agents",
+            "  - saddle",
             "= fine-tuning 2 [Working, Idle]",
             "  # jb/ 2 [Working, Idle]",
             "  jb/dev-1",
             "  jb/codex-1",
-            "# mesh/ 1 [Idle]",
             "mesh/main",
             // One with no agent lies at the foot (P5-134).
             "Idle 1",
@@ -578,16 +566,20 @@ fn workspaces_come_first_by_name_with_their_groups_and_empty_repositories() {
     let heading = |workspace: Option<&str>, group: &str| {
         lines
             .iter()
-            .find_map(|line| match line {
-                Line::Group(heading)
-                    if heading.workspace.as_deref() == workspace && heading.group == group =>
-                {
-                    Some(heading.repos.clone())
-                }
+            .filter_map(|line| match line {
+                Line::Group(heading) => Some(heading),
+                // The row that stands for its repository has the button (P5-227).
+                Line::Agent(card) => card.lead.as_deref(),
                 _ => None,
             })
+            .find(|heading| heading.workspace.as_deref() == workspace && heading.group == group)
+            .map(|heading| heading.repos.clone())
             .unwrap()
     };
+    assert_eq!(
+        heading(Some("Agent tools"), "ranch"),
+        [PathBuf::from("/w/ranch")]
+    );
     assert_eq!(
         heading(Some("Agent tools"), "paddock"),
         [PathBuf::from("/w/paddock")]
@@ -631,12 +623,9 @@ fn folded_groups_and_workspaces_keep_their_count_and_bar_and_are_passed_over() {
         [
             "= Tools 3 [Waiting, Working, Idle] showing",
             "  # paddock/ 2 [Working, Idle] folded showing",
-            "  # ranch/ 1 [Waiting]",
             "  ranch/main",
             "= Tuning 1 [Idle]",
-            "  # jb/ 1 [Idle]",
             "  jb/main",
-            "# mesh/ 1 [Idle]",
             "mesh/main",
         ]
     );
@@ -654,7 +643,6 @@ fn folded_groups_and_workspaces_keep_their_count_and_bar_and_are_passed_over() {
         [
             "= Tools 3 [Waiting, Working, Idle] folded showing",
             "= Tuning 1 [Idle] folded",
-            "# mesh/ 1 [Idle]",
             "mesh/main",
         ]
     );
@@ -692,7 +680,7 @@ fn a_folded_workspace_stacks_three_of_its_agents_cards_the_active_pane_s_in_fron
     workspace(&mut panel.workspaces, "Vacant", &[]);
     // As the open trays list them.
     assert_eq!(
-        shown(&panel, None)[..9],
+        shown(&panel, None)[..8],
         [
             "= Tools 4 [Waiting, Working, Idle, Idle]",
             "  # paddock/ 2 [Working, Idle]",
@@ -702,7 +690,6 @@ fn a_folded_workspace_stacks_three_of_its_agents_cards_the_active_pane_s_in_fron
             "  ranch/main",
             "  ranch/dev",
             "= Tuning 1 [Idle]",
-            "  # jb/ 1 [Idle]",
         ]
     );
     for name in ["Tools", "Tuning", "Vacant"] {
@@ -975,13 +962,7 @@ fn workspaces_with_no_agent_lie_at_the_foot_by_name_and_come_up_with_an_agent() 
     workspace(&mut panel.workspaces, "zeta", &["/w/a", "/w/b", "/w/c"]);
     workspace(&mut panel.workspaces, "Beta", &["/w/ranch"]);
     workspace(&mut panel.workspaces, "alpha", &[]);
-    let above = [
-        "= Tools 1 [Idle]",
-        "  # paddock/ 1 [Idle]",
-        "  paddock/main",
-        "# mesh/ 1 [Idle]",
-        "mesh/main",
-    ];
+    let above = ["= Tools 1 [Idle]", "  paddock/main", "mesh/main"];
     assert_eq!(
         shown(&panel, None),
         [
@@ -1009,9 +990,7 @@ fn workspaces_with_no_agent_lie_at_the_foot_by_name_and_come_up_with_an_agent() 
     let up = [
         "= Beta 1 [Working] folded",
         "= Tools 1 [Idle]",
-        "  # paddock/ 1 [Idle]",
         "  paddock/main",
-        "# mesh/ 1 [Idle]",
         "mesh/main",
         "Idle 2",
         "~ alpha Empty",
@@ -1072,9 +1051,8 @@ fn opened_and_new_workspaces_stay_up_open_till_their_title_sends_them_back() {
         shown(&panel, None),
         [
             "= Tools 0 []",
-            "  - paddock No agents",
-            "  - ranch No agents",
-            "# mesh/ 1 [Idle]",
+            "  - paddock",
+            "  - ranch",
             "mesh/main",
             "Idle 1",
             "~ Zoo Empty",
@@ -1093,9 +1071,8 @@ fn opened_and_new_workspaces_stay_up_open_till_their_title_sends_them_back() {
         shown(&panel, None),
         [
             "= Tools 0 []",
-            "  - paddock No agents",
-            "  - ranch No agents",
-            "# mesh/ 1 [Idle]",
+            "  - paddock",
+            "  - ranch",
             "mesh/main",
             "Idle 2",
             "~ New Empty",
@@ -1113,19 +1090,13 @@ fn opened_and_new_workspaces_stay_up_open_till_their_title_sends_them_back() {
     repository(&mut panel, "/w/paddock", "/w/paddock");
     assert!(!panel.opened("Tools"));
     assert_eq!(
-        shown(&panel, None)[..4],
-        [
-            "= Tools 1 [Working]",
-            "  # paddock/ 1 [Working]",
-            "  paddock/dev",
-            "  - ranch No agents",
-        ]
+        shown(&panel, None)[..3],
+        ["= Tools 1 [Working]", "  paddock/dev", "  - ranch"]
     );
     read(&mut panel, &[("mesh/main", "/w/mesh", "idle")]);
     assert_eq!(
         shown(&panel, None),
         [
-            "# mesh/ 1 [Idle]",
             "mesh/main",
             "Idle 3",
             "~ New Empty",
@@ -1160,7 +1131,7 @@ fn opened_and_new_workspaces_stay_up_open_till_their_title_sends_them_back() {
 
 /// In a workspace with agents, two or more repositories with no agent are one line after its
 /// groups, opened out on a click into a line each, their names alone under `No agents` and how
-/// many (P5-134, P5-164); one alone is the line it was, among the groups by name (P5-134).
+/// many (P5-134, P5-164); one alone is a line of its own, after the groups too (P5-227).
 #[test]
 fn repositories_with_no_agent_beside_agents_are_one_line_when_two_or_more() {
     let mut panel = panel(&[("paddock/main", "/w/paddock", "idle")]);
@@ -1170,11 +1141,7 @@ fn repositories_with_no_agent_beside_agents_are_one_line_when_two_or_more() {
         "Tools",
         &["/w/saddle", "/w/paddock", "/w/ranch", "/w/cairn"],
     );
-    let groups = [
-        "= Tools 1 [Idle]",
-        "  # paddock/ 1 [Idle]",
-        "  paddock/main",
-    ];
+    let groups = ["= Tools 1 [Idle]", "  paddock/main"];
     assert_eq!(
         shown(&panel, None),
         [&groups[..], &["  > cairn, ranch, saddle No agents"]].concat()
@@ -1192,17 +1159,12 @@ fn repositories_with_no_agent_beside_agents_are_one_line_when_two_or_more() {
     panel.folded.toggle_workspace("Tools");
     assert_eq!(shown(&panel, None), ["= Tools 1 [Idle] folded"]);
     panel.folded.toggle_workspace("Tools");
-    // One left: as before.
+    // One left: its own line, last whatever its name.
     panel.workspaces.remove_repo(Path::new("/w/ranch"));
     panel.workspaces.remove_repo(Path::new("/w/saddle"));
     assert_eq!(
         shown(&panel, None),
-        [
-            "= Tools 1 [Idle]",
-            "  - cairn No agents",
-            "  # paddock/ 1 [Idle]",
-            "  paddock/main",
-        ]
+        ["= Tools 1 [Idle]", "  paddock/main", "  - cairn"]
     );
 }
 

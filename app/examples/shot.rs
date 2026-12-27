@@ -39,7 +39,8 @@ use std::{
 
 const HELP: &str = "shot --out FILE.png [--layer none|overview|menubar|kanban|inbox|settings|look] [--look FOLDER] [--light] \
 [--asks command|long|wide|question|questions|nothing] [--limits plenty|low|used-up|old|unknown|missing] [--mouse X,Y] \
-[--size WIDTHxHEIGHT] [--ui-size PX] [--do 'STEP']...
+[--size WIDTHxHEIGHT] [--ui-size PX] [--sidebar WIDTH] [--workspaces] [--do 'STEP']...
+--workspaces adds more repositories and agents, in workspaces and in none.
 Steps run after --layer and --mouse in the front window (coordinates in points):
   click X,Y | drag X,Y X,Y | move X,Y | scroll X,Y DY (points, negative scrolls down)
   key cmd-shift-a | type TEXT | wait SECONDS
@@ -125,6 +126,10 @@ struct Ask {
     light: bool,
     size: (f32, f32),
     ui_size: Option<f32>,
+    /// The sidebar's width, from the config file.
+    sidebar: Option<f32>,
+    /// More repositories and agents, in workspaces and in none (P5-227).
+    workspaces: bool,
 }
 
 fn ask(mut args: impl Iterator<Item = String>) -> Result<Ask> {
@@ -140,6 +145,8 @@ fn ask(mut args: impl Iterator<Item = String>) -> Result<Ask> {
         light: false,
         size: (1440.0, 900.0),
         ui_size: None,
+        sidebar: None,
+        workspaces: false,
     };
     while let Some(arg) = args.next() {
         let mut value = || args.next().with_context(|| format!("{arg} needs a value"));
@@ -167,6 +174,8 @@ fn ask(mut args: impl Iterator<Item = String>) -> Result<Ask> {
                 ask.mouse = Some((x.parse()?, y.parse()?));
             }
             "--ui-size" => ask.ui_size = Some(value()?.parse()?),
+            "--sidebar" => ask.sidebar = Some(value()?.parse()?),
+            "--workspaces" => ask.workspaces = true,
             "--size" => {
                 let text = value()?;
                 let (width, height) = text.split_once('x').context("--size takes 1440x900")?;
@@ -361,8 +370,53 @@ const TASKS: [(&str, &str, &str); 5] = [
     ("P1-5", "Export the timeline", "依赖：P1-3\n"),
 ];
 
+/// The further agents `--workspaces` adds: name, kind, directory, state, how long, and the rest.
+const MORE: [(&str, &str, &str, &str, f64, &str); 6] = [
+    (
+        "lantern/main",
+        "claude",
+        "lantern",
+        "idle",
+        9.0,
+        r#","labels":{"role":"controller","effort":"high"}"#,
+    ),
+    (
+        "tide/main",
+        "claude",
+        "tide",
+        "idle",
+        1500.0,
+        r#","labels":{"role":"controller","effort":"high"}"#,
+    ),
+    (
+        "gull/docs",
+        "codex",
+        "gull",
+        "idle",
+        4000.0,
+        r#","labels":{"effort":"medium"}"#,
+    ),
+    (
+        "gull/parser",
+        "claude",
+        "gull",
+        "working",
+        75.0,
+        r#","labels":{"effort":"high"},"last_tool":"Edit","title":"Parsing the second table""#,
+    ),
+    (
+        "moss/main",
+        "pi",
+        "moss",
+        "idle",
+        300.0,
+        r#","labels":{"role":"controller"}"#,
+    ),
+    ("scratch", "claude", "notes", "idle", 7300.0, ""),
+];
+
 impl Stage {
-    fn set(look: Option<&Path>, asks: &str, limits: (String, Option<String>)) -> Result<Stage> {
+    fn set(ask: &Ask, limits: (String, Option<String>)) -> Result<Stage> {
         let home = std::env::temp_dir().join(format!("paddock-shot-{}", std::process::id()));
         fs::create_dir(&home)?;
         fs::set_permissions(&home, fs::Permissions::from_mode(0o700))?;
@@ -417,7 +471,10 @@ impl Stage {
             let place = stage.home.join(id).display().to_string();
             stage.git(&["worktree", "add", "-q", "-b", id, &place])?;
         }
-        if let Some(look) = look {
+        if ask.workspaces {
+            stage.workspaces()?;
+        }
+        if let Some(look) = &ask.look {
             let folder = stage.pictures();
             fs::create_dir_all(&folder)?;
             for entry in fs::read_dir(look)? {
@@ -431,7 +488,7 @@ impl Stage {
             fs::set_permissions(path, fs::Permissions::from_mode(0o755))?;
             Ok(())
         };
-        script("corral", &stage.corral(asks, &limits.0)?)?;
+        script("corral", &stage.corral(ask, &limits.0)?)?;
         if let Some(said) = limits.1 {
             let text = format!(
                 "#!/bin/sh\n[ \"$*\" = 'balance --json' ] || exit 1\nprintf '%s\\n' '{said}'\n"
@@ -511,12 +568,72 @@ exec /usr/bin/git "$@"
         self.home.join("paddock")
     }
 
+    /// More repositories, and the workspaces they are in, for `--workspaces`: one with a
+    /// controller and two it started beside one agent alone, and a repository without any, by name
+    /// before both; one with two of those; and several with no agent, some starred.
+    fn workspaces(&self) -> Result<()> {
+        let at = |name: &str| self.home.join(name);
+        fs::create_dir(at("notes"))?;
+        for repo in ["lantern", "tide", "gull", "moss"] {
+            fs::create_dir(at(repo))?;
+            self.git_in(&at(repo), &["init", "-q", "-b", "main"])?;
+        }
+        fs::write(at("tide/draft.txt"), "")?;
+        // Commits over the last months, for Activity: read in at once, as hundreds of `git
+        // commit` are slow, and set off git's housekeeping, which gets in the way of the next.
+        let now = UNIX_EPOCH.elapsed()?.as_secs();
+        let mut history = String::new();
+        for day in (0..130).rev() {
+            for _ in 0..(day * 7 + day / 3) % 5 {
+                let who = format!("Sample <sample@example.com> {} +0000", now - day * 86_400);
+                history += &format!(
+                    "commit refs/heads/main\nauthor {who}\ncommitter {who}\ndata 4\nWork\n"
+                );
+            }
+        }
+        let import = self.home.join("tide.history");
+        fs::write(&import, history)?;
+        let done = Command::new("/usr/bin/git")
+            .args(["fast-import", "--quiet"])
+            .current_dir(at("tide"))
+            .stdin(fs::File::open(&import)?)
+            .status()?;
+        ensure!(done.success(), "git fast-import: {done}");
+        for repo in ["lantern", "tide", "gull", "moss"] {
+            self.git_in(&at(repo), &["commit", "-q", "--allow-empty", "-m", "Start"])?;
+        }
+        let workspace = |name: &str, repos: &[&str], starred: bool, ago: u64| {
+            let repos: Vec<PathBuf> = repos.iter().map(|repo| at(repo)).collect();
+            serde_json::json!({
+                "name": name, "repos": repos, "agents": [], "starred": starred, "used": now - ago,
+            })
+        };
+        let all = serde_json::json!([
+            workspace("Field-Kit", &["almanac", "lantern", "paddock"], true, 60),
+            workspace("Harbor", &["buoy", "tide", "winch"], false, 60),
+            workspace("demo-menubar", &["menubar"], true, 90_000),
+            workspace("demo-runner", &["runner"], true, 90_000),
+            workspace("side-tools", &["clip", "ruler"], true, 90_000),
+            workspace("voice-lab", &["voice"], true, 90_000),
+            workspace("old-site", &["site"], false, 900_000),
+            workspace("reading", &[], false, 1_900_000),
+        ]);
+        let path = paddock::workspaces::path().context("no state directory")?;
+        fs::create_dir_all(path.parent().context("no state directory")?)?;
+        fs::write(path, all.to_string())?;
+        Ok(())
+    }
+
     /// Where the pictures to look at go.
     fn pictures(&self) -> PathBuf {
         self.repo().join(".git/paddock/look/P1-1")
     }
 
     fn git(&self, args: &[&str]) -> Result<()> {
+        self.git_in(&self.repo(), args)
+    }
+
+    fn git_in(&self, dir: &Path, args: &[&str]) -> Result<()> {
         let who = [
             "-c",
             "user.name=Sample",
@@ -527,7 +644,7 @@ exec /usr/bin/git "$@"
             .env("PATH", "/usr/bin:/bin")
             .args(who)
             .args(args)
-            .current_dir(self.repo())
+            .current_dir(dir)
             .output()?;
         ensure!(
             output.status.success(),
@@ -537,7 +654,7 @@ exec /usr/bin/git "$@"
         Ok(())
     }
 
-    fn corral(&self, asks: &str, limits: &str) -> Result<String> {
+    fn corral(&self, ask: &Ask, limits: &str) -> Result<String> {
         let now = UNIX_EPOCH.elapsed().map_or(0.0, |time| time.as_secs_f64());
         let agent = |name: &str, kind: &str, cwd: &Path, state: &str, ago: f64, more: &str| {
             let at = now - ago;
@@ -548,7 +665,7 @@ exec /usr/bin/git "$@"
             )
         };
         let home = |name: &str| self.home.join(name);
-        let agents = [
+        let mut agents = vec![
             agent(
                 "paddock/main",
                 "claude",
@@ -571,14 +688,21 @@ exec /usr/bin/git "$@"
                 &home("p1-2"),
                 "blocked",
                 90.0,
-                &format!(r#","labels":{{"task":"P1-2"}}{}"#, waiting(asks)?),
+                &format!(r#","labels":{{"task":"P1-2"}}{}"#, waiting(&ask.asks)?),
             ),
         ];
+        let mut names = vec!["paddock/main", "paddock/icons", "paddock/search"];
+        if ask.workspaces {
+            for (name, kind, cwd, state, ago, more) in MORE {
+                agents.push(agent(name, kind, &home(cwd), state, ago, more));
+                names.push(name);
+            }
+        }
         let status = |(name, agent): (&str, &String)| {
-            format!("\"status paddock/{name}\") printf '%s\\n' '{agent}' ;;")
+            format!("\"status {name}\") printf '%s\\n' '{agent}' ;;")
         };
-        let names = ["main", "icons", "search"];
-        let status: Vec<String> = names.into_iter().zip(&agents).map(status).collect();
+        let status: Vec<String> = names.iter().copied().zip(&agents).map(status).collect();
+        let attach: Vec<String> = names.iter().map(|n| format!("\"attach {n}\"")).collect();
         Ok(format!(
             r#"#!/bin/sh
 case "$1 $2" in
@@ -592,7 +716,7 @@ case "$1 $2" in
 quota*) printf '%s\n' '{limits}' ;;
 "history --since") echo '{{"ok":true,"now":{now},"agents":[]}}' ;;
 "send "*) echo '{{"ok":true}}' ;;
-"attach paddock/main"|"attach paddock/icons"|"attach paddock/search")
+{})
     printf '\033[1;32m%s\033[0m\r\n' "$2"
     case "$2" in
         paddock/main) printf 'Reviewing P1-1\r\nThe icons are drawn and the tests pass.\r\n' ;;
@@ -604,7 +728,8 @@ quota*) printf '%s\n' '{limits}' ;;
 esac
 "#,
             agents.join(","),
-            status.join("\n")
+            status.join("\n"),
+            attach.join("|")
         ))
     }
 }
@@ -805,7 +930,7 @@ impl gpui::Global for Blocked {}
 
 fn main() -> Result<()> {
     let ask = ask(std::env::args().skip(1))?;
-    let stage = Stage::set(ask.look.as_deref(), &ask.asks, limits(&ask.limits)?)?;
+    let stage = Stage::set(&ask, limits(&ask.limits)?)?;
     let result = draw(&ask, &stage);
     if !ask.steps.is_empty() {
         stage.report()?;
@@ -818,6 +943,9 @@ fn draw(ask: &Ask, stage: &Stage) -> Result<()> {
     let mut text = format!("theme = \"{theme}\"\nmascot_enabled = false\n");
     if let Some(px) = ask.ui_size {
         text += &format!("ui_font_size = {px:?}\n");
+    }
+    if let Some(width) = ask.sidebar {
+        text += &format!("sidebar_width = {width:?}\n");
     }
     // Settings reads the file again when a step changes something in it.
     fs::write(config::default_path(), &text)?;

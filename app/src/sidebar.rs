@@ -42,6 +42,7 @@ use std::{
 #[path = "sidebar_workspaces.rs"]
 mod workspaces_view;
 use workspaces_view::Floating;
+pub(crate) use workspaces_view::well;
 
 #[path = "sidebar_sandbox.rs"]
 mod sandbox_view;
@@ -157,15 +158,51 @@ const FENCE_REFRESH: Duration = Duration::from_secs(3);
 // Sizes, in points at the base interface size.
 /// The list's side padding.
 const PAD: f32 = 10.0;
-/// A card's padding (left, right, top and bottom, inside its 1-point edge) and corners.
-const CARD_LEFT: f32 = 10.0;
-const CARD_RIGHT: f32 = 12.0;
-const CARD_Y: f32 = 10.0;
-const CARD_RADIUS: f32 = 12.0;
-/// The avatar: its side, its corners, the room after it, and the kind's icon or letter in it.
+/// A row (P5-227): its padding at the sides, at the top and bottom, and its corners; its avatar,
+/// how far that lies below the row's words' top, and the room after it; its title, what is faint
+/// after it, and its time.
+const ROW_X: f32 = 9.0;
+const ROW_Y: f32 = 7.0;
+const ROW_RADIUS: f32 = 10.0;
+const ROW_AVATAR: f32 = 30.0;
+const ROW_AVATAR_Y: f32 = 2.0;
+const ROW_AVATAR_GAP: f32 = 11.0;
+const ROW_NAME: f32 = 13.5;
+const ROW_WHO: f32 = 12.0;
+const ROW_TIME: f32 = 11.0;
+/// Between two rows.
+const ROW_GAP: f32 = 1.0;
+/// A row under its controller's: the same, its left side apart, and its badge's share of the
+/// others'. It is set in to the middle of the controller's avatar, where a line runs down: that
+/// line's share of the text colour, and how long its tick to the row is.
+const UNDER_X: f32 = 12.0;
+const UNDER_Y: f32 = 5.0;
+const UNDER_AVATAR: f32 = 22.0;
+const UNDER_AVATAR_Y: f32 = 5.5;
+const UNDER_AVATAR_GAP: f32 = 9.0;
+const UNDER_NAME: f32 = 12.5;
+const UNDER_BADGE: f32 = 0.85;
+const UNDER_LINE: f32 = 0.16;
+const UNDER_TICK: f32 = 8.0;
+/// A row's grounds as shares of their colours (P5-227): the text's under the pointer, the
+/// accent's on the active pane's agent's.
+const ROW_HOVERED: f32 = 0.06;
+const ROW_SELECTED: f32 = 0.17;
+/// The room the time takes at a row's right end at most, and for each of its letters; the buttons
+/// there under the pointer are [`ARROW_BOX`] each, this far apart.
+const TIME_ROOM: f32 = 28.0;
+const TIME_LETTER: f32 = 8.0;
+const ROW_BUTTONS_GAP: f32 = 2.0;
+/// `Reply`'s width at a waiting row's right end, and the room before it.
+const REPLY: f32 = 52.0;
+const REPLY_GAP: f32 = 8.0;
+/// On a controller's row with the others folded away: the room for how many, and the most their
+/// bar grows to.
+const MORE: f32 = 20.0;
+const MORE_BAR: f32 = 36.0;
+/// An avatar's proportions: its corners, and the kind's icon or letter in it.
 const AVATAR: f32 = 34.0;
 const AVATAR_RADIUS: f32 = 10.0;
-const AVATAR_GAP: f32 = 11.0;
 const AVATAR_ICON: f32 = 16.0;
 /// An original without a ground of its own (pi's logo) in the avatar, leaving a margin of tint.
 const AVATAR_PICTURE: f32 = 24.0;
@@ -176,36 +213,23 @@ const CROWN_PAD: f32 = 17.0;
 const CROWN_PAD_RADIUS: f32 = 9.0;
 const CROWN_LEFT: f32 = 6.0;
 const CROWN_TOP: f32 = 7.0;
-/// How strongly the kind's colour tints the avatar, and waiting amber the card.
+/// How strongly the kind's colour tints the avatar, and waiting amber the row.
 const AVATAR_TINT: f32 = 0.13;
-const WAITING_TINT: f32 = 0.07;
-/// The room between two cards (P5-51).
-const CARD_GAP: f32 = 8.0;
-/// A card lifted off the column (P5-51): how much of the text colour its face and edge take
-/// resting, hovered and paused; how much of the accent a selected card's face (over the material)
-/// and edge take, and of amber a waiting card's edge.
+const WAITING_TINT: f32 = 0.11;
+/// The room between two grounds in the list, and more over the first (P5-227).
+const LIST_GAP: f32 = 10.0;
+const FIRST: f32 = 8.0;
+const AFTER_HEADED: f32 = 8.0;
+/// The strip's tiles (P5-192): how much of the text colour their faces and edges take, and of the
+/// accent the selected one's face; that much more of it each over the frame, and white that many
+/// times as strong on a light theme (P5-175).
 const FACE: f32 = 0.055;
 const FACE_HOVERED: f32 = 0.085;
-const FACE_PAUSED: f32 = 0.03;
 const EDGE: f32 = 0.07;
-const EDGE_HOVERED: f32 = 0.11;
-const EDGE_PAUSED: f32 = 0.05;
 const SELECTED_FACE: f32 = 0.11;
-const SELECTED_EDGE: f32 = 0.42;
-const WAITING_EDGE: f32 = 0.34;
-/// Over the material a card's see-through face takes this much more of its colour, to stand brighter
-/// than the material around it; and how dark the line inside its bottom edge is (P5-51b).
 const FROSTED_FACE: f32 = 1.45;
-const FROSTED_BOTTOM: f32 = 0.28;
-/// On a light theme (P5-175) a card's face, and the light along its top edge, are white this many
-/// times as strong as the text colour would be on a dark one.
 const LIGHT_FACE: f32 = 6.0;
-const LIGHT_EDGE: f32 = 8.0;
 const DOT: f32 = 8.0;
-/// Room kept before the age.
-const TIME_PAD: f32 = 4.0;
-/// The share of a card's width a name keeps before the effort gives way.
-const NAME_SHARE: f32 = 0.4;
 /// The marks after the name: the gap before each, the unread dot, and the open-here ring and its
 /// stroke, each in a box to hover.
 const MARK_GAP: f32 = 6.0;
@@ -239,8 +263,7 @@ const GROUP_COUNT_SIZE: f32 = 11.0;
 const CELL_LABEL_SIZE: f32 = 9.5;
 const BADGE_SIZE: f32 = 9.0;
 const TILE_SIZE: f32 = 12.5;
-/// The preview's lines, folded and open.
-const PREVIEW_LINES: usize = 2;
+/// The preview's lines while the row's details are open.
 const PREVIEW_OPEN_LINES: usize = 6;
 /// The arrow after a group's count: down while its cards show, right while it is folded.
 const CHEVRON: f32 = 10.0;
@@ -296,8 +319,8 @@ const BUTTON_ICON: f32 = 19.5;
 /// above it, as when the panel lay under the list.
 const LIST_END: f32 = 10.0;
 const ACTIVITY_GAP: f32 = 4.0;
-/// The cards' avatars' left edge, unscaled: past the list's side, a card's edge and its padding.
-const AVATAR_LEFT: f32 = PAD + 1.0 + CARD_LEFT;
+/// The rows' avatars' left edge, unscaled: past the list's side, their ground's and their own.
+const AVATAR_LEFT: f32 = PAD + workspaces_view::TRAY_X + ROW_X;
 /// How long a note of a start or stop that went well stays whole, and then how long it fades.
 const NOTE_HOLD: Duration = Duration::from_secs(4);
 const NOTE_FADE: Duration = Duration::from_millis(600);
@@ -2106,8 +2129,8 @@ impl Sidebar {
             .as_ref()
             .map(|link| link.label())
             .unwrap_or_default();
-        let card = self.grounds().card;
-        let mut list = div().flex().flex_col().gap(px(CARD_GAP)).child(
+        let ground = self.grounds().tray;
+        let mut list = div().flex().flex_col().gap(px(LIST_GAP)).child(
             div()
                 .px(px(8.0))
                 .pt(px(4.0))
@@ -2119,9 +2142,9 @@ impl Sidebar {
         for opacity in PLACEHOLDERS {
             list = list.child(
                 div()
-                    .h(ui.px(AVATAR) + px(2.0 * (CARD_Y + 1.0)))
-                    .rounded(px(CARD_RADIUS))
-                    .bg(card)
+                    .h(ui.px(ROW_AVATAR) + px(2.0 * ROW_Y))
+                    .rounded(px(ROW_RADIUS))
+                    .bg(ground)
                     .opacity(opacity),
             );
         }
@@ -2312,9 +2335,9 @@ impl Sidebar {
         let ui = UiFont::get(cx);
         let fg = |pick: Pick| hsla(self.theme.fg(pick), 1.0);
         let hover: SharedString = format!("group-{index}").into();
-        let (button, menu) = match self.remote {
-            None => self.group_button(&heading, &hover, cx).unzip(),
-            Some(_) => (None, None),
+        let (button, menu) = match self.group_button(&heading, Some(&hover), cx) {
+            Some(options) => (Some(options.button), options.menu),
+            None => (None, None),
         };
         let card::Heading {
             group,
@@ -2327,8 +2350,6 @@ impl Sidebar {
             workspace,
             ..
         } = heading;
-        // In a workspace's tray its sides are the tray's.
-        let side = if workspace.is_some() { 4.0 } else { 8.0 };
         let lit = fg(|t| t.agents_text).opacity(0.06);
         let (dim, dimmer) = (fg(|t| t.agents_dim), fg(|t| t.agents_dimmer));
         // The agent the active pane shows is folded away in it.
@@ -2346,7 +2367,7 @@ impl Sidebar {
             .flex()
             .items_center()
             .gap(ui.px(6.0))
-            .px(px(side))
+            .px(px(ROW_X))
             .py(px(HEADING_Y))
             .rounded(px(7.0))
             .cursor_pointer()
@@ -2398,8 +2419,8 @@ impl Sidebar {
             .child(workspaces_view::rule(&self.theme))
             .children(button)
             // How the group's agents are doing, a short stroke each.
-            .child(workspaces_view::bar_of(&self.theme, &ui, bar))
-            .children(menu.flatten());
+            .child(workspaces_view::bar_of(&self.theme, &ui, bar, BAR_MAX))
+            .children(menu);
         // `above` under the line over it, the gap between lines apart; down to its own first
         // card, only that gap. The row's own reach above and below its words is taken out of both.
         div()
@@ -2498,6 +2519,13 @@ impl Sidebar {
                 cx.notify();
             })
         };
+        let fold = led(card).map(|lead| -> OnClick {
+            let (workspace, group) = (lead.workspace.clone(), lead.group.clone());
+            Box::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                cx.stop_propagation();
+                this.fold_group(workspace.as_deref(), &group, cx);
+            }))
+        });
         CardActions {
             reply: Box::new(reply),
             copy,
@@ -2507,6 +2535,7 @@ impl Sidebar {
             leave: Box::new(leave),
             stop: Box::new(stop),
             details: Box::new(details),
+            fold,
         }
     }
 }
@@ -2588,8 +2617,8 @@ impl Sidebar {
             let plain = FontFeatures::default();
             let normal = |line: &str, size: f32| width(line, size, FontWeight::NORMAL, &plain);
             let mono = |line: &str| measure(line, INSTANCE_SIZE, self.mono.clone());
-            // The words beside the avatar.
-            let full = words_width(self.width, &ui);
+            // The words beside a row's avatar.
+            let full = RowSize::of(false, &ui).words(self.width, &ui);
             let mut lines = self.listing.lines(
                 self.selected.as_deref(),
                 &self.here,
@@ -2600,55 +2629,44 @@ impl Sidebar {
             let mut places = HashMap::new();
             for line in &mut lines {
                 let Line::Agent(card) = line else { continue };
-                // A workspace's tray takes its sides and its edges off its cards.
-                let room = if card.workspace.is_some() {
-                    full - 2.0 * (workspaces_view::TRAY_X + 1.0)
-                } else {
-                    full
-                };
-                // The room the first line leaves the name.
-                let name_room = |card: &Card| {
-                    let mut left = room
-                        - ui.scale(MARK_GAP)
-                        - TIME_PAD
-                        - width(&card.time, NOTE_SIZE, FontWeight::NORMAL, &tabular())
-                        - ui.scale(MARK_GAP + ARROW_BOX);
-                    if card.unread {
-                        left -= ui.scale(MARK_GAP + UNREAD_BOX);
-                    }
-                    if card.here {
-                        left -= ui.scale(MARK_GAP + HERE_BOX);
-                    }
-                    if let Some(effort) = &card.effort {
-                        left -= ui.scale(MARK_GAP) + normal(effort, NOTE_SIZE);
-                    }
-                    if let Some(sandbox) = &card.sandbox {
-                        let semibold =
-                            |text: &str| width(text, NOTE_SIZE, FontWeight::SEMIBOLD, &plain);
-                        left -= ui.scale(MARK_GAP)
-                            + sandbox_view::pill_width(
-                                &ui,
-                                &sandbox.profile,
-                                sandbox.count().as_deref(),
-                                &semibold,
-                            );
-                    }
-                    if delegates_mark(card) {
-                        left -= ui.scale(MARK_GAP) + delegates_view::mark_width(&ui);
-                    }
-                    left
-                };
-                // The effort gives way before the name gets short; then the name is cut: the age
-                // always shows.
-                let weight = name_weight(card.selected);
-                let floor =
-                    width(&card.short, CARD_NAME_SIZE, weight, &plain).min(room * NAME_SHARE);
-                card::yield_to_name(card, &name_room, floor);
-                let left = name_room(card);
-                card.short = card::elide(&card.short, &|name| {
-                    width(name, CARD_NAME_SIZE, weight, &plain) <= left
-                });
-                card.place = card.place.fit(&|line| normal(line, NOTE_SIZE) <= room);
+                let row = RowSize::of(card.under, &ui);
+                let room = row.words(self.width, &ui);
+                // Under the pointer the buttons take the time's place, whose room is kept for
+                // them; the marks and the time always stay.
+                let mut left = room
+                    - reply_room(card, &ui)
+                    - ui.scale(MARK_GAP)
+                    - corner_room(card, self.group_moves(card), &ui);
+                if card.unread {
+                    left -= ui.scale(MARK_GAP + UNREAD_BOX);
+                }
+                if card.here {
+                    left -= ui.scale(MARK_GAP + HERE_BOX);
+                }
+                if let Some(sandbox) = &card.sandbox {
+                    let semibold =
+                        |text: &str| width(text, NOTE_SIZE, FontWeight::SEMIBOLD, &plain);
+                    left -= ui.scale(MARK_GAP)
+                        + sandbox_view::pill_width(
+                            &ui,
+                            &sandbox.profile,
+                            sandbox.count().as_deref(),
+                            &semibold,
+                        );
+                }
+                if delegates_mark(card) {
+                    left -= ui.scale(MARK_GAP) + delegates_view::mark_width(&ui);
+                }
+                let weight = title_weight(card);
+                card::fit_title(
+                    card,
+                    left,
+                    ui.scale(MARK_GAP),
+                    &|title| width(title, row.name, weight, &plain),
+                    &|who| normal(who, ROW_WHO),
+                );
+                let second = second_room(card, room, &ui);
+                card.place = card.place.fit(&|line| normal(line, NOTE_SIZE) <= second);
                 if !card.expanded {
                     continue;
                 }
@@ -2723,7 +2741,7 @@ impl Sidebar {
                 let corner = ui.scale(workspaces_view::IDLE_BUTTONS).max(age);
                 let room = self.width
                     - 2.0 * PAD
-                    - 2.0 * (workspaces_view::TRAY_X + 1.0)
+                    - 2.0 * workspaces_view::SHELF_X
                     - workspaces_view::IDLE_LEFT
                     - workspaces_view::IDLE_RIGHT
                     - ui.scale(workspaces_view::SIGN + 2.0 * workspaces_view::IDLE_GAP)
@@ -2774,13 +2792,8 @@ impl Sidebar {
         };
         // Another machine that cannot be read: its agents as last read, dimmed.
         let stale = self.remote.is_some() && self.listing.error.is_some();
-        // The cards in an open workspace's well.
-        let in_well = grounds.in_well(
-            workspaces_view::well(&theme, grounds.base, false),
-            hsla(theme.bg(|t| t.agents_bg), 1.0),
-        );
-        // The cards whose agents have gone, fading out where they were, under the rest.
-        let leaving = self.leaving_cards(stale, grounds, in_well);
+        // The rows whose agents have gone, fading out where they were, under the rest.
+        let leaving = self.leaving_cards(stale, grounds);
         // How many the list holds so far, to scroll to a workspace by its place (P5-201).
         let mut items = leaving.len();
         let mut list = div()
@@ -2791,7 +2804,7 @@ impl Sidebar {
             .overflow_y_scroll()
             .flex()
             .flex_col()
-            .gap(px(CARD_GAP))
+            .gap(px(LIST_GAP))
             .px(px(PAD))
             .pt(px(2.0))
             .pb(px(end))
@@ -2880,7 +2893,8 @@ impl Sidebar {
                 list.justify_center().child(quiet)
             };
         }
-        // A workspace's lines follow its own, and go in its tray; the rest lie in the list.
+        // A workspace's lines follow its own, and go in its tray; the groups in none go in one
+        // ground without a title (P5-227); the rest lie in the list.
         let mut lines = (lines.into_iter())
             .filter(|line| listed || shelf && idle(line))
             .enumerate()
@@ -2895,8 +2909,10 @@ impl Sidebar {
             let mut raised = (tray.as_ref())
                 .filter(|tray| tray.opened)
                 .map(|_| Vec::new());
+            let loose = matches!(line, Some(Line::Group(_) | Line::Agent(_)));
+            let mut headed = false;
             // Its own line outside a tray; in one, every line up to the next workspace's or the
-            // first that is in none.
+            // first that is in none; of the groups in none, all that follow.
             loop {
                 let next = match line.take() {
                     Some(line) => Some((index, line)),
@@ -2909,10 +2925,20 @@ impl Sidebar {
                         | Line::Idle { .. }
                         | Line::IdleWorkspace(_) => false,
                     }),
+                    None if loose => {
+                        lines.next_if(|(_, line)| matches!(line, Line::Group(_) | Line::Agent(_)))
+                    }
                     None => None,
                 };
                 let Some((index, line)) = next else { break };
                 let first = inside.is_empty();
+                // A repository's row after a group with a heading is not one of that group's: a
+                // little apart.
+                if matches!(&line, Line::Agent(card) if card.lead.is_some())
+                    && std::mem::take(&mut headed)
+                {
+                    inside.push(div().h(px(AFTER_HEADED)).into_any_element());
+                }
                 inside.push(match line {
                     // Another machine's says it in the banner over the list.
                     Line::Error(_) if self.remote.is_some() => continue,
@@ -2924,15 +2950,11 @@ impl Sidebar {
                         .text_color(fg(|t| t.agents_red))
                         .child(text)
                         .into_any_element(),
-                    // Sixteen points below the card above, the gap between lines included
-                    // (closer to the top for the first: the window's title bar is over it); under
-                    // a workspace's title, close.
+                    // A little below the row above; close to the top of its ground, or under a
+                    // workspace's title.
                     Line::Group(heading) => {
-                        let above = match (tray.is_some(), first, index) {
-                            (true, true, _) => 2.0,
-                            (false, _, 0) => 10.0,
-                            _ => 16.0 - CARD_GAP,
-                        };
+                        let above = if first { 6.0 } else { 12.0 };
+                        headed = true;
                         self.heading(heading, index, above, cx)
                     }
                     Line::Workspace(_) => continue,
@@ -2943,17 +2965,13 @@ impl Sidebar {
                         continue;
                     }
                     Line::Empty(_) if raised.is_some() => continue,
-                    Line::Vacant {
-                        workspace,
-                        repo,
-                        grouped,
-                    } => self.vacant(&workspace, Some(repo), grouped, cx),
+                    Line::Vacant { workspace, repo } => self.vacant(&workspace, Some(repo), cx),
                     Line::Vacancies {
                         workspace,
                         repos,
                         open,
                     } => self.vacancies(&workspace, &repos, open, cx),
-                    Line::Empty(workspace) => self.vacant(&workspace, None, false, cx),
+                    Line::Empty(workspace) => self.vacant(&workspace, None, cx),
                     // The shelf draws its own lines, every workspace with no agent in it
                     // (P5-164).
                     Line::Idle { count, folded } => {
@@ -2977,6 +2995,13 @@ impl Sidebar {
                             cx.listener(move |this, _: &ClickEvent, _, cx| this.click(&card, cx))
                         };
                         let actions = self.card_actions(&card, cx);
+                        // The last one under its controller, where the line down ends.
+                        let last = !matches!(
+                            lines.peek(),
+                            Some((_, Line::Agent(next))) if next.under
+                        );
+                        let options = (card.lead.as_deref())
+                            .and_then(|heading| self.group_button(heading, None, cx));
                         // An open card's `Workspace` cell, and its menu while that is open.
                         let place = places
                             .remove(&card.name)
@@ -2989,11 +3014,6 @@ impl Sidebar {
                             .expanded
                             .then(|| self.delegates_cell(&card, window, cx))
                             .flatten();
-                        let card_grounds = if card.workspace.is_some() {
-                            in_well
-                        } else {
-                            grounds
-                        };
                         let name = card.name.clone();
                         let (shown, ripple) = {
                             let motion = self.cards.borrow();
@@ -3010,7 +3030,10 @@ impl Sidebar {
                             workspace: place,
                             sandbox,
                             delegates,
-                            grounds: card_grounds,
+                            grounds,
+                            width: self.width,
+                            last,
+                            options,
                         }
                         .into_any_element();
                         // Coming in, it fades in where it is laid out.
@@ -3028,11 +3051,15 @@ impl Sidebar {
                         .into_any_element()
                     }
                 });
-                if tray.is_none() {
+                if tray.is_none() && !loose {
                     break;
                 }
             }
             match tray {
+                None if loose => {
+                    list = list.child(self.loose(inside, index == 0));
+                    items += 1;
+                }
                 Some(tray) => {
                     if let Some(repos) = raised {
                         inside = vec![self.raised_body(&tray.name, &repos, cx)];
@@ -3068,9 +3095,9 @@ impl Sidebar {
                 })
                 .min_w(px(0.0))
                 // In line with the cards' names, past their avatars.
-                .ml(px(
-                    AVATAR_LEFT + ui.scale(AVATAR + AVATAR_GAP - BUTTON) - button_left(&ui)
-                ))
+                .ml(px(AVATAR_LEFT
+                    + ui.scale(ROW_AVATAR + ROW_AVATAR_GAP - BUTTON)
+                    - button_left(&ui)))
                 .whitespace_nowrap()
                 .overflow_hidden()
                 .text_size(ui.px(NOTE_SIZE))
@@ -3221,7 +3248,7 @@ struct Grounds {
     frame: Hsla,
     /// A selected lit button.
     selected: Hsla,
-    /// What a waiting card adds.
+    /// What a waiting row adds.
     waiting: Hsla,
     /// The strip's short rules.
     rule: Hsla,
@@ -3230,21 +3257,20 @@ struct Grounds {
     tile_hovered: Hsla,
     tile_selected: Hsla,
     tile_edge: Hsla,
-    /// A card's own face resting, hovered, paused and paused hovered, and a selected card's (P5-51).
-    card: Hsla,
-    card_hovered: Hsla,
-    card_paused: Hsla,
-    card_paused_hovered: Hsla,
-    card_selected: Hsla,
-    /// Over the system's material: card faces are see-through.
-    frosted: bool,
+    /// The ground a workspace's rows lie on, and the rows of the repositories in none (P5-227).
+    tray: Hsla,
+    /// A row's own ground: resting (none, or the tray's where that is whole, for the marks that
+    /// are ringed in it), hovered, and the active pane's agent's.
+    row: Hsla,
+    row_hovered: Hsla,
+    row_selected: Hsla,
 }
 
 impl Grounds {
     fn of(theme: &Theme, frosted: bool) -> Self {
         let fg = |pick: Pick| hsla(theme.fg(pick), 1.0);
         let text = fg(|t| t.agents_text);
-        // A card stands up off the column in the text colour on a dark theme. On a light one
+        // A tile stands up off the frame in the text colour on a dark theme. On a light one
         // (P5-175) the dark text would sink it instead, so its face is white, the more of it as
         // white has less room over a light ground.
         let face = |alpha: f32| {
@@ -3269,182 +3295,51 @@ impl Grounds {
         } else {
             frame
         };
-        if frosted {
-            let frost = theme.frost();
-            let accent = fg(|t| t.agents_accent).opacity(SELECTED_FACE * FROSTED_FACE);
-            if theme.is_light() {
-                // GPUI adds a see-through layer's alpha to the alpha under it, so a light tint
-                // over the sidebar's see-through wash hides more of the material than it lets
-                // through and comes out grey. On a light theme (P5-175) the faces are whole
-                // colours over the sidebar's colour instead; a paused card, drawn see-through as
-                // a whole, has no face of its own.
-                let base = hsla(theme.bg(|t| t.agents_bg), 1.0);
-                let clear = gpui::transparent_black();
-                return Self {
-                    base: clear,
-                    frame,
-                    selected: text.opacity(frost.lit),
-                    waiting: fg(|t| t.agents_yellow).opacity(frost.waiting),
-                    rule: text.opacity(frost.lit),
-                    tile,
-                    tile_hovered,
-                    tile_selected,
-                    tile_edge,
-                    card: over(face(FACE * FROSTED_FACE), base),
-                    card_hovered: over(face(FACE_HOVERED * FROSTED_FACE), base),
-                    card_paused: clear,
-                    card_paused_hovered: clear,
-                    card_selected: over(accent, base),
-                    frosted,
-                };
-            }
-            Self {
-                base: gpui::transparent_black(),
-                frame,
-                selected: text.opacity(frost.lit),
-                waiting: fg(|t| t.agents_yellow).opacity(frost.waiting),
-                rule: text.opacity(frost.lit),
-                tile,
-                tile_hovered,
-                tile_selected,
-                tile_edge,
-                card: face(FACE * FROSTED_FACE),
-                card_hovered: face(FACE_HOVERED * FROSTED_FACE),
-                card_paused: face(FACE_PAUSED * FROSTED_FACE),
-                card_paused_hovered: face(FACE_HOVERED * FROSTED_FACE),
-                card_selected: accent,
-                frosted,
-            }
+        // The rows' grounds lie on the tray's: whole colours where that is one, tints where it
+        // lets the material through.
+        let column = hsla(theme.bg(|t| t.agents_bg), 1.0);
+        let base = if frosted {
+            gpui::transparent_black()
         } else {
-            let base = hsla(theme.bg(|t| t.agents_bg), 1.0);
-            let selected = hsla(theme.bg(|t| t.agent_selected), 1.0);
-            Self {
-                base,
-                frame,
-                selected,
-                waiting: fg(|t| t.agents_yellow).opacity(WAITING_TINT),
-                rule: fg(|t| t.agents_rule).opacity(0.8),
-                tile,
-                tile_hovered,
-                tile_selected,
-                tile_edge,
-                card: over(face(FACE), base),
-                card_hovered: over(face(FACE_HOVERED), base),
-                card_paused: over(face(FACE_PAUSED), base),
-                card_paused_hovered: over(face(FACE_HOVERED), base),
-                card_selected: selected,
-                frosted,
-            }
-        }
-    }
-
-    /// These grounds for the cards in an open workspace's `well` (P5-91), `column` the sidebar's
-    /// colour: a whole face hides the well; a see-through one gives back what the well darkens,
-    /// so the cards there look as those outside it. A card with no face (paused on a light theme)
-    /// lies flat in the well as well.
-    fn in_well(self, well: Hsla, column: Hsla) -> Self {
-        if !self.frosted {
-            return self;
-        }
-        let through = |face: Hsla| {
-            if face.a == 0.0 {
-                face
-            } else {
-                through(face, well, column)
-            }
+            column
+        };
+        let tray = well(theme, base);
+        let on_tray = |tint: Hsla| {
+            if tray.a < 1.0 { tint } else { over(tint, tray) }
+        };
+        let row = if tray.a < 1.0 {
+            gpui::transparent_black()
+        } else {
+            tray
+        };
+        let row_hovered = on_tray(text.opacity(ROW_HOVERED));
+        let row_selected = on_tray(fg(|t| t.agents_accent).opacity(ROW_SELECTED));
+        let (selected, waiting, rule) = if frosted {
+            let frost = theme.frost();
+            let lit = text.opacity(frost.lit);
+            (lit, frost.waiting, lit)
+        } else {
+            (
+                hsla(theme.bg(|t| t.agent_selected), 1.0),
+                WAITING_TINT,
+                fg(|t| t.agents_rule).opacity(0.8),
+            )
         };
         Self {
-            card: through(self.card),
-            card_hovered: through(self.card_hovered),
-            card_paused: through(self.card_paused),
-            card_paused_hovered: through(self.card_paused_hovered),
-            card_selected: through(self.card_selected),
-            ..self
+            base,
+            frame,
+            selected,
+            waiting: fg(|t| t.agents_yellow).opacity(waiting),
+            rule,
+            tile,
+            tile_hovered,
+            tile_selected,
+            tile_edge,
+            tray,
+            row,
+            row_hovered,
+            row_selected,
         }
-    }
-}
-
-/// `face`, a see-through tint over the whole colour `column`, as it must be laid over `well` there
-/// to look the same: as see-through as it was where that will do, less where the well takes
-/// away more than its colour can give back.
-fn through(face: Hsla, well: Hsla, column: Hsla) -> Hsla {
-    let (seen, under) = (
-        Rgba::from(over(face, column)),
-        Rgba::from(over(well, column)),
-    );
-    let channels = [(seen.r, under.r), (seen.g, under.g), (seen.b, under.b)];
-    let alpha = channels
-        .iter()
-        .fold(face.a, |alpha, &(seen, under)| {
-            let room = if seen > under { 1.0 - under } else { under };
-            if room > 0.0 {
-                alpha.max((seen - under).abs() / room)
-            } else {
-                alpha
-            }
-        })
-        .min(1.0);
-    let color = |(seen, under): (f32, f32)| (under + (seen - under) / alpha).clamp(0.0, 1.0);
-    Rgba {
-        r: color(channels[0]),
-        g: color(channels[1]),
-        b: color(channels[2]),
-        a: alpha,
-    }
-    .into()
-}
-
-/// How high a card lies (P5-51): the light along its top edge, in the text colour, then a tight
-/// shadow and a soft one under it, each its drop, blur and darkness. Over the material its face is
-/// see-through, and GPUI lays a shadow under the whole card, which would show through and darken
-/// it: there a dark line inside the bottom edge takes the shadows' place (P5-51b).
-struct Lift {
-    light: f32,
-    near: (f32, f32, f32),
-    far: (f32, f32, f32),
-}
-
-const RESTING: Lift = Lift {
-    light: 0.07,
-    near: (1.0, 2.0, 0.25),
-    far: (6.0, 14.0, 0.18),
-};
-/// Hovered, it rises a little: the shadows reach further, as the card itself stays put.
-const HOVERED: Lift = Lift {
-    light: 0.09,
-    near: (2.0, 4.0, 0.28),
-    far: (10.0, 22.0, 0.28),
-};
-const SELECTED: Lift = Lift {
-    light: 0.10,
-    near: (1.0, 2.0, 0.30),
-    far: (8.0, 20.0, 0.30),
-};
-
-impl Lift {
-    /// The card's shadows in `theme`: the light along its top edge in its text colour, white on a
-    /// light theme (P5-175), and the dark ones as dark as [`Theme::shade`] has them there.
-    fn shadows(&self, theme: &Theme, frosted: bool) -> Vec<BoxShadow> {
-        let edge = if theme.is_light() {
-            gpui::white().opacity((self.light * LIGHT_EDGE).min(1.0))
-        } else {
-            hsla(theme.fg(|t| t.agents_text), 1.0).opacity(self.light)
-        };
-        // Inside the card, under its top edge, so that edge reads lighter than the rest.
-        let light = BoxShadow::new(px(0.0), px(1.0), edge).inset();
-        if frosted {
-            let dark = BoxShadow::new(
-                px(0.0),
-                px(-1.0),
-                gpui::black().opacity(theme.shade(FROSTED_BOTTOM)),
-            );
-            return vec![light, dark.inset()];
-        }
-        let drop = |(y, blur, alpha): (f32, f32, f32)| {
-            BoxShadow::new(px(0.0), px(y), gpui::black().opacity(theme.shade(alpha)))
-                .blur_radius(px(blur))
-        };
-        vec![light, drop(self.near), drop(self.far)]
     }
 }
 
@@ -3622,11 +3517,15 @@ struct CardActions {
     stop: OnClick,
     /// The arrow: open or close the details, without showing the agent (P5-74).
     details: OnClick,
+    /// On a controller's row: fold away the others under it, or bring them back (P5-227).
+    fold: Option<OnClick>,
 }
 
-/// One agent, read like a conversation: its kind's avatar with the status on the corner; the name,
-/// its marks, the effort and how long; the preview; where it works; Reply while it waits; the
-/// details when open. Faded while paused. Its own element, so the list never assumes a height.
+/// One agent's row (P5-227): its kind's avatar with the status on the corner; the repository's
+/// name or its own, what is faint after it, its marks and how long; under them the preview, or the
+/// branch it works on; Reply at the right while it waits; the details when open. No ground of its
+/// own but under the pointer, for the active pane's agent, and while it waits. Faded while paused.
+/// Its own element, so the list never assumes a height.
 #[derive(IntoElement)]
 struct AgentCard {
     card: Card,
@@ -3645,6 +3544,12 @@ struct AgentCard {
     asking: bool,
     /// How far the ring its status dot sends out has gone, while it goes (P5-154).
     ripple: Option<f32>,
+    /// The sidebar's width.
+    width: f32,
+    /// The last one under its controller: the line down ends at it.
+    last: bool,
+    /// The `⋯` of a row that stands for its group, with its menu while open.
+    options: Option<workspaces_view::GroupOptions>,
 }
 
 impl RenderOnce for AgentCard {
@@ -3661,8 +3566,18 @@ impl RenderOnce for AgentCard {
             grounds,
             asking,
             ripple,
+            width,
+            last,
+            options,
         } = self;
         let ui = UiFont::get(cx);
+        let size = RowSize::of(card.under, &ui);
+        let lead = led(&card);
+        let moves = options.is_some();
+        let (options, menu) = match options {
+            Some(options) => (Some(options.button), options.menu),
+            None => (None, None),
+        };
         let fg = |pick: Pick| hsla(theme.fg(pick), 1.0);
         let tip = |text: SharedString| Tip {
             text,
@@ -3675,15 +3590,11 @@ impl RenderOnce for AgentCard {
         // Idle and not the one shown: the name and preview a step quieter.
         let resting = card.status == Status::Idle && !card.selected;
         let paused = card.status == Status::Paused;
-        // The card's face, on the sidebar's own colour a whole colour, so the ring round the
-        // status badge matches it; over the system's material a tint, which only nears that.
         // Waiting adds amber.
         let (base, lit) = if card.selected {
-            (grounds.card_selected, grounds.card_selected)
-        } else if paused {
-            (grounds.card_paused, grounds.card_paused_hovered)
+            (grounds.row_selected, grounds.row_selected)
         } else {
-            (grounds.card, grounds.card_hovered)
+            (grounds.row, grounds.row_hovered)
         };
         let amber = |face| {
             if waiting {
@@ -3694,31 +3605,6 @@ impl RenderOnce for AgentCard {
         };
         let (ground, hovered) = (amber(base), amber(lit));
         let text = fg(|t| t.agents_text);
-        let (edge, edge_hovered) = if waiting {
-            let amber = fg(|t| t.agents_yellow).opacity(WAITING_EDGE);
-            (amber, amber)
-        } else if card.selected {
-            let accent = fg(|t| t.agents_accent).opacity(SELECTED_EDGE);
-            (accent, accent)
-        } else if paused {
-            (text.opacity(EDGE_PAUSED), text.opacity(EDGE_HOVERED))
-        } else {
-            (text.opacity(EDGE), text.opacity(EDGE_HOVERED))
-        };
-        // Lifted off the column, the selected card highest; a paused one lies flat.
-        let frosted = grounds.frosted;
-        let lift = |lift: &Lift| {
-            if paused {
-                Vec::new()
-            } else {
-                lift.shadows(&theme, frosted)
-            }
-        };
-        let (shadows, shadows_hovered) = if card.selected {
-            (lift(&SELECTED), lift(&SELECTED))
-        } else {
-            (lift(&RESTING), lift(&HOVERED))
-        };
         let group = SharedString::from(format!("agent-card-{}", card.name));
 
         // Every one-line text comes already cut to its room (see `Sidebar::render`).
@@ -3758,13 +3644,13 @@ impl RenderOnce for AgentCard {
                         .border_color(fg(|t| t.agents_accent)),
                 )
         });
-        let effort = card.effort.clone().map(|effort| {
+        let who = card.who.clone().map(|who| {
             div()
                 .flex_shrink_0()
                 .whitespace_nowrap()
-                .text_size(ui.px(NOTE_SIZE))
+                .text_size(ui.px(ROW_WHO))
                 .text_color(fg(|t| t.agents_dimmer))
-                .child(effort)
+                .child(who)
         });
         // Runs in a sandbox: a pill with the profile, and a yellow number once something was
         // blocked (P5-145).
@@ -3782,50 +3668,18 @@ impl RenderOnce for AgentCard {
         let age = card
             .time_color
             .map_or(fg(|t| t.agents_dimmer), |pick| fg(pick).opacity(0.8));
-        let first = div()
-            .flex()
-            .items_center()
-            .gap(ui.px(MARK_GAP))
-            .child(
+        // The time, and in its place under the pointer the buttons: to fold away those under it,
+        // `⋯`, and the arrow of its details, which stays, after the time, while they are open.
+        // Shown by their opacity in a place of one width, so nothing in the row moves. While its
+        // menu is open they stay.
+        let corner = {
+            let menu_open = menu.is_some();
+            let room = corner_room(&card, moves, &ui);
+            let lit = text.opacity(0.08);
+            let button = |id: &'static str, icon: Icon, words: &'static str, on_click: OnClick| {
+                let tip = tip(words.into());
                 div()
-                    .min_w(px(0.0))
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_size(ui.px(CARD_NAME_SIZE))
-                    .font_weight(name_weight(card.selected))
-                    .text_color(fg(if card.status == Status::Exited {
-                        |t| t.agents_dim
-                    } else if resting {
-                        |t| t.agents_branch
-                    } else {
-                        |t| t.agents_text
-                    }))
-                    .child(card.short.clone()),
-            )
-            .children(unread)
-            .children(here)
-            .children(effort)
-            .children(lock)
-            .children(delegated)
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .ml_auto()
-                    .pl(px(TIME_PAD))
-                    .whitespace_nowrap()
-                    .text_size(ui.px(NOTE_SIZE))
-                    .font_features(tabular())
-                    .text_color(age)
-                    .child(card.time.clone()),
-            )
-            .child({
-                // Its room is always kept, so the time never moves; closed, it shows only while
-                // the pointer is over the card.
-                let arrow = arrow(card.expanded);
-                let tip = tip(arrow.tip.into());
-                let lit = text.opacity(0.08);
-                div()
-                    .id("details")
+                    .id(id)
                     .flex_shrink_0()
                     .size(ui.px(ARROW_BOX))
                     .flex()
@@ -3835,20 +3689,110 @@ impl RenderOnce for AgentCard {
                     .cursor_pointer()
                     .hover(move |style| style.bg(lit))
                     .tooltip(move |_, cx| cx.new(|_| tip.clone()).into())
-                    .on_click(actions.details)
-                    .when(!arrow.always, |button| {
-                        button
-                            .opacity(0.0)
-                            .group_hover(group.clone(), |style| style.opacity(1.0))
-                    })
+                    .on_click(on_click)
                     .child(footer_icon::icon(
-                        arrow.icon,
+                        icon,
                         fg(|t| t.agents_dim),
                         ui.scale(ARROW_ICON),
                     ))
+            };
+            let on_hover = |part: Div| {
+                part.when(!menu_open, |part| {
+                    part.opacity(0.0)
+                        .group_hover(group.clone(), |style| style.opacity(1.0))
+                })
+            };
+            let arrow = arrow(card.expanded);
+            let details = button("details", arrow.icon, arrow.tip, actions.details);
+            let fold = lead.zip(actions.fold).map(|(lead, fold)| {
+                let (icon, words) = if lead.folded {
+                    (Icon::UnfoldAll, "Show the agents under it")
+                } else {
+                    (Icon::FoldAll, "Hide the agents under it")
+                };
+                button("fold", icon, words, fold)
             });
+            // The time gives way only to buttons that need its place.
+            let covered = !card.expanded || moves || lead.is_some();
+            let others = div()
+                .flex()
+                .gap(ui.px(ROW_BUTTONS_GAP))
+                .children(fold)
+                .children(options);
+            div()
+                .flex_shrink_0()
+                .ml_auto()
+                .relative()
+                .w(px(room))
+                .h(ui.px(ARROW_BOX))
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .h_full()
+                        .right(if card.expanded {
+                            ui.px(MARK_GAP + ARROW_BOX)
+                        } else {
+                            px(0.0)
+                        })
+                        .flex()
+                        .items_center()
+                        .whitespace_nowrap()
+                        .text_size(ui.px(ROW_TIME))
+                        .font_features(tabular())
+                        .text_color(age)
+                        .when(covered && menu_open, |time| time.opacity(0.0))
+                        .when(covered && !menu_open, |time| {
+                            time.group_hover(group.clone(), |style| style.opacity(0.0))
+                        })
+                        .child(card.time.clone()),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .right_0()
+                        .flex()
+                        .gap(ui.px(ROW_BUTTONS_GAP))
+                        .child(on_hover(others))
+                        .child(if arrow.always {
+                            div().child(details)
+                        } else {
+                            on_hover(div()).child(details)
+                        }),
+                )
+        };
+        let first = div()
+            .flex()
+            .items_center()
+            .gap(ui.px(MARK_GAP))
+            .child(
+                div()
+                    .min_w(px(0.0))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_size(ui.px(size.name))
+                    .font_weight(title_weight(&card))
+                    .text_color(fg(if card.status == Status::Exited {
+                        |t| t.agents_dim
+                    } else if resting && card.lead.is_none() {
+                        |t| t.agents_branch
+                    } else {
+                        |t| t.agents_text
+                    }))
+                    .child(card.title.clone()),
+            )
+            .children(who)
+            .children(unread)
+            .children(here)
+            .children(lock)
+            .children(delegated)
+            .child(corner);
 
-        // Up to two lines, six when open, cut by GPUI with an ellipsis.
+        // One line, up to six when open, cut by GPUI with an ellipsis to a width of its own, as
+        // it misjudges text that shares a row.
+        let room = size.words(width, &ui);
+        let second = second_room(&card, room, &ui);
         let preview = card.preview.as_ref().map(|preview| {
             let quiet = fg(if resting {
                 |t| t.agents_dim
@@ -3881,20 +3825,22 @@ impl RenderOnce for AgentCard {
                 )
             });
             div()
-                .min_w(px(0.0))
-                .text_size(ui.px(PREVIEW_SIZE))
-                .line_height(relative(1.42))
+                .w(px(second))
                 .text_color(color)
-                .line_clamp(if card.expanded {
-                    PREVIEW_OPEN_LINES
-                } else {
-                    PREVIEW_LINES
+                .map(|line| {
+                    if card.expanded {
+                        line.text_size(ui.px(PREVIEW_SIZE))
+                            .line_height(relative(1.42))
+                            .line_clamp(PREVIEW_OPEN_LINES)
+                    } else {
+                        line.text_size(ui.px(NOTE_SIZE)).line_clamp(1)
+                    }
                 })
                 .text_ellipsis()
                 .child(StyledText::new(text).with_highlights(highlights))
         });
 
-        let place = (!card.expanded).then(|| {
+        let place = (!card.expanded && preview.is_none()).then(|| {
             let (text, colors) = pieces(&theme, &card.place.spans());
             div()
                 .min_w(px(0.0))
@@ -3903,27 +3849,66 @@ impl RenderOnce for AgentCard {
                 .text_size(ui.px(NOTE_SIZE))
                 .child(styled(text, &colors))
         });
+        // Those under it folded away: how many, and how they are doing; hollow, as the mark of an
+        // agent open in this window, when the active pane's is one of them.
+        let more = lead.filter(|lead| lead.folded).map(|lead| {
+            div()
+                .flex_shrink_0()
+                .ml_auto()
+                .flex()
+                .items_center()
+                .gap(ui.px(MARK_GAP))
+                .when(lead.showing, |more| {
+                    more.child(
+                        div()
+                            .flex_shrink_0()
+                            .size(ui.px(HERE))
+                            .rounded_full()
+                            .border(ui.px(HERE_RING))
+                            .border_color(fg(|t| t.agents_accent)),
+                    )
+                })
+                .child(
+                    div()
+                        .text_size(ui.px(ROW_TIME))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_features(tabular())
+                        .text_color(fg(|t| t.agents_dim))
+                        .child(format!("+{}", lead.count)),
+                )
+                .child(workspaces_view::bar_of(
+                    &theme,
+                    &ui,
+                    lead.bar.clone(),
+                    MORE_BAR,
+                ))
+        });
+        let below = div()
+            .flex()
+            .items_center()
+            .children(preview)
+            .children(place)
+            .children(more);
 
         // Waiting: answering is one click away.
         let reply = waiting.then(|| {
-            div().flex().mt(px(6.0)).child(
-                div()
-                    .id("reply")
-                    .flex_shrink_0()
-                    .h(ui.px(24.0))
-                    .px(ui.px(10.0))
-                    .flex()
-                    .items_center()
-                    .rounded(ui.px(7.0))
-                    .bg(fg(|t| t.agents_yellow))
-                    .text_color(hsla(theme.bg(|t| t.agents_bg), 1.0))
-                    .text_size(ui.px(SECOND_SIZE))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .cursor_pointer()
-                    .hover(|style| style.opacity(0.9))
-                    .on_click(actions.reply)
-                    .child("Reply"),
-            )
+            div()
+                .id("reply")
+                .flex_shrink_0()
+                .w(ui.px(REPLY))
+                .h(ui.px(23.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(ui.px(7.0))
+                .bg(fg(|t| t.agents_yellow))
+                .text_color(hsla(theme.bg(|t| t.agents_bg), 1.0))
+                .text_size(ui.px(NOTE_SIZE))
+                .font_weight(FontWeight::SEMIBOLD)
+                .cursor_pointer()
+                .hover(|style| style.opacity(0.9))
+                .on_click(actions.reply)
+                .child("Reply")
         });
         let details = card.expanded.then(|| {
             let buttons = Buttons {
@@ -3945,55 +3930,100 @@ impl RenderOnce for AgentCard {
                 .map(|brand| tip(brand.kind.clone().into())),
             |avatar, tip| avatar.tooltip(move |_, cx| cx.new(|_| tip.clone()).into()),
         );
+        let lines = div()
+            .flex()
+            .items_center()
+            .gap(ui.px(REPLY_GAP))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(1.0))
+                    .child(first)
+                    .child(below),
+            )
+            .children(reply);
         let words = div()
             .flex_1()
             .min_w(px(0.0))
             .flex()
             .flex_col()
-            .gap(px(2.0))
-            .child(first)
-            .children(preview)
-            .children(place)
-            .children(reply)
+            .child(lines)
             .children(details);
+        // Its directory in full and its branch; its details say them once open.
+        let whereabouts = (card.tip.clone())
+            .filter(|_| !card.expanded)
+            .map(|words| tip(words.into()));
 
-        div()
+        let row = div()
             .id(ElementId::Name(SharedString::from(card.name.clone())))
             .group(group)
             .flex()
             .items_start()
-            .gap(ui.px(AVATAR_GAP))
+            .gap(px(size.gap))
             .w_full()
-            .pl(px(CARD_LEFT))
-            .pr(px(CARD_RIGHT))
-            .py(px(CARD_Y))
-            .rounded(px(CARD_RADIUS))
-            .border_1()
-            .border_color(edge)
+            .pl(px(size.left))
+            .pr(px(ROW_X))
+            .py(px(size.y))
+            .rounded(px(ROW_RADIUS))
             .bg(ground)
-            .shadow(shadows)
             .when(!card.selected, |body| {
-                body.hover(move |style| {
-                    style
-                        .bg(hovered)
-                        .border_color(edge_hovered)
-                        .shadow(shadows_hovered)
-                })
+                body.hover(move |style| style.bg(hovered))
             })
             .cursor_pointer()
             .on_click(on_click)
             .on_hover(actions.leave)
+            .when_some(whereabouts, |body, tip| {
+                body.tooltip(move |_, cx| cx.new(|_| tip.clone()).into())
+            })
             .when(paused, |body| body.opacity(PAUSED_OPACITY))
             .child(avatar)
-            .child(words)
+            .child(words);
+        // Under its controller, set in: the line down from it, to the next one's, with a tick to
+        // this one's avatar.
+        let line = card.under.then(|| {
+            let ink = text.opacity(UNDER_LINE);
+            let middle = size.y + size.avatar_y + ui.scale(size.avatar / 2.0);
+            let down = div()
+                .absolute()
+                .left(px(size.inset))
+                .top(px(-ROW_GAP))
+                .w(px(1.0))
+                .bg(ink)
+                .map(|line| {
+                    if last {
+                        line.h(px(ROW_GAP + middle))
+                    } else {
+                        line.bottom_0()
+                    }
+                });
+            let tick = div()
+                .absolute()
+                .left(px(size.inset))
+                .top(px(middle))
+                .w(px(UNDER_TICK))
+                .h(px(1.0))
+                .bg(ink);
+            [down, tick]
+        });
+        div()
+            .relative()
+            .w_full()
+            .pl(px(size.inset))
+            .child(row)
+            // Over the row, whose ground is a whole colour.
+            .children(line.into_iter().flatten())
+            .children(menu)
     }
 }
 
 /// The avatar: the kind's icon, or the name's letter for a kind without one, on a square tinted in
-/// the kind's colour, with `badge` on its corner. An original that brings its own ground fills the
-/// square instead of the tint; one without (pi's logo) is drawn larger than a silhouette. A
-/// controller wears the crown on its top corner (P5-182), ringed in the card's ground as the badge
-/// is.
+/// the kind's colour, with `badge` on its corner, smaller on a row under its controller.
+/// An original that brings its own ground fills the square instead of the tint; one without (pi's
+/// logo) is drawn larger than a silhouette. A controller wears the crown on its top corner
+/// (P5-182), ringed in the card's ground as the badge is.
 fn avatar(
     theme: &Theme,
     ui: &UiFont,
@@ -4008,9 +4038,10 @@ fn avatar(
             .top(ui.px(-CROWN_TOP))
             .group_hover(group.clone(), move |style| style.bg(hovered))
     });
-    face(theme, ui, (card.brand.as_ref(), &card.name), AVATAR)
+    let size = RowSize::of(card.under, ui);
+    face(theme, ui, (card.brand.as_ref(), &card.name), size.avatar)
         .id("avatar")
-        .mt(px(1.0))
+        .mt(px(size.avatar_y))
         .children(crown)
         .child(badge)
 }
@@ -4118,14 +4149,17 @@ fn badge(
     ripple: Option<f32>,
 ) -> AnyElement {
     let color = hsla(theme.fg(card.look.color), 1.0);
-    let ring_out = |dot: f32| ripple.map(|went| cards_motion::ripple(color, ui.scale(dot), went));
+    // Smaller on the smaller avatar of one under its controller.
+    let part = if card.under { UNDER_BADGE } else { 1.0 };
+    let ring_out =
+        |dot: f32| ripple.map(|went| cards_motion::ripple(color, ui.scale(dot * part), went));
     // The ring: `inner` points across, `ring` round it, its edge `inset` from the avatar's corner.
     let ring = |inner: f32, ring: f32, inset: f32| {
         div()
             .absolute()
-            .right(ui.px(inset))
-            .bottom(ui.px(inset))
-            .size(ui.px(inner + 2.0 * ring))
+            .right(ui.px(inset * part))
+            .bottom(ui.px(inset * part))
+            .size(ui.px((inner + 2.0 * ring) * part))
             .flex()
             .items_center()
             .justify_center()
@@ -4135,7 +4169,7 @@ fn badge(
     };
     match card.status {
         Status::Working => {
-            let spin = ui.px(11.0);
+            let spin = ui.px(11.0 * part);
             let arc = svg()
                 .data(SPIN_ARC)
                 .absolute()
@@ -4165,11 +4199,11 @@ fn badge(
                 .into_any_element()
         }
         Status::Waiting => {
-            let reach = ui.scale(5.0);
+            let reach = ui.scale(5.0 * part);
             // Come to need you just now, the ring it sends out once goes over the beat.
             let rung = ring_out(11.0);
             let dot = div()
-                .size(ui.px(11.0))
+                .size(ui.px(11.0 * part))
                 .rounded_full()
                 .bg(color)
                 .with_animation(
@@ -4195,13 +4229,13 @@ fn badge(
         Status::Stalled => ring(14.0, 2.0, -6.0)
             .child(
                 div()
-                    .size(ui.px(14.0))
+                    .size(ui.px(14.0 * part))
                     .flex()
                     .items_center()
                     .justify_center()
                     .rounded_full()
                     .bg(color)
-                    .text_size(ui.px(10.0))
+                    .text_size(ui.px(10.0 * part))
                     .line_height(relative(1.0))
                     .font_weight(FontWeight::EXTRA_BOLD)
                     .text_color(hsla(theme.bg(|t| t.agents_bg), 1.0))
@@ -4211,7 +4245,7 @@ fn badge(
         _ => ring(8.0, 2.5, -4.5)
             .child(
                 div()
-                    .size(ui.px(8.0))
+                    .size(ui.px(8.0 * part))
                     .rounded_full()
                     .bg(color)
                     .when_some(ring_out(8.0), |dot, ring| dot.shadow(vec![ring])),
@@ -4843,14 +4877,99 @@ fn tone_color(tone: Tone) -> Pick {
     }
 }
 
-/// How wide a card's words are, beside the avatar, in a sidebar `width` wide.
-fn words_width(width: f32, ui: &UiFont) -> f32 {
-    width - 2.0 * PAD - CARD_LEFT - CARD_RIGHT - 2.0 - ui.scale(AVATAR + AVATAR_GAP)
+/// How a row is measured, in points at this interface size: one under its controller is set in,
+/// and smaller (P5-227).
+#[derive(Clone, Copy)]
+struct RowSize {
+    /// How far it is set in from the rows that are not.
+    inset: f32,
+    left: f32,
+    y: f32,
+    avatar: f32,
+    avatar_y: f32,
+    gap: f32,
+    /// The title's size, before the interface's.
+    name: f32,
 }
 
-/// The name's weight: heavier on the card shown in the active pane.
-fn name_weight(selected: bool) -> FontWeight {
-    if selected {
+impl RowSize {
+    fn of(under: bool, ui: &UiFont) -> Self {
+        if under {
+            Self {
+                inset: ROW_X + ui.scale(ROW_AVATAR / 2.0),
+                left: UNDER_X,
+                y: UNDER_Y,
+                avatar: UNDER_AVATAR,
+                avatar_y: ui.scale(UNDER_AVATAR_Y),
+                gap: ui.scale(UNDER_AVATAR_GAP),
+                name: UNDER_NAME,
+            }
+        } else {
+            Self {
+                inset: 0.0,
+                left: ROW_X,
+                y: ROW_Y,
+                avatar: ROW_AVATAR,
+                avatar_y: ui.scale(ROW_AVATAR_Y),
+                gap: ui.scale(ROW_AVATAR_GAP),
+                name: ROW_NAME,
+            }
+        }
+    }
+
+    /// How wide its words are, beside the avatar, in a sidebar `width` wide.
+    fn words(&self, width: f32, ui: &UiFont) -> f32 {
+        width
+            - 2.0 * (PAD + workspaces_view::TRAY_X)
+            - self.inset
+            - self.left
+            - ui.scale(self.avatar)
+            - self.gap
+            - ROW_X
+    }
+}
+
+/// What the heading its row stands for says of the others, when there are any under it.
+fn led(card: &Card) -> Option<&card::Heading> {
+    card.lead.as_deref().filter(|lead| lead.count > 0)
+}
+
+/// The room at a row's right end its time shares with its buttons, `moves` when `⋯` is one of
+/// them; its details open, the arrow has its own after the time.
+fn corner_room(card: &Card, moves: bool, ui: &UiFont) -> f32 {
+    let buttons = 1 + usize::from(moves) + usize::from(led(card).is_some());
+    let buttons = ARROW_BOX * buttons as f32 + ROW_BUTTONS_GAP * (buttons - 1) as f32;
+    let mut time = (TIME_LETTER * card.time.chars().count() as f32).min(TIME_ROOM);
+    if card.expanded {
+        time += MARK_GAP + ARROW_BOX;
+    }
+    ui.scale(buttons.max(time))
+}
+
+/// The room `Reply` takes at a waiting row's right end.
+fn reply_room(card: &Card, ui: &UiFont) -> f32 {
+    if card.status == Status::Waiting {
+        ui.scale(REPLY_GAP + REPLY)
+    } else {
+        0.0
+    }
+}
+
+/// The room a row's second line has for its words, of `room` beside its avatar: less `Reply`'s,
+/// and what it says of the agents folded away under it.
+fn second_room(card: &Card, room: f32, ui: &UiFont) -> f32 {
+    let more = led(card).filter(|lead| lead.folded).map_or(0.0, |lead| {
+        let ring = if lead.showing { HERE + MARK_GAP } else { 0.0 };
+        let bar = workspaces_view::bar_width(lead.count, MORE_BAR);
+        ui.scale(MARK_GAP + ring + MORE + MARK_GAP + bar)
+    });
+    room - reply_room(card, ui) - more
+}
+
+/// A row's title's weight: a repository's as a heading's, an agent's heavier when it is the one
+/// the active pane shows.
+fn title_weight(card: &Card) -> FontWeight {
+    if card.lead.is_some() || card.selected {
         FontWeight::SEMIBOLD
     } else {
         FontWeight::MEDIUM
@@ -4953,84 +5072,37 @@ mod tests {
         );
     }
 
+    /// On a light sidebar the grounds are whole colours lighter than the column, over the material
+    /// too, where GPUI would add a see-through layer's alpha to the sidebar's wash (P5-175); on a
+    /// dark one darker, and over the material they let it through. A row at rest has no ground of
+    /// its own (P5-227).
     #[test]
-    fn frosted_cards_cast_no_shadow_under_their_see_through_face() {
+    fn rows_lie_on_one_ground_lighter_on_a_light_theme_and_darker_on_a_dark_one() {
         for name in crate::preset::Preset::ALL.map(crate::preset::Preset::name) {
             let theme = Theme::from_config(&crate::config::Config {
                 theme: Some(name.into()),
                 ..crate::config::Config::default()
             })
             .unwrap();
-            for lift in [&RESTING, &HOVERED, &SELECTED] {
-                // Over the material the face is see-through: only lines inside it, light on top
-                // and dark at the bottom, nothing laid under it to show through (P5-51b).
-                let frosted = lift.shadows(&theme, true);
-                assert!(frosted.iter().all(|s| s.inset), "{name}: {frosted:?}");
-                assert!(frosted.iter().any(|s| s.offset.y > px(0.0)));
-                assert!(frosted.iter().any(|s| s.offset.y < px(0.0)));
-                // On the sidebar's own colour the face is whole: the shadows stay.
-                assert!(lift.shadows(&theme, false).iter().any(|s| !s.inset));
-            }
-        }
-    }
-
-    /// A dark theme's cards are drawn as before the light theme came; the light one's faces and
-    /// top edges are white and its shadows softer (P5-175).
-    #[test]
-    fn cards_lift_in_the_text_colour_on_a_dark_theme_and_in_white_on_a_light_one() {
-        for name in crate::preset::Preset::ALL.map(crate::preset::Preset::name) {
-            let theme = Theme::from_config(&crate::config::Config {
-                theme: Some(name.into()),
-                ..crate::config::Config::default()
-            })
-            .unwrap();
-            let text = hsla(theme.fg(|t| t.agents_text), 1.0);
             let base = hsla(theme.bg(|t| t.agents_bg), 1.0);
+            let sum = |c: Hsla| {
+                let c = Rgba::from(c);
+                c.r + c.g + c.b
+            };
             let (whole, frosted) = (Grounds::of(&theme, false), Grounds::of(&theme, true));
-            let lifts = RESTING.shadows(&theme, false);
+            assert_eq!(whole.row, whole.tray, "{name}");
+            assert_ne!(whole.row_hovered, whole.row, "{name}");
+            assert_ne!(whole.row_selected, whole.row_hovered, "{name}");
             if theme.is_light() {
-                let white = gpui::white();
-                // Over the material too, a whole face over the sidebar's colour; a paused card
-                // has none there.
-                let face = over(white.opacity(FACE * FROSTED_FACE * LIGHT_FACE), base);
-                assert_eq!(frosted.card, face, "{name}");
-                assert_eq!(frosted.card.a, 1.0, "{name}");
-                assert_eq!(frosted.card_hovered.a, 1.0, "{name}");
-                assert_eq!(frosted.card_selected.a, 1.0, "{name}");
-                assert_eq!(frosted.card_paused, gpui::transparent_black());
-                assert_eq!(frosted.card_paused_hovered, gpui::transparent_black());
-                assert_eq!(whole.card, over(white.opacity(FACE * LIGHT_FACE), base));
-                // Lighter as a whole: Memphis Light's cream already has a full red (P5-194).
-                let sum = |c: Hsla| {
-                    let c = Rgba::from(c);
-                    c.r + c.g + c.b
-                };
-                assert!(sum(whole.card) > sum(base), "{name}");
-                assert_eq!(lifts[0].color, white.opacity(RESTING.light * LIGHT_EDGE));
-                assert!(lifts[1].color.a < RESTING.near.2, "{name}");
+                assert!(sum(whole.tray) > sum(base), "{name}");
+                for ground in [frosted.tray, frosted.row, frosted.row_hovered] {
+                    assert_eq!(ground.a, 1.0, "{name}");
+                }
+                assert_eq!(frosted.row_selected.a, 1.0, "{name}");
             } else {
-                assert_eq!(frosted.card, text.opacity(FACE * FROSTED_FACE), "{name}");
-                assert_eq!(
-                    frosted.card_hovered,
-                    text.opacity(FACE_HOVERED * FROSTED_FACE)
-                );
-                assert_eq!(
-                    frosted.card_paused,
-                    text.opacity(FACE_PAUSED * FROSTED_FACE)
-                );
-                assert_eq!(frosted.card_paused_hovered, frosted.card_hovered, "{name}");
-                assert_eq!(whole.card_paused_hovered, whole.card_hovered, "{name}");
-                let accent = hsla(theme.fg(|t| t.agents_accent), 1.0);
-                let selected = accent.opacity(SELECTED_FACE * FROSTED_FACE);
-                assert_eq!(frosted.card_selected, selected, "{name}");
-                assert_eq!(whole.card, over(text.opacity(FACE), base), "{name}");
-                assert_eq!(whole.card_hovered, over(text.opacity(FACE_HOVERED), base));
-                assert_eq!(whole.card_paused, over(text.opacity(FACE_PAUSED), base));
-                assert_eq!(lifts[0].color, text.opacity(RESTING.light), "{name}");
-                assert_eq!(lifts[1].color, gpui::black().opacity(RESTING.near.2));
-                assert_eq!(lifts[2].color, gpui::black().opacity(RESTING.far.2));
-                let bottom = SELECTED.shadows(&theme, true)[1].color;
-                assert_eq!(bottom, gpui::black().opacity(FROSTED_BOTTOM), "{name}");
+                assert!(sum(whole.tray) < sum(base), "{name}");
+                assert!(frosted.tray.a < 1.0, "{name}");
+                assert_eq!(frosted.row.a, 0.0, "{name}");
             }
         }
     }
@@ -5213,7 +5285,6 @@ mod tests {
                 "dev-theme Waiting",
                 "dev-agents Working",
                 "main Idle",
-                "# saddle/ (1)",
                 "main Exited",
             ]
         );
@@ -5500,11 +5571,11 @@ mod tests {
         let mut listing = Listing::default();
         listing.absorb(Ok(vec![agent("p/a", "working")]), None, 1000.0);
         assert_eq!(
-            shown(&listing.lines(None, &[], None, 1000.0))[1],
+            shown(&listing.lines(None, &[], None, 1000.0))[0],
             "a Working"
         );
         listing.absorb(Ok(vec![agent("p/a", "idle")]), None, 1001.0);
-        assert_eq!(shown(&listing.lines(None, &[], None, 1001.0))[1], "a Idle");
+        assert_eq!(shown(&listing.lines(None, &[], None, 1001.0))[0], "a Idle");
         listing.absorb(Ok(vec![]), None, 1002.0);
         assert!(listing.lines(None, &[], None, 1002.0).is_empty());
     }
@@ -5590,7 +5661,7 @@ mod tests {
         let lines = shown(&listing.lines(None, &[], None, 1001.0));
         assert!(lines[0].starts_with("! corral: "), "{lines:?}");
         assert!(lines[0].contains("daemon unreachable"), "{lines:?}");
-        assert_eq!(lines[1..], ["# p/ (1)", "a Idle"]);
+        assert_eq!(lines[1..], ["a Idle"]);
 
         assert!(
             listing
@@ -5612,7 +5683,7 @@ mod tests {
         listing.absorb(Ok(vec![agent("p/a", "working")]), None, 1004.0);
         assert_eq!(
             shown(&listing.lines(None, &[], None, 1004.0)),
-            ["# p/ (1)", "a Working"]
+            ["a Working"]
         );
         std::fs::remove_dir_all(&dir).unwrap();
         std::fs::remove_dir_all(dir.with_file_name(format!(
@@ -5654,7 +5725,7 @@ esac"#,
             let deadline = std::time::Instant::now() + Duration::from_secs(20);
             loop {
                 listing.absorb_replies(&replies);
-                if let Line::Agent(card) = &listing.lines(None, &[], None, now)[1]
+                if let Line::Agent(card) = &listing.lines(None, &[], None, now)[0]
                     && let Some(card::Preview::Reply(text)) = &card.preview
                 {
                     return text.clone();
@@ -5701,8 +5772,8 @@ esac"#,
         let alive = listing.absorb(first_update(program), None, 1000.0).unwrap();
         assert_eq!(alive, ["p/a"]);
         let lines = listing.lines(None, &[], None, 1000.0);
-        assert_eq!(shown(&lines), ["# p/ (1)", "a Working"]);
-        let Line::Agent(card) = &lines[1] else {
+        assert_eq!(shown(&lines), ["a Working"]);
+        let Line::Agent(card) = &lines[0] else {
             panic!()
         };
         assert_eq!(card.cwd.as_deref(), Some("/tmp/a"));
@@ -5757,16 +5828,22 @@ esac"#,
             // What the quiet text lies on over the material: on a dark theme, the material
             // under a selected card, as the user's screenshot shows it; on a light one
             // (P5-175), the column, the material's light look as a screenshot shows it washed
-            // with the sidebar's colour, and the cards' whole faces on it.
+            // with the sidebar's colour, and the rows' whole grounds on it.
             let grounds = if given.is_light() {
                 let base = hsla(given.bg(|t| t.agents_bg), 1.0);
                 let material = gpui::rgb(0xe6e6e6).into();
                 let column = over(base.opacity(given.frost().wash), material);
                 let faces = Grounds::of(&frosted, true);
-                let waiting = over(faces.waiting, faces.card);
-                [column, faces.card, faces.card_selected, waiting]
-                    .map(rgb)
-                    .to_vec()
+                let waiting = over(faces.waiting, faces.row);
+                [
+                    column,
+                    faces.row,
+                    faces.row_hovered,
+                    faces.row_selected,
+                    waiting,
+                ]
+                .map(rgb)
+                .to_vec()
             } else {
                 vec![(0x45, 0x49, 0x4a)]
             };

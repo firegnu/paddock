@@ -16,58 +16,51 @@ use std::{
 };
 
 // Sizes, in points at the base interface size.
-/// The tray: its corners, the room it keeps at its sides and foot, and above its title.
-const TRAY_RADIUS: f32 = 16.0;
-pub(super) const TRAY_X: f32 = 6.0;
-const TRAY_TOP: f32 = 2.0;
-/// The title's height in an open tray, and a folded tray's; the Idle shelf's title's.
-const TITLE: f32 = 34.0;
+/// The tray: its corners, and the room it keeps round what lies in it.
+const TRAY_RADIUS: f32 = 14.0;
+pub(super) const TRAY_X: f32 = 4.0;
+/// The title's height in an open tray, and a folded tray's; the Idle shelf's title's, and the
+/// room the shelf keeps at its sides.
+const TITLE: f32 = 30.0;
 const FOLDED: f32 = 38.0;
 const SHELF_TITLE: f32 = 32.0;
-/// A workspace's tile (P5-201): on its title and its line on the Idle shelf, and on its capsule
-/// there; how much of the tint the ring inside a title's takes, and how much fainter an opened
-/// one with no agent is.
+pub(super) const SHELF_X: f32 = 7.0;
+/// A workspace's tile (P5-201): on its line on the Idle shelf, and on its title; how much of the
+/// tint the ring inside the title's of an opened one with no agent takes, and how much fainter
+/// that is.
 pub(super) const SIGN: f32 = 22.0;
-const CAPSULE_SIGN: f32 = 20.0;
+const TITLE_SIGN: f32 = 20.0;
 const SIGN_RING: f32 = 0.25;
 const SIGN_FAINT: f32 = 0.7;
-/// The glow of a tray's tint in its top left corner, fading towards the bottom right, on a dark
-/// sidebar and on a light one; where it is gone; and the faint light line inside its top edge
-/// (P5-201).
+/// An opened workspace with no agent (P5-201): its corners and the room at its sides; its dashed
+/// edge; how much black darkens its face on a dark sidebar and on a light one; and the glow of its
+/// tint in its top left corner, fading towards the bottom right, and where that is gone.
+const RAISED_RADIUS: f32 = 16.0;
+const RAISED_X: f32 = 6.0;
+const RAISED_EDGE: f32 = 0.20;
+const RAISED: [f32; 2] = [0.20, 0.055];
 const GLOW: [f32; 2] = [0.10, 0.08];
 const GLOW_END: f32 = 0.6;
-const SHEEN: [f32; 2] = [0.05, 0.35];
-/// The edge of an opened workspace with no agent, dashed (P5-201).
-const RAISED_EDGE: f32 = 0.20;
-/// Open, the tray is a well sunk in the column (P5-91): how much black darkens its face on a dark
-/// sidebar and on a light one, and its edge as a share of the text colour; lit while the pointer
-/// is over it or its menu is open.
-const WELL: [f32; 2] = [0.26, 0.07];
-const WELL_LIT: [f32; 2] = [0.21, 0.055];
-const WELL_EDGE: f32 = 0.17;
-const WELL_EDGE_LIT: f32 = 0.22;
-/// Opened with no agent, its face is a step fainter than the well (P5-201).
-const RAISED: [f32; 2] = [0.20, 0.055];
-/// Folded, it is a pile (P5-91): the top card's corners; how much of its foot each card under it
-/// shows, how far in it stands at each side, and how high it is.
-const PILE_RADIUS: f32 = 14.0;
+/// The ground a workspace's rows lie on (P5-91, P5-227): how much black darkens the column on a
+/// dark sidebar, and how much white lightens it on a light one.
+const WELL_DARK: f32 = 0.22;
+const WELL_LIGHT: f32 = 0.5;
+/// The idle filter's field, a step darker than what is round it.
+const FIELD: [f32; 2] = [0.26, 0.07];
+/// Folded, it is a pile (P5-91): how much of its foot each card under the top one shows, how far
+/// in it stands at each side, and how high it is; how much of the text's colour the ones under
+/// the top one take on a dark sidebar, where the ground is too dark to step down from, and of the
+/// ground's on a light one; and of the text's the top one under the pointer.
 const PILE_STEP: f32 = 5.0;
 const PILE_INSET: f32 = 8.0;
 const PILE_UNDER: f32 = 18.0;
-/// The pile's cards from the top, their faces and edges as shares of the text colour over the
-/// column's; the top one's lit.
-const PILE_FACE: [f32; 3] = [0.065, 0.035, 0.015];
-const PILE_EDGE: [f32; 3] = [0.18, 0.13, 0.10];
-const PILE_FACE_LIT: f32 = 0.085;
-const PILE_EDGE_LIT: f32 = 0.24;
+const PILE_DARK: [f32; 2] = [0.09, 0.055];
+const PILE_LIGHT: [f32; 2] = [0.65, 0.35];
+const PILE_LIT: f32 = 0.04;
 const NAME: f32 = 13.0;
 /// A workspace's name on its title (P5-201).
 const TITLE_NAME: f32 = 13.5;
 const COUNT: f32 = 11.0;
-/// The idle shelf at the list's foot (P5-164): its face over the column, darker than an open
-/// workspace's, and its edge, both a step fainter.
-const SHELF: [f32; 2] = [0.14, 0.04];
-const SHELF_EDGE: f32 = 0.09;
 /// A line of the shelf is this high, in two lines (P5-201): its name, and under it its
 /// repositories; its corners.
 pub(super) const IDLE_ROW: f32 = 38.0;
@@ -87,8 +80,11 @@ const IDLE_BUTTON: f32 = 24.0;
 /// at its right end.
 const IDLE_BUTTONS_GAP: f32 = 2.0;
 pub(super) const IDLE_BUTTONS: f32 = 2.0 * 22.0 + IDLE_BUTTONS_GAP;
-/// A starred workspace's capsule on the folded shelf (P5-201).
+/// A repository's capsule in an opened workspace with no agent (P5-201).
 const CAPSULE: f32 = 28.0;
+/// A starred workspace's name on the folded shelf (P5-227): its sides, and its size.
+const IDLE_WORD_X: f32 = 8.0;
+const IDLE_WORD: f32 = 12.0;
 /// The repository heading's count, as a chip (P5-201), and the rule after it.
 pub(super) const COUNT_CHIP: f32 = 10.5;
 pub(super) const RULE: f32 = 0.07;
@@ -96,15 +92,13 @@ pub(super) const RULE: f32 = 0.07;
 /// fainter since P5-201).
 const VACANCIES: f32 = 0.8;
 /// A repository with no agent beside agents (P5-202): a dashed slot with a plus, centred on the
-/// cards' avatars' column; its line's height and corners; at rest the slot as a share of the
-/// text colour, and under the pointer the line's face and edge and the slot's face as shares of
-/// the accent.
+/// rows' avatars' column; its line's height and its name's size; at rest the slot as a share of
+/// the text colour, and under the pointer the line's face and the slot's as shares of the accent.
 const SLOT: f32 = 22.0;
 const SLOT_LINE: f32 = 32.0;
-const SLOT_RADIUS: f32 = 10.0;
+const SLOT_NAME: f32 = 12.0;
 const SLOT_REST: f32 = 0.28;
 const SLOT_LIT_FACE: f32 = 0.07;
-const SLOT_LIT_EDGE: f32 = 0.18;
 const SLOT_LIT_FILL: f32 = 0.12;
 /// The folded composite line's two slots, the second over the first (P5-202): how high they are,
 /// and how wide together (as `SLOTS_SVG` lies).
@@ -218,12 +212,10 @@ pub(super) struct Editor {
 pub(super) enum Sign {
     /// On its line on the Idle shelf.
     Row,
-    /// On its title, with a ring of its tint inside its edge.
+    /// On its title: smaller.
     Title,
-    /// On the title of one opened with no agent: fainter.
+    /// On the title of one opened with no agent: fainter, with a ring of its tint inside its edge.
     Raised,
-    /// On its capsule on the folded shelf: round, and smaller.
-    Capsule,
 }
 
 /// The Idle shelf's filter while it is open (P5-201): the field, the line selected among those it
@@ -237,6 +229,13 @@ pub(super) struct Filter {
 
 /// A press on a button that opens a menu.
 type OnPress = Box<dyn Fn(&MouseDownEvent, &mut Window, &mut App)>;
+
+/// The button that puts a group's repositories in a workspace, or moves them to another or out,
+/// and its menu while it is open.
+pub(super) struct GroupOptions {
+    pub button: AnyElement,
+    pub menu: Option<AnyElement>,
+}
 
 /// A card's `Workspace` cell: where its agent is, the press that opens its menu, and the menu
 /// while it is open. No press for an agent that goes by its name's prefix: the cell only says.
@@ -496,12 +495,11 @@ impl Sidebar {
         } else {
             1.0
         };
-        let (size, round) = match kind {
-            Sign::Capsule => (CAPSULE_SIGN, true),
-            Sign::Row | Sign::Title | Sign::Raised => (SIGN, false),
+        let size = match kind {
+            Sign::Title => TITLE_SIGN,
+            Sign::Row | Sign::Raised => SIGN,
         };
-        // A title's has a ring of its tint inside its edge.
-        let ring = matches!(kind, Sign::Title | Sign::Raised).then(|| BoxShadow {
+        let ring = (kind == Sign::Raised).then(|| BoxShadow {
             color: hue.opacity(SIGN_RING * faint),
             offset: point(px(0.0), px(0.0)),
             blur_radius: px(0.0),
@@ -514,13 +512,7 @@ impl Sidebar {
             .flex()
             .items_center()
             .justify_center()
-            .map(|tile| {
-                if round {
-                    tile.rounded_full()
-                } else {
-                    tile.rounded(ui.px(7.0))
-                }
-            })
+            .rounded(ui.px(size * 7.0 / SIGN))
             .bg(hue.opacity(monogram.share * faint))
             .when_some(ring, |tile, ring| tile.shadow(vec![ring]))
             .text_size(ui.px(size * 10.0 / SIGN))
@@ -529,16 +521,16 @@ impl Sidebar {
             .child(workspaces::initials(name))
     }
 
-    /// The glow of the workspace's tint over a tray's top left corner, fading towards its bottom
-    /// right (P5-201): laid first in the tray, under all it holds; `radius`, the tray's corners.
-    fn glow(&self, name: &str, radius: Pixels) -> Div {
+    /// The glow of the tint of a workspace opened with no agent over its top left corner, fading
+    /// towards its bottom right (P5-201): laid first in it, under all it holds.
+    fn glow(&self, name: &str) -> Div {
         let hue = hsla(self.theme.monogram(workspaces::tint(name)).hue, 1.0);
         let share = GLOW[usize::from(self.light_column())];
         div()
             .absolute()
             .inset_0()
             // Inside its edge.
-            .rounded(radius - px(1.0))
+            .rounded(px(RAISED_RADIUS - 1.0))
             .bg(gpui::linear_gradient(
                 135.0,
                 gpui::linear_color_stop(hue.opacity(share), 0.0),
@@ -546,24 +538,32 @@ impl Sidebar {
             ))
     }
 
-    /// The faint light line inside a tray's top edge (P5-201).
-    fn sheen(&self) -> BoxShadow {
-        BoxShadow {
-            color: gpui::white().opacity(SHEEN[usize::from(self.light_column())]),
-            offset: point(px(0.0), px(1.0)),
-            blur_radius: px(0.0),
-            spread_radius: px(0.0),
-            inset: true,
-        }
+    /// The ground of the repositories in no workspace, `inside` their lines, without a title
+    /// (P5-227). `first` when nothing is above it in the list.
+    pub(super) fn loose(&self, inside: Vec<AnyElement>, first: bool) -> AnyElement {
+        self.ground(first).children(inside).into_any_element()
     }
 
-    /// A workspace: its title and under it `inside`, its groups' lines, in a tray sunk in the
-    /// column; folded, the title alone with the bar of all its agents, on the top card of a pile
-    /// and led by its agents' cards stacked (P5-91). A click on the title folds it or opens it.
-    /// Its title: its tile, name and star, and at the right how many agents and the arrow; folded,
-    /// the bar, the count and the arrow; both with its tint's glow (P5-201). Opened with no agent,
-    /// its tray is dashed and fainter, `Put back` on its title, and `inside` says nothing runs
-    /// there. `first` when nothing is above it in the list.
+    /// A ground in the list for the rows laid on it (P5-227): no edge, no light.
+    fn ground(&self, first: bool) -> Div {
+        div()
+            .relative()
+            .flex()
+            .flex_col()
+            .gap(px(ROW_GAP))
+            .when(first, |ground| ground.mt(px(FIRST)))
+            .p(px(TRAY_X))
+            .rounded(px(TRAY_RADIUS))
+            .bg(self.grounds().tray)
+    }
+
+    /// A workspace: its title and under it `inside`, its groups' lines, on one ground; folded, the
+    /// title alone with the bar of all its agents, on the top card of a pile and led by its
+    /// agents' cards stacked (P5-91). A click on the title folds it or opens it. Its title: its
+    /// tile, name and star, and at the right how many agents, before that under the pointer `⋯`
+    /// and the arrow (P5-227); folded, the bar and the arrow always. Opened with no agent, its
+    /// tray is dashed and fainter, `Put back` on its title, and `inside` says nothing runs there
+    /// (P5-201). `first` when nothing is above it in the list.
     pub(super) fn tray(
         &self,
         tray: card::Tray,
@@ -573,9 +573,8 @@ impl Sidebar {
     ) -> AnyElement {
         let ui = UiFont::get(cx);
         let fg = |pick: Pick| hsla(self.theme.fg(pick), 1.0);
-        let (text, dim, dimmer, accent) = (
+        let (text, dimmer, accent) = (
             fg(|t| t.agents_text),
-            fg(|t| t.agents_dim),
             fg(|t| t.agents_dimmer),
             fg(|t| t.agents_accent),
         );
@@ -627,7 +626,7 @@ impl Sidebar {
             .when(starred, |named| {
                 named.child(footer_icon::sized(
                     Icon::Star { on: true },
-                    dim,
+                    dimmer,
                     ui.scale(11.5),
                 ))
             });
@@ -652,10 +651,9 @@ impl Sidebar {
             .relative()
             .flex()
             .items_center()
-            .gap(ui.px(9.0))
+            .gap(ui.px(7.0))
             .h(ui.px(if folded { FOLDED } else { TITLE }))
-            .pl(px(4.0))
-            .pr(px(2.0))
+            .px(px(ROW_X))
             .cursor_pointer()
             .on_click(fold)
             .child(mark)
@@ -672,71 +670,57 @@ impl Sidebar {
                 )
             })
             .child(div().flex_1());
-        let count_text = |words: String| {
-            div()
-                .flex_shrink_0()
-                .text_size(ui.px(COUNT))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(dim)
-                .child(words)
-        };
+        let count = div()
+            .flex_shrink_0()
+            .text_size(ui.px(COUNT))
+            .font_features(tabular())
+            .text_color(dimmer)
+            .child(count.to_string());
         let title = if opened {
             title
                 .child(self.put_back(&name, &ui, cx))
                 .child(self.options_button(&name, &hover, menu_open, &ui, true, cx))
-        } else if folded {
-            // How all its agents are doing, then how many, then the arrow at the far right.
-            title
-                .child(self.options_button(&name, &hover, menu_open, &ui, false, cx))
-                .child(bar_of(&self.theme, &ui, bar))
-                .child(count_text(count.to_string()))
-                .child(chevron)
         } else {
+            // Folded, how all its agents are doing. The arrow, shown by its opacity (P5-201 rework
+            // 1), stays while it is folded. How many, at the far right.
             title
                 .child(self.options_button(&name, &hover, menu_open, &ui, false, cx))
-                .child(count_text(workspaces::agents(count)))
-                .child(chevron)
+                .when(folded, |title| {
+                    title.child(bar_of(&self.theme, &ui, bar, BAR_MAX))
+                })
+                .child(div().flex_shrink_0().child(chevron).when(!folded, |arrow| {
+                    arrow
+                        .opacity(0.0)
+                        .group_hover(hover.clone(), |style| style.opacity(1.0))
+                }))
+                .child(count)
         };
         let title = title.when(menu_open, |title| {
             title.child(Self::hung(self.workspace_menu(&name, &ui, cx), false))
         });
-        // A little off what is above it; closer to the top for the first, as a heading is.
-        let above = px(if first { 8.0 } else { 4.0 });
         if folded {
-            return self.pile(&name, title, stack.len(), menu_open, above);
+            return self.pile(title, stack.len(), menu_open, first);
         }
-        let base = self.grounds().base;
-        let light = self.light_column();
-        let (face, edge, lit, lit_edge) = if opened {
-            // Fainter than one in use, and dashed (P5-201).
-            let face = sunk(RAISED, base, light);
-            (face, RAISED_EDGE, face, RAISED_EDGE + 0.05)
-        } else {
-            let lit = sunk(WELL_LIT, base, light);
-            if menu_open {
-                (lit, WELL_EDGE_LIT, lit, WELL_EDGE_LIT)
-            } else {
-                (sunk(WELL, base, light), WELL_EDGE, lit, WELL_EDGE_LIT)
-            }
-        };
-        let radius = px(TRAY_RADIUS);
+        if !opened {
+            return (self.ground(first).child(title).children(inside)).into_any_element();
+        }
+        // Fainter than one in use, and dashed (P5-201).
         div()
             .relative()
             .flex()
             .flex_col()
-            .gap(px(CARD_GAP))
-            .mt(above)
-            .px(px(TRAY_X))
-            .pt(px(TRAY_TOP))
-            .pb(px(TRAY_X))
-            .rounded(radius)
+            .gap(px(8.0))
+            .when(first, |tray| tray.mt(px(FIRST)))
+            .px(px(RAISED_X))
+            .pt(px(2.0))
+            .pb(px(RAISED_X))
+            .rounded(px(RAISED_RADIUS))
             .border_1()
-            .when(opened, |tray| tray.border_dashed())
-            .border_color(text.opacity(edge))
-            .bg(face)
-            .when(!opened, |tray| tray.shadow(vec![self.sheen()]))
-            .hover(move |tray| tray.bg(lit).border_color(text.opacity(lit_edge)))
-            .child(self.glow(&name, radius))
+            .border_dashed()
+            .border_color(text.opacity(RAISED_EDGE))
+            .bg(sunk(RAISED, self.grounds().base, self.light_column()))
+            .hover(move |tray| tray.border_color(text.opacity(RAISED_EDGE + 0.05)))
+            .child(self.glow(&name))
             .child(title)
             .children(inside)
             .into_any_element()
@@ -773,28 +757,29 @@ impl Sidebar {
             .child("Put back")
     }
 
-    /// A folded workspace's `title` on the top card of a pile, whole colours that hide what is
-    /// under them; under it the feet of one card more for each of its agents after the first,
-    /// two at most, each further in and nearer the column's colour. The feet are in its height.
-    /// The top card wears the workspace's glow and the light line inside its top edge (P5-201).
+    /// A folded workspace's `title` on the top card of a pile, in the colour of an open one's
+    /// ground (P5-227), whole, to hide what is under it; under it the feet of one card more for
+    /// each of its agents after the first, two at most, each further in and nearer the column's
+    /// colour. The feet are in its height.
     fn pile(
         &self,
-        name: &str,
         title: gpui::Stateful<Div>,
         agents: usize,
         lit: bool,
-        above: Pixels,
+        first: bool,
     ) -> AnyElement {
         let text = hsla(self.theme.fg(|t| t.agents_text), 1.0);
         let column = hsla(self.theme.bg(|t| t.agents_bg), 1.0);
-        let face = |share: f32| over(text.opacity(share), column);
-        let depth = agents.saturating_sub(1).min(PILE_FACE.len() - 1);
-        let (lit_face, lit_edge) = (face(PILE_FACE_LIT), text.opacity(PILE_EDGE_LIT));
-        let (top_face, top_edge) = if lit {
-            (lit_face, lit_edge)
-        } else {
-            (face(PILE_FACE[0]), text.opacity(PILE_EDGE[0]))
+        let ground = well(&self.theme, column);
+        let face = |card: usize| {
+            if self.light_column() {
+                over(ground.opacity(PILE_LIGHT[card - 1]), column)
+            } else {
+                over(text.opacity(PILE_DARK[card - 1]), column)
+            }
         };
+        let depth = agents.saturating_sub(1).min(PILE_DARK.len());
+        let lit_face = over(text.opacity(PILE_LIT), ground);
         // From the bottom card up, so each lies over the one under it.
         let under = (1..=depth).rev().map(|card| {
             let inset = px(PILE_INSET * card as f32);
@@ -804,25 +789,19 @@ impl Sidebar {
                 .right(inset)
                 .bottom(px(PILE_STEP * (depth - card) as f32))
                 .h(px(PILE_UNDER))
-                .rounded_b(px(PILE_RADIUS))
-                .border_1()
-                .border_color(text.opacity(PILE_EDGE[card]))
-                .bg(face(PILE_FACE[card]))
+                .rounded_b(px(TRAY_RADIUS))
+                .bg(face(card))
         });
         let top = div()
             .relative()
             .px(px(TRAY_X))
-            .rounded(px(PILE_RADIUS))
-            .border_1()
-            .border_color(top_edge)
-            .bg(top_face)
-            .shadow(vec![self.sheen()])
-            .hover(move |card| card.bg(lit_face).border_color(lit_edge))
-            .child(self.glow(name, px(PILE_RADIUS)))
+            .rounded(px(TRAY_RADIUS))
+            .bg(if lit { lit_face } else { ground })
+            .hover(move |card| card.bg(lit_face))
             .child(title);
         div()
             .relative()
-            .mt(above)
+            .when(first, |pile| pile.mt(px(FIRST)))
             .pb(px(PILE_STEP * depth as f32))
             .children(under)
             .child(top)
@@ -976,11 +955,12 @@ impl Sidebar {
         cx.notify();
     }
 
-    /// The shelf at the list's foot (P5-134), a tray of its own since P5-164, redrawn in P5-201.
-    /// Its title: the hollow sheets, `Idle`, how many and the arrow, and the magnifier that
-    /// filters it. Under it a line for each workspace with no agent, `idle` in its order, the
-    /// starred under `STARRED` and the rest under `RECENT` when any is starred; folded, the
-    /// starred alone, as capsules. Filtered, the title is the field and the lines those it keeps,
+    /// The shelf at the list's foot (P5-134), a tray of its own since P5-164, redrawn in P5-201,
+    /// on the ground of the other workspaces since P5-227. Its title: `Idle`, how many and the
+    /// arrow, and the magnifier that filters it. Under it a line for each workspace with no agent,
+    /// `idle` in its order, the starred under `STARRED` and the rest under `RECENT` when any is
+    /// starred; folded, the starred alone, their names in a row. Filtered, the title is the field
+    /// and the lines those it keeps,
     /// without labels, the selected one marked, and the keys at the foot. `holds` is each line's
     /// repositories as they fit it, by name; `now` tells how long since each was in use. A click
     /// on the title folds it, or opens it.
@@ -997,7 +977,7 @@ impl Sidebar {
     ) -> AnyElement {
         let ui = UiFont::get(cx);
         let fg = |pick: Pick| hsla(self.theme.fg(pick), 1.0);
-        let (text, dimmer) = (fg(|t| t.agents_text), fg(|t| t.agents_dimmer));
+        let dimmer = fg(|t| t.agents_dimmer);
         let holds_of = |idler: &card::Idler| {
             (holds.get(&idler.name).cloned())
                 .unwrap_or_else(|| card::holds(&idler.repos, &|_| true))
@@ -1041,11 +1021,12 @@ impl Sidebar {
                         div()
                             .flex()
                             .flex_wrap()
-                            .gap(ui.px(6.0))
-                            .pt(px(2.0))
-                            .px(px(4.0))
+                            .gap_x(ui.px(4.0))
+                            .gap_y(ui.px(2.0))
+                            // The names in line with the title.
+                            .pl(px(IDLE_LEFT) - ui.px(IDLE_WORD_X))
                             .pb(px(2.0))
-                            .children(idle.iter().map(|idler| self.idle_capsule(idler, cx)))
+                            .children(idle.iter().map(|idler| self.idle_word(idler, cx)))
                             .into_any_element(),
                     );
                 } else if !folded {
@@ -1063,26 +1044,13 @@ impl Sidebar {
                 }
             }
         }
-        // As far above as a workspace's tray is from what is above it; a little off the top for
-        // the first, as a heading is.
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(1.0))
-            .mt(px(if first { 8.0 } else { 4.0 }))
-            .px(px(TRAY_X))
-            .pt(px(TRAY_TOP))
-            .pb(px(TRAY_X))
-            .rounded(px(TRAY_RADIUS))
-            .border_1()
-            .border_color(text.opacity(SHELF_EDGE))
-            .bg(shelf(&self.theme, self.grounds().base))
+        (self.ground(first).px(px(SHELF_X)).pb(px(SHELF_X)))
             .children(inside)
             .into_any_element()
     }
 
-    /// The shelf's title (P5-201): the hollow sheets, `Idle`, how many and the arrow, which a
-    /// click folds or opens; at the right the magnifier that filters it.
+    /// The shelf's title (P5-201): `Idle`, how many and the arrow, which a click folds or opens;
+    /// at the right the magnifier that filters it.
     fn idle_title(&self, count: usize, folded: bool, cx: &mut Context<Self>) -> Div {
         let ui = UiFont::get(cx);
         let fg = |pick: Pick| hsla(self.theme.fg(pick), 1.0);
@@ -1101,20 +1069,17 @@ impl Sidebar {
             .flex()
             .items_center()
             .justify_center()
-            .bg(text.opacity(0.05))
             .hover(move |button| button.bg(text.opacity(0.10)))
             .cursor_pointer()
             .tooltip(move |_, cx| cx.new(|_| tip.clone()).into())
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.start_filter(window, cx)))
             .child(footer_icon::sized(Icon::Search, dim, ui.scale(14.0)));
-        // The sheets over the lines' tiles, centre on centre.
         div()
             .flex()
             .items_center()
             .gap(ui.px(8.0))
             .h(ui.px(SHELF_TITLE))
-            .pl(px(IDLE_LEFT) + ui.px((SIGN - footer_icon::SIZE) / 2.0))
-            .pr(px(3.0))
+            .pl(px(IDLE_LEFT))
             .child(
                 div()
                     .id("idle-shelf")
@@ -1125,7 +1090,6 @@ impl Sidebar {
                     .gap(ui.px(8.0))
                     .cursor_pointer()
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.fold_idle(cx)))
-                    .child(footer_icon::icon(Icon::Layers, dimmer, ui.scale(1.0)))
                     .child(
                         div()
                             .text_size(ui.px(NAME))
@@ -1409,14 +1373,13 @@ impl Sidebar {
             .into_any_element()
     }
 
-    /// A starred workspace on the folded shelf (P5-201): a capsule, its round tile and its name;
-    /// lit under the pointer, its repositories in its hover note. A click brings it up, open.
-    fn idle_capsule(&self, idler: &card::Idler, cx: &mut Context<Self>) -> AnyElement {
+    /// A starred workspace on the folded shelf (P5-201): its name alone (P5-227), lit under the
+    /// pointer, its repositories in its hover note. A click brings it up, open.
+    fn idle_word(&self, idler: &card::Idler, cx: &mut Context<Self>) -> AnyElement {
         let ui = UiFont::get(cx);
         let fg = |pick: Pick| hsla(self.theme.fg(pick), 1.0);
         let (text, dim) = (fg(|t| t.agents_text), fg(|t| t.agents_dim));
         let name = idler.name.as_str();
-        let hover: SharedString = format!("capsule-{name}").into();
         let holds = if idler.repos.is_empty() {
             "Empty".to_owned()
         } else {
@@ -1428,40 +1391,21 @@ impl Sidebar {
             cx.listener(move |this, _: &ClickEvent, _, cx| this.raise_workspace(&name, cx))
         };
         div()
-            .id(ElementId::Name(hover.clone()))
-            .group(hover.clone())
+            .id(ElementId::Name(format!("idle-word-{name}").into()))
             .max_w_full()
-            .flex()
-            .items_center()
-            .gap(ui.px(7.0))
-            .h(ui.px(CAPSULE))
-            .pl(ui.px(4.0))
-            .pr(ui.px(11.0))
-            .rounded_full()
-            .bg(text.opacity(0.05))
-            .border_1()
-            .border_color(text.opacity(0.08))
-            .hover(move |capsule| {
-                capsule
-                    .bg(text.opacity(0.10))
-                    .border_color(text.opacity(0.16))
-            })
+            .px(ui.px(IDLE_WORD_X))
+            .py(ui.px(3.0))
+            .rounded(ui.px(7.0))
+            .hover(move |word| word.bg(text.opacity(0.08)).text_color(text))
             .cursor_pointer()
             .tooltip(move |_, cx| cx.new(|_| tip.clone()).into())
             .on_click(raise)
-            .child(self.sign(name, Sign::Capsule, &ui))
-            .child(
-                div()
-                    .min_w(px(0.0))
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .text_size(ui.px(12.0))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(dim)
-                    .group_hover(hover, move |style| style.text_color(text))
-                    .child(name.to_owned()),
-            )
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .text_ellipsis()
+            .text_size(ui.px(IDLE_WORD))
+            .text_color(dim)
+            .child(name.to_owned())
             .into_any_element()
     }
 
@@ -1614,7 +1558,7 @@ impl Sidebar {
             .pl(ui.px(10.0))
             .pr(ui.px(6.0))
             .rounded(px(10.0))
-            .bg(well(&self.theme, self.grounds().base, false))
+            .bg(sunk(FIELD, self.grounds().base, self.light_column()))
             .border_1()
             .border_color(accent.opacity(0.45))
             .shadow(vec![ring])
@@ -1707,16 +1651,16 @@ impl Sidebar {
             .id(SharedString::from(format!("vacancies-{workspace}")))
             .flex()
             .items_center()
-            .py(px(2.0))
-            .rounded(px(6.0))
+            .h(ui.px(SLOT_LINE))
+            .rounded(px(ROW_RADIUS))
             .cursor_pointer()
             .opacity(VACANCIES)
             .hover(move |style| style.bg(lit).opacity(1.0))
             .on_click(on_click)
-            .text_size(ui.px(GROUP_NAME_SIZE));
+            .text_size(ui.px(SLOT_NAME));
         let row = if open {
             row.gap(ui.px(6.0))
-                .px(px(6.0))
+                .px(px(ROW_X))
                 .child(
                     div()
                         .flex_shrink_0()
@@ -1739,11 +1683,13 @@ impl Sidebar {
                 .w(ui.px(SLOTS_WIDE))
                 .h(ui.px(SLOTS))
                 .text_color(fg(|t| t.agents_text).opacity(SLOT_REST));
-            // The two slots centred on the cards' avatars' column, as one slot's line has it.
-            row.gap(ui.px(8.0))
-                .pl(px(1.0 + CARD_LEFT) + ui.px((AVATAR - SLOTS_WIDE) / 2.0))
-                .pr(px(6.0))
-                .child(slots)
+            // The two slots centred on the rows' avatars' column, as one slot's line has it, and
+            // the names in line with the rows' titles.
+            let beside = (ROW_AVATAR - SLOTS_WIDE) / 2.0;
+            row.pl(px(ROW_X) + ui.px(beside))
+                .pr(px(ROW_X))
+                .gap(ui.px(6.0))
+                .child(slots.mr(ui.px(ROW_AVATAR_GAP + beside - 6.0)))
                 .child(
                     div()
                         .flex_shrink(1.0)
@@ -1751,7 +1697,6 @@ impl Sidebar {
                         .overflow_hidden()
                         .whitespace_nowrap()
                         .text_ellipsis()
-                        .font_weight(FontWeight::SEMIBOLD)
                         .text_color(dimmer)
                         .child(repos.join(" · ")),
                 )
@@ -1877,16 +1822,14 @@ impl Sidebar {
 
     /// A whole repository of `workspace` with no agent now, or (`None`) a workspace with nothing
     /// to list: a faint line, and a way to start an agent there (P5-93). For the repository
-    /// (P5-202): a dashed slot with a plus on the cards' avatars' column and its name, then
-    /// `no agents`; under the pointer the line is lit in the accent, the slot too, the name
-    /// brighter, and `New Agent` at its end; a click anywhere on it starts an agent there.
-    /// `grouped`, it is one of those under the workspace's opened composite line (P5-164),
-    /// without `no agents`. For the empty workspace, `No agents` and a `New Agent` button.
+    /// (P5-202): a dashed slot with a plus on the rows' avatars' column and its name (P5-227);
+    /// under the pointer the line is lit in the accent, the slot too, the name brighter, and
+    /// `New Agent` at its end; a click anywhere on it starts an agent there. For the empty
+    /// workspace, `No agents` and a `New Agent` button.
     pub(super) fn vacant(
         &self,
         workspace: &str,
         repo: Option<String>,
-        grouped: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let ui = UiFont::get(cx);
@@ -1969,23 +1912,16 @@ impl Sidebar {
             .group(hover.clone())
             .flex()
             .items_center()
-            .gap(ui.px(10.0))
+            // The slot centred on the rows' avatars' column, the name in line with their titles.
+            .gap(ui.px(ROW_AVATAR_GAP + (ROW_AVATAR - SLOT) / 2.0))
             .h(ui.px(SLOT_LINE))
-            // The slot centred on the cards' avatars' column: the line's edge stands where a
-            // card's does.
-            .pl(px(CARD_LEFT) + ui.px((AVATAR - SLOT) / 2.0))
-            .pr(ui.px(10.0))
-            .rounded(ui.px(SLOT_RADIUS))
-            .border_1()
-            .border_color(gpui::transparent_black())
+            .pl(px(ROW_X) + ui.px((ROW_AVATAR - SLOT) / 2.0))
+            .pr(px(ROW_X))
+            .rounded(px(ROW_RADIUS))
             .cursor_pointer()
-            .hover(move |style| {
-                style
-                    .bg(accent.opacity(SLOT_LIT_FACE))
-                    .border_color(accent.opacity(SLOT_LIT_EDGE))
-            })
+            .hover(move |style| style.bg(accent.opacity(SLOT_LIT_FACE)))
             .on_click(on_click)
-            .text_size(ui.px(GROUP_NAME_SIZE))
+            .text_size(ui.px(SLOT_NAME))
             .child(slot)
             .child(
                 div()
@@ -1994,21 +1930,10 @@ impl Sidebar {
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .text_ellipsis()
-                    .font_weight(FontWeight::SEMIBOLD)
                     .text_color(dimmer)
                     .group_hover(hover.clone(), move |style| style.text_color(text))
                     .child(repo),
             )
-            .when(!grouped, |line| {
-                line.child(
-                    div()
-                        .flex_shrink_0()
-                        .whitespace_nowrap()
-                        .text_size(ui.px(GROUP_COUNT_SIZE))
-                        .text_color(dimmer.opacity(0.6))
-                        .child("no agents"),
-                )
-            })
             .child(div().flex_1())
             // Shown by its opacity, not its display (P5-201 rework 1).
             .child(
@@ -2489,16 +2414,23 @@ impl Sidebar {
 
     // What a heading and a card add for workspaces.
 
+    /// Whether the row stands for a group whose repositories can be moved: it has a `⋯`.
+    pub(super) fn group_moves(&self, card: &Card) -> bool {
+        (card.lead.as_ref()).is_some_and(|lead| self.remote.is_none() && !lead.repos.is_empty())
+    }
+
     /// The button on a group's heading, before its bar, with its menu while open: shown while
-    /// the pointer is over the heading `hover` names, its room always kept. `None` for a group
-    /// with no repository to move: one that goes by its agents' prefix alone.
+    /// the pointer is over the heading `hover` names, its room always kept. With no `hover`, the
+    /// `⋯` on the row that stands for the group (P5-227), which the row shows with its other
+    /// buttons. `None` for a group with no repository to move, one that goes by its agents'
+    /// prefix alone, and on another machine.
     pub(super) fn group_button(
         &self,
         heading: &card::Heading,
-        hover: &SharedString,
+        hover: Option<&SharedString>,
         cx: &mut Context<Self>,
-    ) -> Option<(AnyElement, Option<AnyElement>)> {
-        if heading.repos.is_empty() {
+    ) -> Option<GroupOptions> {
+        if self.remote.is_some() || heading.repos.is_empty() {
             return None;
         }
         let ui = UiFont::get(cx);
@@ -2524,49 +2456,59 @@ impl Sidebar {
             border: fg(|t| t.agents_rule),
         };
         let accent = fg(|t| t.agents_accent);
-        let lit = accent.opacity(0.18);
+        let lit = match hover {
+            Some(_) => accent.opacity(0.18),
+            None => fg(|t| t.agents_text).opacity(0.08),
+        };
         let hung =
             open.then(|| Self::hung(self.group_menu(&menu, &ui, cx), false).into_any_element());
         let press = cx.listener(move |this, event: &MouseDownEvent, window, cx| {
             cx.stop_propagation();
             this.press_menu(Floating::Group(menu.clone()), event, window, cx);
         });
-        // No taller than the heading's words: the button lies over its line, not in it.
         let button = div()
+            .id("group-workspace")
             .flex_shrink_0()
-            .h(px(0.0))
+            .size(ui.px(if hover.is_some() { 20.0 } else { ARROW_BOX }))
             .flex()
             .items_center()
-            .child(
-                div()
-                    .id("group-workspace")
-                    .flex_shrink_0()
-                    .size(ui.px(20.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(ui.px(5.0))
-                    .cursor_pointer()
-                    .hover(move |style| style.bg(lit))
-                    .tooltip(move |_, cx| cx.new(|_| tip.clone()).into())
-                    .on_mouse_down(MouseButton::Left, press)
-                    .map(|button| {
-                        if open {
-                            button.bg(lit)
-                        } else {
+            .justify_center()
+            .rounded(ui.px(ARROW_RADIUS))
+            .cursor_pointer()
+            .hover(move |style| style.bg(lit))
+            .tooltip(move |_, cx| cx.new(|_| tip.clone()).into())
+            .on_mouse_down(MouseButton::Left, press)
+            .when(open, |button| button.bg(lit));
+        let button = match hover {
+            // No taller than the heading's words: the button lies over its line, not in it.
+            Some(hover) => div()
+                .flex_shrink_0()
+                .h(px(0.0))
+                .flex()
+                .items_center()
+                .child(
+                    button
+                        .when(!open, |button| {
                             button
                                 .opacity(0.0)
                                 .group_hover(hover.clone(), |style| style.opacity(1.0))
-                        }
-                    })
-                    .child(footer_icon::sized(
-                        Icon::NewWorkspace,
-                        accent,
-                        ui.scale(15.0),
-                    )),
-            )
-            .into_any_element();
-        Some((button, hung))
+                        })
+                        .child(footer_icon::sized(
+                            Icon::NewWorkspace,
+                            accent,
+                            ui.scale(15.0),
+                        )),
+                )
+                .into_any_element(),
+            None => button
+                .child(footer_icon::icon(
+                    Icon::Dots,
+                    fg(|t| t.agents_dim),
+                    ui.scale(0.9),
+                ))
+                .into_any_element(),
+        };
+        Some(GroupOptions { button, menu: hung })
     }
 
     /// The `Workspace` cell of an open card: `value`, where its agent is, cut to the cell; and
@@ -3059,18 +3001,17 @@ impl Sidebar {
     }
 }
 
-/// An open workspace's face, resting or `lit`, over the column's `base` (P5-91): a step darker,
-/// on a light sidebar too, so it reads as a well.
-pub(super) fn well(theme: &Theme, base: Hsla, lit: bool) -> Hsla {
-    let light = hsla(theme.bg(|t| t.agents_bg), 1.0).l >= 0.5;
-    sunk(if lit { WELL_LIT } else { WELL }, base, light)
-}
-
-/// The idle shelf's face over the column's `base` (P5-164): fainter than an open workspace's, so
-/// it reads as laid aside rather than in use, on a light sidebar too.
-fn shelf(theme: &Theme, base: Hsla) -> Hsla {
-    let light = hsla(theme.bg(|t| t.agents_bg), 1.0).l >= 0.5;
-    sunk(SHELF, base, light)
+/// The ground a workspace's rows lie on, over the column's `base` (P5-91, P5-227): darker on a
+/// dark sidebar, lighter on a light one. There it is a whole colour over the material too: GPUI
+/// adds a see-through layer's alpha to that of the sidebar's wash under it, which would grey a
+/// light one (P5-175).
+pub(crate) fn well(theme: &Theme, base: Hsla) -> Hsla {
+    let column = hsla(theme.bg(|t| t.agents_bg), 1.0);
+    if column.l >= 0.5 {
+        over(gpui::white().opacity(WELL_LIGHT), column)
+    } else {
+        over(gpui::black().opacity(WELL_DARK), base)
+    }
 }
 
 /// The column's `base` darkened by black at the share `shares` gives a dark sidebar, or a
@@ -3103,13 +3044,19 @@ pub(super) fn rule(theme: &Theme) -> Div {
         .bg(text.opacity(RULE))
 }
 
-/// How agents are doing, a short stroke each: a group's bar, or a folded workspace's.
-pub(super) fn bar_of(theme: &Theme, ui: &UiFont, bar: Vec<Status>) -> Div {
+/// How wide the bar of `count` agents is, `most` at most.
+pub(super) fn bar_width(count: usize, most: f32) -> f32 {
+    (BAR_SHARE * count as f32).min(most)
+}
+
+/// How agents are doing, a short stroke each, `most` wide at most: a group's bar, a folded
+/// workspace's, or that of the agents folded away under their controller.
+pub(super) fn bar_of(theme: &Theme, ui: &UiFont, bar: Vec<Status>, most: f32) -> Div {
     div()
         .flex_shrink_0()
         .flex()
         .gap(px(2.0))
-        .w(ui.px((BAR_SHARE * bar.len() as f32).min(BAR_MAX)))
+        .w(ui.px(bar_width(bar.len(), most)))
         .children(bar.into_iter().map(|status| {
             div()
                 .flex_1()
