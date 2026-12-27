@@ -1265,3 +1265,40 @@ fn the_chats_width_is_saved_with_the_layout() {
     store.save(&saved);
     assert_eq!(read()["chat_width"], json!(860.0));
 }
+
+/// A file changed only in part failed, and what was changed in it is told all the same: in its
+/// step and in the turn's line. One nothing was changed in has no lines.
+#[test]
+fn a_file_changed_in_part_has_its_lines_and_failed() {
+    let part = edited("e1", 101.0, Some("a.rs"), "failed", (json!(4), json!(1)));
+    let not = edited(
+        "e2",
+        102.0,
+        Some("b.rs"),
+        "failed",
+        (Value::Null, Value::Null),
+    );
+    let talk = talk(json!([user("u1", 100.0, "Go"), part, not]));
+    let step = |at: usize| chat::step(&talk.items()[at], None, None).unwrap();
+    assert_eq!((step(1).changed, step(1).failed), (Some((4, 1)), true));
+    assert_eq!((step(2).changed, step(2).failed), (None, true));
+    let line = talk.worked(&talk.rows(false)[1], 1000.0).to_string();
+    assert_eq!(line, "2s · 1 file +4 −1");
+}
+
+/// omp gives a file from its directory when it writes it and in full when it edits it: that is
+/// one file.
+#[test]
+fn a_file_given_in_full_and_from_the_agents_directory_is_one() {
+    let one = || (json!(1), json!(0));
+    let mut talk = talk(json!([
+        user("u1", 100.0, "Go"),
+        edited("e1", 101.0, Some("src/a.rs"), "ok", one()),
+        edited("e2", 102.0, Some("./src/a.rs"), "ok", one()),
+        edited("e3", 103.0, Some("/home/me/demo/src/a.rs"), "ok", one()),
+        edited("e4", 104.0, Some("/home/me/other/src/a.rs"), "ok", one()),
+    ]));
+    talk.works_in(Some("/home/me/demo"));
+    let line = talk.worked(&talk.rows(false)[1], 1000.0).to_string();
+    assert_eq!(line, "4s · 2 files +4 −0");
+}

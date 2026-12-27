@@ -647,6 +647,7 @@ impl ChatView {
             (self.newer, self.pause) = (true, 0);
         }
         self.talk.began(self.facts.turn.3);
+        self.talk.works_in(self.facts.cwd.as_deref());
         if self.working() != working {
             (self.stopping, self.refused) = (0, None);
         }

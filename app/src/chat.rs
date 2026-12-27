@@ -10,6 +10,7 @@ use std::{
     collections::{HashMap, HashSet},
     fmt,
     ops::Range,
+    path::{Path, PathBuf},
 };
 
 /// Which part of a conversation to read: its last section, what is new or changed since a cursor,
@@ -445,8 +446,7 @@ pub fn step(item: &Item, cwd: Option<&str>, home: Option<&str>) -> Option<Step> 
     let changed = match lines {
         (None, None) => None,
         (added, removed) => Some((added.unwrap_or(0), removed.unwrap_or(0))),
-    }
-    .filter(|_| !failed);
+    };
     // Not `0.0s`.
     let time = seconds.filter(|&seconds| seconds >= 0.05).map(took);
     let right = match (failed, time) {
@@ -583,6 +583,8 @@ pub struct Talk {
     merged: HashSet<String>,
     /// Since when the turn it works on runs, as far as that is known.
     began: Option<f64>,
+    /// The agent's directory: files are given from it, or in full.
+    cwd: PathBuf,
 }
 
 impl Talk {
@@ -664,6 +666,11 @@ impl Talk {
     /// Since when the agent has been at its turn, as corral tells: what came before is over.
     pub fn began(&mut self, at: Option<f64>) {
         self.began = at;
+    }
+
+    /// The agent's directory, which it may give its files from.
+    pub fn works_in(&mut self, cwd: Option<&str>) {
+        self.cwd = cwd.unwrap_or_default().into();
     }
 
     /// Whether anything has been read, if only that there is nothing yet.
@@ -1007,7 +1014,7 @@ impl Talk {
         }
         let ended = self.ended(row.items.clone(), None);
         let time = began.zip(ended).map(|(from, to)| long(to - from));
-        let did = did(items);
+        let did = did(items, &self.cwd);
         Worked {
             time: match time {
                 None if did.is_empty() => "Worked".into(),
@@ -1042,8 +1049,9 @@ impl Talk {
 }
 
 /// What was done in `items`, by what each step is and never by its tool's name; what cannot be
-/// told from them is left out. The same file counts once.
-fn did(items: &[Item]) -> Vec<Did> {
+/// told from them is left out. The same file counts once, given from `cwd` or in full; one that was
+/// changed only in part failed, and has its lines.
+fn did(items: &[Item], cwd: &Path) -> Vec<Did> {
     let (mut changed, mut read) = (HashSet::new(), HashSet::new());
     // The lines in all the files; whether each is known, and each file.
     let (mut lines, mut all, mut named) = ((0, 0), true, true);
@@ -1061,11 +1069,13 @@ fn did(items: &[Item]) -> Vec<Did> {
             continue;
         };
         let file = target.as_deref().filter(|target| !target.trim().is_empty());
+        let file = file.map(|file| cwd.join(file));
+        let counted = added.is_some() || removed.is_some();
         let done = !matches!(status, Progress::Failed | Progress::Running);
         match action {
             Action::Run => commands += 1,
-            Action::Edit if done => {
-                all &= added.is_some() || removed.is_some();
+            Action::Edit if done || counted => {
+                all &= counted;
                 named &= file.is_some();
                 changed.extend(file);
                 lines.0 += added.unwrap_or(0);
