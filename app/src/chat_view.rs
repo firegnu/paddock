@@ -28,7 +28,7 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 #[path = "chat_draw.rs"]
@@ -184,8 +184,8 @@ pub struct ChatView {
     typed: ScrollHandle,
     /// The number of the message on its way.
     sending: Option<u64>,
-    /// The seconds until what the box holds goes by itself, and what counts them.
-    waits: Option<(u32, Task<()>)>,
+    /// When what the box holds goes by itself, and what sees to it.
+    waits: Option<(Instant, Task<()>)>,
     /// Why what the box holds was not taken.
     refused: Option<String>,
     /// The beats until Esc can go to the agent again.
@@ -366,11 +366,7 @@ impl ChatView {
             loop {
                 cx.background_executor().timer(BEAT).await;
                 let goes_on = this.update(cx, |this, cx| {
-                    let Some((left, _)) = &mut this.waits else {
-                        return false;
-                    };
-                    *left = left.saturating_sub(1);
-                    let goes_on = *left > 0;
+                    let goes_on = this.left(cx).is_some_and(|left| left > 0);
                     if !goes_on {
                         this.waits = None;
                         this.send(cx);
@@ -383,7 +379,20 @@ impl ChatView {
                 }
             }
         });
-        self.waits = Some((chat::wait(self.facts.typed, now()), count));
+        self.waits = Some((self.quiet(cx), count));
+    }
+
+    /// When nobody will have typed in the terminal for long enough.
+    fn quiet(&self, cx: &gpui::App) -> Instant {
+        let wait = chat::wait(self.facts.typed, now());
+        cx.background_executor().now() + Duration::from_secs(wait.into())
+    }
+
+    /// The seconds until what the box holds goes by itself.
+    fn left(&self, cx: &gpui::App) -> Option<u64> {
+        let (until, _) = self.waits.as_ref()?;
+        let left = until.saturating_duration_since(cx.background_executor().now());
+        Some(left.as_secs_f64().ceil() as u64)
     }
 
     /// What waits to go does not go: it stays in the box.
@@ -462,10 +471,11 @@ impl ChatView {
             self.settle(false);
         }
         // Someone goes on typing there: it is as long again.
-        if let Some((left, _)) = &mut self.waits
-            && self.facts.typed != old.typed
-        {
-            *left = chat::wait(self.facts.typed, now());
+        if self.facts.typed != old.typed {
+            let quiet = self.quiet(cx);
+            if let Some((until, _)) = &mut self.waits {
+                *until = quiet;
+            }
         }
         if self.facts.way != old.way {
             let words = match self.facts.way {

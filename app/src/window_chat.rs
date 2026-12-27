@@ -1007,8 +1007,10 @@ esac
         std::fs::remove_file(home("refuse")).unwrap();
         settle(cx, 20);
         assert_eq!(written("told").lines().count(), 2, "not before its time");
-        settle(cx, 15);
-        until(cx, "sent", |_| written("told").lines().count() == 3);
+        // By the clock, however rarely it looks: the machine may have slept.
+        cx.executor().advance_clock(Duration::from_secs(12));
+        settle(cx, 1);
+        assert_eq!(written("told").lines().count(), 3, "sent");
         assert_eq!(written("told"), "send demo/main Go on\n".repeat(3));
         assert_eq!(box_says(&root, cx), "");
         assert!(!there(cx, "chat-wait"));
@@ -1039,6 +1041,23 @@ esac
         assert_eq!(written("told"), "send demo/main Go on\n");
         turn_to(&root, true, cx);
         assert!(there(cx, "chat-refused") && !there(cx, "chat-wait"));
+    }
+
+    /// The marks at the right open the list of messages; a click on them does not close it, one
+    /// anywhere else does.
+    #[gpui::test]
+    fn a_click_on_the_marks_leaves_their_list_open(cx: &mut gpui::TestAppContext) {
+        if !at_home("a_click_on_the_marks_leaves_their_list_open") {
+            return;
+        }
+        let (_root, cx) = chatting(cx);
+        let marks = cx.debug_bounds("chat-marks").unwrap().center();
+        cx.simulate_mouse_move(marks, None, Modifiers::default());
+        assert!(there(cx, "chat-jump-list"));
+        click(cx, "chat-marks");
+        assert!(there(cx, "chat-jump-list"));
+        click(cx, "chat-m59");
+        assert!(!there(cx, "chat-jump-list"));
     }
 
     /// ⌘C takes what was selected last, in the conversation or in the box.

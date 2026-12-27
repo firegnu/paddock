@@ -1007,11 +1007,13 @@ fn draw(ask: &Ask, stage: &Stage) -> Result<()> {
     };
     let saved = layout(stage, ask);
     let text = gpui_platform::current_platform(true).text_system();
-    let mut cx = HeadlessAppContext::with_platform(
+    // Not dropped: shut down, it can wait for good for the thread of a terminal that says something
+    // just then.
+    let mut cx = std::mem::ManuallyDrop::new(HeadlessAppContext::with_platform(
         text,
         Arc::new(()),
         gpui_platform::current_headless_renderer,
-    );
+    ));
     cx.update(|cx| {
         cx.set_global(UiFont::from_config(&config));
         cx.bind_keys(menu::bindings());
@@ -1173,8 +1175,6 @@ fn draw(ask: &Ask, stage: &Stage) -> Result<()> {
         };
         println!("step {n} {text:?} -> {}{last}", path.display());
     }
-    // Shut down, it can wait for good for the thread of a terminal that says something just then.
-    std::mem::forget(cx);
     Ok(())
 }
 

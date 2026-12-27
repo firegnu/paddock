@@ -805,6 +805,8 @@ impl ChatView {
             )
             .child(
                 div()
+                    .debug_selector(|| "chat-marks".into())
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .w(ui.px(MARKS))
                     .h_full()
                     .flex_shrink_0()
@@ -866,7 +868,13 @@ impl ChatView {
                 inset: false,
             }])
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_mouse_down_out(cx.listener(|this, _, window, cx| this.close_jumps(window, cx)))
+            .on_mouse_down_out(cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                // The marks are its own: they opened it.
+                let marks = UiFont::get(cx).px(MARKS);
+                if event.position.x < this.list.viewport_bounds().right() - marks {
+                    this.close_jumps(window, cx)
+                }
+            }))
             .child(
                 div()
                     .key_context(menu::FIND)
@@ -1114,7 +1122,7 @@ impl ChatView {
             let line = line("chat-unsent", inbox::UNSENT.into());
             return Some(line.child(self.to_terminal(ui, ink, cx)));
         }
-        if let Some((left, _)) = &self.waits {
+        if let Some(left) = self.left(cx) {
             let words = format!("Someone just typed in its terminal. This goes in {left}s");
             let cancel = div()
                 .id("chat-wait-cancel")

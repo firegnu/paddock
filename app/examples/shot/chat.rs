@@ -258,6 +258,14 @@ pub fn write(scene: Scene, home: &Path, cwd: &Path, now: f64) -> Result<()> {
         Some(0.1),
     );
     told.with("added", json!(3)).with("removed", json!(1));
+    let (old, new) = (
+        "    for row in &page[..size] {\n",
+        "    // The last page is not full.\n    let end = page.len().min(size);\n    for row in &page[..end] {\n",
+    );
+    details.push((
+        told.id(),
+        json!({"changes": [{"file": "src/store/page.rs", "old": text(old), "new": text(new)}]}),
+    ));
     told.tool(400.0, "Bash", "cargo test export", Some(5.1));
     details.push((told.id(), json!({"input": text(&json!({"command": "cargo test export"}).to_string()), "output": text(OUTPUT)})));
     told.agent(348.0, "改好了，现在一次只留 1000 行在内存里。\n\n- 顺序和原来一样，新测试会对比前后两份输出。\n- 第一次测试没过：最后一页不满时少写了一行，已经在 `page.rs` 里修了。\n\n我用 200 万行的样例试了一次，内存最高 38 MB，原来是 2.1 GB。");
@@ -362,6 +370,8 @@ pub const CORRAL: &str = r#"
 "send paddock/main"|"keys paddock/main")
     if [ -f "$HOME/chat/typing" ] && [ "$1" = send ]; then
         /bin/rm "$HOME/chat/typing"
+        typed=$(($(/bin/date +%s) - 22))
+        /usr/bin/sed "s/}\$/,\"last_human_input\":$typed}/" "$HOME/chat/status" > "$HOME/chat/new" && /bin/mv "$HOME/chat/new" "$HOME/chat/status"
         echo '{"ok":false,"error":"human_active","message":"someone typed in its terminal in the last 30 seconds"}'
         exit 8
     fi
