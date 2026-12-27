@@ -1085,7 +1085,8 @@ impl ChatView {
             .child(line)
     }
 
-    /// The agent's own mark, turning slowly while it works.
+    /// The agent's own mark. While it works it fades and comes back, upright: most marks have a right
+    /// way up.
     fn mark(&self, live: bool, ui: &UiFont, ink: Ink) -> AnyElement {
         let kind = self.facts.kind.as_deref().unwrap_or_default();
         let color = hsla(self.theme.fg(card::brand(kind).color), 1.0);
@@ -1103,10 +1104,13 @@ impl ChatView {
         place
             .with_animation(
                 "chat-mark",
-                Animation::new(Duration::from_secs(7))
+                Animation::new(motion::GLOW)
                     .repeat_synced()
                     .with_max_fps(15.0),
-                move |place, delta| place.child(icon.render_turned(tall, color, 360.0 * delta)),
+                move |place, delta| {
+                    let place = place.opacity(1.0 - 0.6 * motion::glow(delta));
+                    place.child(icon.render(tall, color))
+                },
             )
             .into_any_element()
     }
