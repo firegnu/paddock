@@ -1085,6 +1085,38 @@ esac
         assert!(!there(cx, "chat-jump-list"));
     }
 
+    /// From the marks the pointer goes into the list, which stays for it: a message there is
+    /// clicked to go to it. Off both, the list goes.
+    #[gpui::test]
+    fn the_list_of_the_marks_stays_for_the_pointer(cx: &mut gpui::TestAppContext) {
+        if !at_home("the_list_of_the_marks_stays_for_the_pointer") {
+            return;
+        }
+        let (_root, cx) = chatting(cx);
+        let over = |cx: &mut gpui::VisualTestContext, name: &'static str| {
+            let at = cx.debug_bounds(name).unwrap().center();
+            cx.simulate_mouse_move(at, None, Modifiers::default());
+            at
+        };
+        over(cx, "chat-marks");
+        assert!(there(cx, "chat-jump-list"));
+        over(cx, "chat-jump-list");
+        assert!(there(cx, "chat-jump-list"));
+        over(cx, "chat-marks");
+        assert!(there(cx, "chat-jump-list"));
+        assert!(!there(cx, "chat-m44"));
+        over(cx, "chat-to-m44");
+        click(cx, "chat-to-m44");
+        until(cx, "gone to", |cx| there(cx, "chat-m44"));
+        let left = cx.debug_bounds("chat").unwrap().origin;
+        cx.simulate_mouse_move(
+            left + point(px(20.0), px(200.0)),
+            None,
+            Modifiers::default(),
+        );
+        assert!(!there(cx, "chat-jump-list"));
+    }
+
     /// ⌘C takes what was selected last, in the conversation or in the box.
     #[gpui::test]
     fn copying_takes_what_was_selected_last(cx: &mut gpui::TestAppContext) {

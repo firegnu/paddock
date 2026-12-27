@@ -66,7 +66,7 @@ const GRIP: f32 = 18.0;
 const GRIP_OUT: f32 = 34.0;
 const GRIP_BAR: f32 = 56.0;
 /// The marks at the right, the list that comes out of them and its rows.
-const MARKS: f32 = 30.0;
+pub(super) const MARKS: f32 = 30.0;
 const JUMPS: f32 = 310.0;
 const JUMP_ROW: f32 = 28.0;
 const JUMP_ROWS: usize = 12;
@@ -1681,7 +1681,7 @@ impl ChatView {
                     (None, true) if !this.said.is_empty() && !this.busy() => {
                         this.open_jumps(false, cx)
                     }
-                    (Some(jumps), false) if !jumps.stays => this.close_jumps(window, cx),
+                    (Some(_), false) => this.leave_jumps(window, cx),
                     _ => {}
                 }),
             )
@@ -1742,6 +1742,13 @@ impl ChatView {
             .id("chat-jump-list")
             .debug_selector(|| "chat-jump-list".into())
             .occlude()
+            .track_scroll(&jumps.frame)
+            // Over it the marks are not under the pointer any more.
+            .on_hover(cx.listener(|this, over: &bool, window, cx| {
+                if !over {
+                    this.leave_jumps(window, cx)
+                }
+            }))
             .w(ui.px(JUMPS))
             .max_h_full()
             .overflow_hidden()

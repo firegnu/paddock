@@ -226,6 +226,8 @@ struct Jumps {
     /// The one gone to last.
     at: Option<String>,
     rows: UniformListScrollHandle,
+    /// Where the list is, for the pointer going to and from the marks.
+    frame: ScrollHandle,
     /// Opened by the keyboard or typed in: it stays when the pointer leaves it.
     stays: bool,
     _typing: Subscription,
@@ -1301,6 +1303,7 @@ impl ChatView {
             found: Vec::new(),
             at: None,
             rows: UniformListScrollHandle::new(),
+            frame: ScrollHandle::new(),
             stays,
             _typing: typing,
         });
@@ -1311,6 +1314,20 @@ impl ChatView {
         // The rest is read for as long as it is open.
         self.go_on(cx);
         cx.notify();
+    }
+
+    /// The pointer left the marks or their list: the list goes unless it went to the other.
+    fn leave_jumps(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let at = window.mouse_position();
+        let marks = UiFont::get(cx).px(draw::MARKS);
+        let over = self.jumps.as_ref().is_some_and(|jumps| {
+            let view = self.list.viewport_bounds();
+            let on_marks = view.contains(&at) && at.x >= view.right() - marks;
+            jumps.stays || on_marks || jumps.frame.bounds().contains(&at)
+        });
+        if !over {
+            self.close_jumps(window, cx);
+        }
     }
 
     fn close_jumps(&mut self, window: &mut Window, cx: &mut Context<Self>) {
