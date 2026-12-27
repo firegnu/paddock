@@ -62,3 +62,26 @@
 
 ## 做完
 在本文件末尾追加「## 完成记录」（在你的分支里提交）：做了什么、验证了什么、拿主意的地方、没做的事、踩过的坑，各几句话。踩过的坑指试了不行、换了办法的，工具或环境的行为和预想不一样的；没有就写「没有」，不要凑。回复里只写这几样，加上有没有要主控决定的事。命令都在前台跑完，全部做完后，回复最后一行写 DONE。
+
+## 完成记录
+
+- 做了什么：Settings › Agents 的 corral 组加了指定的开关和说明，`keep_awake` 默认开，保存立即生效。沿用本机侧栏的列表、上次成功读取时间和 100 ms 的 `poll`，没有增加 corral 调用或定时器。整个应用只持有一份 `NSProcessInfo` 活动，只用 `IdleSystemSleepDisabled`，不区分供电方式。最后一个停下、关掉开关或距上次成功读取满 5 分钟就释放，读到新列表重新判断。只给已有的 objc2-foundation 打开 NSProcessInfo 特性。设计记在 §13。
+- 拿主意的地方：用 `Panel::shown` 的 Working、Starting、Stalled 判断，让 Paused 盖过原状态。开关沿用 Settings 的 Save 语义，重新打开时按已有读数立即生效。查过 `windows::close_main`，菜单栏图标还在时只把窗口移出屏幕；`Sidebar::new` 的定时任务与绘制、焦点和当前机器无关。防睡眠在这个任务里跟着本机走，远程侧栏不能申请或释放。没有需要主控另定的事。
+- 验证：先看配置默认值、工作状态和断读期限、模拟窗口中的本机请求各自失败，再实现并通过。测试覆盖配置读写、暂停和停下、断读与恢复、看远程机器时本机开工、远程变化不影响请求、关掉后继续读也不申请、重新打开及收起主窗口后开始和结束工作。窗口测试用假 corral 和替代活动，shot 不安装防睡眠。
+- 实机：在 app 下用 `cargo run --example paddock_awake` 直接调用正式的活动代码，申请和释放后分别读 `pmset -g assertions`，只保留该进程的行。持有时没有挡屏幕的请求，释放后没有该进程的行。输出如下。
+
+```text
+held: pid 44065(paddock_awake): [0x000192e400019a5e] 00:00:00 PreventUserIdleSystemSleep named: "paddock: local agents are working"
+released: (none)
+```
+
+- 检查和踩过的坑：`cargo test --all-targets` 跑到库测试时，已有的 `view::links::tests::a_shell_s_relative_paths_are_from_where_it_has_gone_to` 超时，PATH 先找到了 ServBay 的 clear。照 P5-151 的记录把 /usr/bin 和 /bin 放在 PATH 开头，单独重试该项通过，接着用 `cargo test --bins --test '*' --examples` 补完此前没跑到的目标。合计 1356 项通过，1 项原有语音实测忽略。没有改老测试和超时。`cargo clippy --all-targets -- -D warnings`、`cargo fmt --check`、`git diff --check` 通过。
+- 没做的事：没起已安装的 paddock，没用真实 agent、用户配置或状态，没改节能设置。真窗口点红色按钮、最小化、切换应用及实际用电池、熄屏和睡眠的体验留给用户。没改 HANDOFF，没合并或推送。
+
+## 主控审查
+
+- 看了全部 diff：只加了一层，现有行为没变；侧栏只多一行调用。读 corral 失败时 `read_at` 确实不更新，5 分钟放开成立。退出、关开关、远程机器、收起窗口几条都有测试。`PADDOCK_NO_ACTIVATE=1` 的测试实例不申请，合理。
+- 重跑：`cargo fmt --check`、`cargo clippy --all-targets -- -D warnings` 通过。`cargo test --all-targets --no-fail-fast` 为 1355 过、1 败、1 忽略。败的是 `tests/shell_marks.rs` 的 `bash_theme_resetting_ps1_after_paddock_keeps_command_marks`：Homebrew bash 自己打印了一行 `child setpgid (…): Operation not permitted`，混进了比对的画面。这个分支没改终端和这份测试；随后整份 `shell_marks` 单独跑 6 遍（两种 PATH 各 3 遍）全过。判为偶发，根因没修。
+- 没有必须改的。真窗口收起后的效果留给用户装上后看。
+
+结果：一次过

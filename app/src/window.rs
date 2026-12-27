@@ -3593,6 +3593,7 @@ impl PaddockWindow {
     /// (refresh interval, corral command) waits for a restart.
     pub fn apply(&mut self, config: &Config, cx: &mut Context<Self>) {
         crate::voice_ui::apply(config, cx);
+        crate::awake::apply(config, cx);
         crate::menubar_item::apply(config, cx);
         if windows::hidden(cx) && crate::menubar_item::state(cx).is_none() {
             cx.defer(windows::reopen);
@@ -8809,7 +8810,7 @@ esac
             );
             return;
         }
-        use crate::{menubar::Go, overview::Who};
+        use crate::{awake, menubar::Go, overview::Who};
         cx.update(|cx| cx.bind_keys(menu::bindings()));
         let config = Config {
             mascot_enabled: false,
@@ -8863,6 +8864,33 @@ esac
         }
         go(agent(Some("box"), "w/dev"), cx);
         assert_eq!(shown(cx), (None, 1, Some("w/dev".into())));
+        // Working here counts even while looking elsewhere, and the other machine never counts.
+        cx.cx.update(|cx| awake::install(&config, cx));
+        let (local, remote) = root.read_with(cx, |root, _| {
+            (root.local_sidebar().clone(), root.sidebar.clone())
+        });
+        let work = |sidebar: &Entity<Sidebar>, name: &str, cx: &mut gpui::VisualTestContext| {
+            let agent = Agent {
+                name: name.into(),
+                state: Some("working".into()),
+                ..Agent::default()
+            };
+            sidebar.update(cx, |sidebar, cx| sidebar.poll_listing(vec![agent], cx));
+        };
+        work(&remote, "w/dev", cx);
+        assert!(!cx.cx.read(awake::held));
+        work(&local, "p/dev", cx);
+        assert!(cx.cx.read(awake::held));
+        remote.update(cx, |sidebar, cx| sidebar.poll_listing(vec![], cx));
+        assert!(cx.cx.read(awake::held));
+        let mut disabled = config.clone();
+        disabled.keep_awake = false;
+        root.update(cx, |root, cx| root.apply(&disabled, cx));
+        assert!(!cx.cx.read(awake::held));
+        work(&local, "p/dev", cx);
+        assert!(!cx.cx.read(awake::held));
+        root.update(cx, |root, cx| root.apply(&config, cx));
+        assert!(cx.cx.read(awake::held));
         // Over the Inbox, and from the other machine back to this one.
         cx.simulate_keystrokes("cmd-shift-a");
         assert_eq!(shown(cx).0, Some(Popup::Attention));
@@ -8915,6 +8943,12 @@ esac
                 assert!(windows::hidden(cx));
             });
             list("idle", cx);
+            assert!(!cx.cx.read(awake::held));
+            assert!(unread(cx));
+            list("working", cx);
+            assert!(cx.cx.read(awake::held));
+            list("idle", cx);
+            assert!(!cx.cx.read(awake::held));
             assert!(unread(cx));
             list("idle", cx);
             assert!(unread(cx));
