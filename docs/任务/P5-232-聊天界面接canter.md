@@ -16,7 +16,7 @@
 - canter 的窗格点 `Chat` 能用，和 Claude Code 的一样：看整段会话、往前翻、查找、发话、`Stop`。
 - 不按 agent 名字写分支；显示名、图标用现有的那一套。
 - 干活时能插话。canter 干活时插话可能排到下一轮（`queued_for_next_turn`），聊天里要看得出来。
-- 工具调用、输出、思考不在 canter 公开的约定里：ranch 列出缺的字段后，写成需求给用户转 canter，补上后再接，不读约定外的字段。
+- 工具调用、输出、思考不在 canter 公开的约定里：ranch 列出缺的字段后，写成需求给用户转 canter，补上后再接，不读约定外的字段。需求在 `docs/需求/canter-聊天界面要的会话记录.md`（12-27 转给 canter/main）。
 
 ## 开工前问用户
 - canter 已经能通过 `corral answer` 回答提问和批准。要不要另开一件，让 canter 先在聊天里直接点。
