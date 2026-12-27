@@ -697,3 +697,28 @@ fn a_waiting_row_says_what_its_agent_asks() {
         ("Working".to_owned(), inbox::Tone::Working)
     );
 }
+
+#[test]
+fn an_agent_whose_kind_takes_nothing_while_it_works_is_not_told_to_upgrade() {
+    let of = |capabilities: &str, supports: &str| {
+        let json =
+            format!(r#"{{"name":"p/pi","capabilities":{capabilities},"supports":{supports}}}"#);
+        serde_json::from_str::<Agent>(&json).unwrap()
+    };
+    let pi = of(r#"{"steer":1}"#, r#"{"steer":false}"#);
+    for status in [Status::Working, Status::Stalled] {
+        assert_eq!(
+            inbox::composer_of(&pi, status),
+            Err("Working… you can reply when this turn ends")
+        );
+    }
+    assert_eq!(inbox::composer_of(&pi, Status::Idle), Ok(Way::Reply));
+    // With an old pen it may be that alone; before ranch R75 corral does not say.
+    let old = of("{}", r#"{"steer":false}"#);
+    assert_eq!(
+        inbox::composer_of(&old, Status::Working),
+        inbox::composer(Some(Status::Working), false)
+    );
+    let unsaid = of(r#"{"steer":1}"#, r#"{"transcript":true}"#);
+    assert_eq!(inbox::composer_of(&unsaid, Status::Working), Ok(Way::Steer));
+}

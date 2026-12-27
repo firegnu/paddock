@@ -338,6 +338,17 @@ pub fn composer(status: Option<Status>, steerable: bool) -> Result<Way, &'static
     })
 }
 
+/// [`composer`] for the agent `a`: one whose kind takes nothing while it works is not told to
+/// upgrade.
+pub fn composer_of(a: &Agent, status: Status) -> Result<Way, &'static str> {
+    composer(Some(status), a.can_steer()).map_err(|why| match status {
+        Status::Working | Status::Stalled if a.never_steers() => {
+            "Working… you can reply when this turn ends"
+        }
+        _ => why,
+    })
+}
+
 /// What the reply box says under a reply corral did not take: its own words for the refusals it
 /// names, corral's sentence for anything else.
 pub fn refusal(refused: &Refused) -> String {

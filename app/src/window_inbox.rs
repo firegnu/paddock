@@ -171,8 +171,8 @@ struct Reading {
     sent: Option<inbox::Sent>,
     sending: bool,
     refused: Option<String>,
-    /// Whether a reply can be added to its turn while it works.
-    steerable: bool,
+    /// How a reply to it goes, or what the box says in its place.
+    way: Result<inbox::Way, &'static str>,
     /// A reply was written into its input box and not submitted (P5-199).
     held: bool,
     /// What the box holds.
@@ -426,7 +426,7 @@ impl PaddockWindow {
 
     /// How something goes to `agent` in `status` now, from here or from its chat (P5-230).
     pub(super) fn way_to(&self, who: &Who, agent: &Agent, status: Status) -> Option<Way> {
-        let way = inbox::composer(Some(status), agent.can_steer()).ok()?;
+        let way = inbox::composer_of(agent, status).ok()?;
         let free = !self.inbox.sending.contains(who) && !self.inbox_held(who, agent);
         free.then_some(way)
     }
@@ -449,7 +449,7 @@ impl PaddockWindow {
         }
         let way = self
             .inbox_agent(cx)
-            .and_then(|(_, agent, status)| inbox::composer(Some(status), agent.can_steer()).ok())
+            .and_then(|(_, agent, status)| inbox::composer_of(&agent, status).ok())
             .unwrap_or(Way::Reply);
         let Inbox { open, drafts, .. } = &mut self.inbox;
         let Some(open) = open else {
@@ -1079,7 +1079,7 @@ impl PaddockWindow {
             sent: sent.cloned(),
             sending: self.inbox.sending.contains(&who),
             refused: self.inbox.refused.get(&who).cloned(),
-            steerable: agent.can_steer(),
+            way: inbox::composer_of(agent, status),
             held: self.inbox_held(&who, agent),
             draft: open.input.read(cx).text().to_owned(),
         }))
@@ -1497,7 +1497,7 @@ impl PaddockWindow {
             .children(said)
             .children(sent);
 
-        let composer = inbox::composer(Some(reading.status), reading.steerable);
+        let composer = reading.way;
         let typing = composer.is_ok() && !reading.sending && !reading.held;
         let field = open.input.read(cx).focus_handle(cx);
         let frame = || {
