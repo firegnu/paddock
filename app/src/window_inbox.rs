@@ -416,6 +416,11 @@ impl PaddockWindow {
         Some((who, agent.clone(), status))
     }
 
+    /// An agent as its card shows it, working from when a reply was sent it from here.
+    pub(super) fn inbox_status(&self, who: &Who, panel: &Panel, agent: &Agent) -> Status {
+        inbox::status(panel, agent, self.inbox.sent.get(who), now())
+    }
+
     /// How a reply to the selected row would go now; `None` when none can be typed: not for its
     /// status, not while one is on its way, and not while a reply written into its input box and
     /// not submitted waits to be looked at (P5-199).

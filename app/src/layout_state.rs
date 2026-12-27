@@ -9,7 +9,7 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fs,
     path::PathBuf,
     time::SystemTime,
@@ -111,6 +111,11 @@ pub struct Layout {
     /// P5-90); left out while there are none, so files without machines read as before.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub machines: BTreeMap<String, Board>,
+    /// The agents whose pane shows their chat rather than their terminal (DESIGN §13 P5-230), by
+    /// the machine's name (none for this Mac) and theirs; left out while there are none, so files
+    /// from before read as they did.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub chats: BTreeSet<(Option<String>, String)>,
 }
 
 /// Another machine's tabs and panes as saved, and its sidebar's folded groups.
@@ -151,6 +156,7 @@ impl Board {
             sidebar_folded: Default::default(),
             window_size: WindowSize::default(),
             machines: BTreeMap::new(),
+            chats: BTreeSet::new(),
         }
     }
 
@@ -293,6 +299,7 @@ impl Layout {
             sidebar_folded: Default::default(),
             window_size: WindowSize::default(),
             machines: BTreeMap::new(),
+            chats: BTreeSet::new(),
         }
     }
 

@@ -200,6 +200,10 @@ pub enum Icon {
     Unified,
     /// A branch leaving its line: a git branch.
     Branch,
+    /// The Return key's arrow: a chat's send (P5-230).
+    Return,
+    /// A brain: a step an agent spent thinking (P5-230).
+    Thought,
 }
 
 /// How far an icon's parts are from where they rest, for its hover motion (`motion.rs`), in the
@@ -467,6 +471,12 @@ impl Icon {
             }
             Icon::Branch => {
                 include_str!("../assets/icons/git-branch.svg")
+            }
+            Icon::Return => {
+                include_str!("../assets/icons/corner-down-left.svg")
+            }
+            Icon::Thought => {
+                include_str!("../assets/icons/brain.svg")
             }
         }
     }
