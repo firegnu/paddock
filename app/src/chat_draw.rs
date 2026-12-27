@@ -1174,7 +1174,11 @@ impl ChatView {
         };
         let running = item.running();
         let right = if let Some(lines) = step.changed {
-            plus_minus(ui, ink, lines)
+            let lines = plus_minus(ui, ink, lines);
+            let failed = step
+                .failed
+                .then(|| div().text_color(ink.red).child("failed"));
+            div().flex().gap(ui.px(8.0)).child(lines).children(failed)
         } else if running && let Some(at) = item.at {
             div().child(how_long(now() - at))
         } else if step.failed {
