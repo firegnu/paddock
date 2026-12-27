@@ -474,6 +474,12 @@ fn steps_say_what_they_did_to_what_and_for_how_long() {
         tool("run", "failed", Some(3.21), none()),
         words("Ran", None, "failed · 3.2s")
     );
+    // What took no time to speak of has none told: most of what Codex runs.
+    assert_eq!(tool("run", "ok", Some(0.0), none()), words("Ran", None, ""));
+    assert_eq!(
+        tool("run", "failed", Some(0.04), none()),
+        words("Ran", None, "failed")
+    );
     assert_eq!(
         tool("run", "running", None, none()),
         words("Running", None, "")

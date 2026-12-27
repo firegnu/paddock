@@ -447,7 +447,8 @@ pub fn step(item: &Item, cwd: Option<&str>, home: Option<&str>) -> Option<Step> 
         (added, removed) => Some((added.unwrap_or(0), removed.unwrap_or(0))),
     }
     .filter(|_| !failed);
-    let time = seconds.map(took);
+    // Not `0.0s`.
+    let time = seconds.filter(|&seconds| seconds >= 0.05).map(took);
     let right = match (failed, time) {
         (true, Some(time)) => format!("failed · {time}"),
         (true, None) => "failed".into(),
