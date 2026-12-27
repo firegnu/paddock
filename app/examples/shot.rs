@@ -5,7 +5,9 @@
 //! pictures with its `look.json` (id P1-1) in the repository, for the user's row, card and window.
 //! `--asks` picks what the agent that waits asks, `--limits` what is left of the agents' limits, and
 //! `--mouse` where the mouse is, in points of the window drawn. `--chat` opens an agent's pane on
-//! its chat, with a made-up conversation (P5-230). Repeat `--do` to try the
+//! its chat, with a made-up conversation (P5-230). `--quiet` leaves no agents, the last of a day's
+//! made-up runs having stopped that many hours ago, for the picture on an empty Overview (P5-242);
+//! `--hour` is the hour it is of, and `--at` the second it is captured at. Repeat `--do` to try the
 //! change in that window, keeping a picture after each step (P5-226).
 //!
 //! ```sh
@@ -44,8 +46,10 @@ use std::{
 const HELP: &str = "shot --out FILE.png [--layer none|overview|menubar|kanban|inbox|settings|look] [--look FOLDER] [--light] \
 [--asks command|long|wide|question|questions|nothing] [--limits plenty|low|used-up|old|unknown|missing] [--mouse X,Y] \
 [--chat idle|working|asking|approval|unsupported|typing|merged|long] \
+[--quiet HOURS] [--hour 17:30] [--at SECONDS] \
 [--size WIDTHxHEIGHT] [--ui-size PX] [--sidebar WIDTH] [--workspaces] [--do 'STEP']...
 --workspaces adds more repositories and agents, in workspaces and in none.
+--quiet leaves no agents: --layer overview is then a picture, of --hour, --at so long after it began.
 Steps run after --layer and --mouse in the front window (coordinates in points):
   click X,Y | double X,Y | drag X,Y X,Y | move X,Y | scroll X,Y DY (points, negative scrolls down)
   key cmd-shift-a | type TEXT | wait SECONDS
@@ -139,6 +143,11 @@ struct Ask {
     workspaces: bool,
     /// The chat on show and how its agent stands.
     chat: Option<Scene>,
+    /// No agents, and since how many hours; the hour of the Overview's picture then, and how many
+    /// seconds into it it is captured.
+    quiet: Option<f64>,
+    hour: Option<f64>,
+    at: Option<f64>,
 }
 
 fn ask(mut args: impl Iterator<Item = String>) -> Result<Ask> {
@@ -157,6 +166,9 @@ fn ask(mut args: impl Iterator<Item = String>) -> Result<Ask> {
         sidebar: None,
         workspaces: false,
         chat: None,
+        quiet: None,
+        hour: None,
+        at: None,
     };
     while let Some(arg) = args.next() {
         let mut value = || args.next().with_context(|| format!("{arg} needs a value"));
@@ -187,6 +199,13 @@ fn ask(mut args: impl Iterator<Item = String>) -> Result<Ask> {
             "--sidebar" => ask.sidebar = Some(value()?.parse()?),
             "--workspaces" => ask.workspaces = true,
             "--chat" => ask.chat = Some(Scene::read(&value()?)?),
+            "--quiet" => ask.quiet = Some(value()?.parse()?),
+            "--hour" => {
+                let text = value()?;
+                let (hour, minute) = text.split_once(':').unwrap_or((&text, "0"));
+                ask.hour = Some(hour.parse::<f64>()? + minute.parse::<f64>()? / 60.0);
+            }
+            "--at" => ask.at = Some(value()?.parse()?),
             "--size" => {
                 let text = value()?;
                 let (width, height) = text.split_once('x').context("--size takes 1440x900")?;
@@ -424,6 +443,20 @@ const MORE: [(&str, &str, &str, &str, f64, &str); 6] = [
         r#","labels":{"role":"controller"}"#,
     ),
     ("scratch", "claude", "notes", "idle", 7300.0, ""),
+];
+
+/// The runs `--quiet` makes up, from the last to stop: kind, how long before that it stopped, and
+/// how long it worked, in hours.
+const RUNS: [(&str, f64, f64); 9] = [
+    ("codex", 0.0, 3.2),
+    ("claude", 0.3, 2.4),
+    ("canter", 1.1, 0.4),
+    ("codex", 2.0, 0.9),
+    ("pi", 2.6, 1.6),
+    ("claude", 4.0, 4.5),
+    ("agy", 5.2, 0.7),
+    ("kimi", 7.5, 1.2),
+    ("codex", 9.0, 2.0),
 ];
 
 impl Stage {
@@ -719,6 +752,22 @@ exec /usr/bin/git "$@"
             let no = "\"supports\":{\"transcript\":false,\"answer\":false},\"last_tool\"";
             agents[1] = agents[1].replace("\"last_tool\"", no);
         }
+        let mut listed = agents.join(",");
+        let mut history = Vec::new();
+        if let Some(quiet) = ask.quiet {
+            listed.clear();
+            history.extend(RUNS.iter().enumerate().map(|(nth, (kind, before, long))| {
+                let end = now - (quiet + before) * 3600.0;
+                let start = end - long * 3600.0;
+                serde_json::json!({
+                    "name": "paddock/dev", "kind": kind, "instance": format!("run-{nth}"),
+                    "cwd": self.repo(), "labels": {}, "started_by": null,
+                    "started": start, "ended": end,
+                    "segments": [{ "state": "working", "start": start, "end": end }],
+                })
+            }));
+        }
+        let history = serde_json::Value::Array(history);
         let status = |(name, agent): (&str, &String)| {
             format!("\"status {name}\") printf '%s\\n' '{agent}' ;;")
         };
@@ -736,7 +785,7 @@ case "$1 $2" in
 {}
 "reply "*) echo '{{"ok":true,"text":"The icons are drawn and the tests pass.","at":{now}}}' ;;
 quota*) printf '%s\n' '{limits}' ;;
-"history --since") echo '{{"ok":true,"now":{now},"agents":[]}}' ;;
+"history --since") echo '{{"ok":true,"now":{now},"agents":{history}}}' ;;
 "send "*) echo '{{"ok":true}}' ;;
 {})
     printf '\033[1;32m%s\033[0m\r\n' "$2"
@@ -749,7 +798,7 @@ quota*) printf '%s\n' '{limits}' ;;
 *) echo '{{"ok":false,"error":"sample","message":"not in the sample"}}'; exit 1 ;;
 esac
 "#,
-            agents.join(","),
+            listed,
             status.join("\n"),
             attach.join("|")
         ))
@@ -1078,9 +1127,12 @@ fn draw(ask: &Ask, stage: &Stage) -> Result<()> {
     match ask.layer {
         Layer::None | Layer::Kanban => {}
         // The panel is filled from the Overview, whose opening reads the tasks' titles.
-        Layer::Overview | Layer::Menubar => cx.update_window(shown, |_, window, cx| {
-            window.dispatch_action(Box::new(menu::ShowOverview), cx)
-        })?,
+        Layer::Overview | Layer::Menubar => {
+            cx.update_window(shown, |_, window, cx| {
+                window.dispatch_action(Box::new(menu::ShowOverview), cx)
+            })?;
+            cx.update(|cx| main.update(cx, |main, _, _| main.hold_overview(ask.hour, ask.at)))?;
+        }
         Layer::Inbox => cx.update_window(shown, |_, window, cx| {
             window.dispatch_action(Box::new(menu::ShowAttention), cx)
         })?,

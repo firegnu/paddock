@@ -1661,6 +1661,11 @@ impl Sidebar {
         attention::items(&self.listing.panel, self.listing.error.as_deref(), now())
     }
 
+    /// Whether corral has said once which agents there are.
+    pub fn loaded(&self) -> bool {
+        self.listing.loaded
+    }
+
     /// Why the latest corral read failed, for the Inbox's row about it.
     pub fn read_error(&self) -> Option<&str> {
         self.listing.error.as_deref()

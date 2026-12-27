@@ -150,6 +150,7 @@ pub struct History {
 pub struct Run {
     pub name: String,
     pub instance: Option<String>,
+    pub kind: Option<String>,
     pub cwd: Option<String>,
     pub labels: serde_json::Map<String, Value>,
     #[serde(deserialize_with = "known")]
