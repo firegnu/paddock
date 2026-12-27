@@ -722,3 +722,33 @@ fn an_agent_whose_kind_takes_nothing_while_it_works_is_not_told_to_upgrade() {
     let unsaid = of(r#"{"steer":1}"#, r#"{"transcript":true}"#);
     assert_eq!(inbox::composer_of(&unsaid, Status::Working), Ok(Way::Steer));
 }
+
+/// Taken by corral, but not known to have arrived (ranch R75, P5-239): told apart from one it
+/// confirmed and from a corral that does not say.
+#[test]
+fn a_send_corral_cannot_confirm_is_neither_taken_nor_refused() {
+    let temp = common::tempdir();
+    let client = Client::local(common::script(
+        temp.path(),
+        "corral",
+        r##"#!/bin/sh
+case "$2" in
+  p/pi) echo '{"ok":true,"name":"p/pi","request_id":"r1","confirmed":false,"message":"sent; pi reports no input event for this"}' ;;
+  p/main) echo '{"ok":true,"name":"p/main","confirmed":true}' ;;
+  p/old) echo '{"ok":true,"name":"p/old"}' ;;
+  *) echo '{"ok":false,"error":"not_delivered","message":"no input event matched","confirmed":false}'; exit 3 ;;
+esac
+"##,
+    ));
+    let cancel = AtomicBool::new(false);
+    let sent =
+        |name: &str| inbox::outcome_of(client.deliver(name, "!ls", &cancel), Way::Reply, false);
+    assert_eq!(sent("p/pi"), Outcome::Unconfirmed);
+    assert_eq!(sent("p/main"), Outcome::Taken);
+    assert_eq!(sent("p/old"), Outcome::Taken);
+    // Not delivered stays what it was.
+    assert_eq!(
+        sent("p/lost"),
+        Outcome::Refused("no input event matched".into())
+    );
+}

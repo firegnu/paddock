@@ -530,6 +530,7 @@ impl Client {
         if output.status.success() && value.get("ok") != Some(&Value::Bool(false)) {
             return Ok(Taken {
                 merged_with_draft: value.get("merged_with_draft") == Some(&Value::Bool(true)),
+                unconfirmed: value.get("confirmed") == Some(&Value::Bool(false)),
             });
         }
         let said = |key: &str| value.get(key).and_then(Value::as_str).map(str::to_owned);
@@ -632,6 +633,9 @@ impl From<String> for Reply {
 pub struct Taken {
     /// Text already typed in the agent's input box went in with it.
     pub merged_with_draft: bool,
+    /// Written, but corral cannot tell whether the agent took it (`confirmed` false), as a command
+    /// for pi's own terminal, which starts no turn (DESIGN §13 P5-239).
+    pub unconfirmed: bool,
 }
 
 /// Why a `corral send` did not go through: corral's word for it (`not_idle`, `human_active`…;

@@ -73,7 +73,7 @@ pub(super) struct Inbox {
     drafts: HashMap<Who, String>,
     /// What was sent, by agent, until its next reply is read.
     pub(super) sent: HashMap<Who, inbox::Sent>,
-    /// Why corral did not take the last reply typed, by agent.
+    /// Why corral did not take the last reply typed, or that it cannot tell, by agent.
     refused: HashMap<Who, String>,
     /// The agents a reply is on its way to, or a message from their chat (P5-230).
     pub(super) sending: HashSet<Who>,
@@ -558,14 +558,14 @@ impl PaddockWindow {
                 .background_spawn(async move {
                     let cancel = AtomicBool::new(false);
                     match way {
-                        Way::Reply => client.send(&to, &words, &cancel),
-                        Way::Steer => client.steer(&to, &words, &cancel),
+                        Way::Reply => client.deliver(&to, &words, &cancel),
+                        Way::Steer => client.add(&to, &words, &cancel),
                     }
                 })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.inbox.sending.remove(&who);
-                let outcome = inbox::outcome(result, way, steerable);
+                let outcome = inbox::outcome_of(result, way, steerable);
                 if !matches!(outcome, Outcome::Refused(_)) {
                     // Taken, or written into its input box: not to go again from here.
                     this.inbox.drafts.remove(&who);
@@ -581,6 +581,9 @@ impl PaddockWindow {
                     Outcome::Taken => {
                         let sent = inbox::Sent { text, at, instance };
                         this.inbox.sent.insert(who, sent);
+                    }
+                    Outcome::Unconfirmed => {
+                        this.inbox.refused.insert(who, inbox::UNCONFIRMED.into());
                     }
                     Outcome::Unsent => {
                         this.inbox.unsent.insert(who, instance);
@@ -1596,11 +1599,13 @@ impl PaddockWindow {
                 )
                 .child(button),
         };
-        let foot = foot().child(reply_box).children(
-            reading
-                .refused
-                .map(|why| div().text_size(ui.px(12.0)).text_color(amber).child(why)),
-        );
+        let foot = foot().child(reply_box).children(reading.refused.map(|why| {
+            div()
+                .debug_selector(|| "inbox-note".into())
+                .text_size(ui.px(12.0))
+                .text_color(amber)
+                .child(why)
+        }));
         column
             // Too small a window cuts off the foot, which only says why there is no box.
             .when(asked.is_some(), |column| column.overflow_hidden())

@@ -146,13 +146,16 @@ impl PaddockWindow {
             let name = to.clone();
             let result = cx
                 .background_spawn(
-                    async move { client.send(&name, &words, &AtomicBool::new(false)) },
+                    async move { client.deliver(&name, &words, &AtomicBool::new(false)) },
                 )
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 sidebar.read(cx).refresh();
                 let said = match &result {
-                    Ok(()) => Ok(format!("Sent to {to}")),
+                    Ok(taken) if taken.unconfirmed => {
+                        Err(format!("Sent to {to}, but corral can't tell if it arrived"))
+                    }
+                    Ok(_) => Ok(format!("Sent to {to}")),
                     Err(refused) => Err(format!(
                         "Couldn't send to {to}: {}",
                         crate::inbox::refusal(refused)
@@ -160,7 +163,7 @@ impl PaddockWindow {
                 };
                 let open = this.popup == Some(Popup::Send);
                 if let Some(panel) = this.send.as_mut().filter(|p| open && p.opened == opened) {
-                    if !panel.state.finish(result) {
+                    if !panel.state.finish(result.map(|_| ())) {
                         cx.notify();
                         return;
                     }
