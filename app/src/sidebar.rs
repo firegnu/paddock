@@ -186,7 +186,14 @@ const UNDER_NAME: f32 = 13.0;
 const TITLE_SHADES: [f32; 3] = [1.0, 0.89, 0.78];
 const MARK_SHADES: [f32; 3] = [0.5, 0.5, 0.32];
 const MARK_LETTER: f32 = 0.75;
-/// How faint a working agent's mark goes as it breathes, and how often that is drawn.
+/// This machine's original for a mark (P5-244): how much of it shows, by the same; one that brings
+/// its own ground's corners, as a share of its side; and the ring in its status's colour round it
+/// while something is going on, the room before it and its width.
+const ORIGINAL_SHADES: [f32; 3] = [1.0, 1.0, 0.5];
+const ORIGINAL_RADIUS: f32 = 0.26;
+const RING_GAP: f32 = 1.5;
+const RING: f32 = 1.5;
+/// How faint a working agent's mark, or the ring round it, goes as it breathes, and how often that is drawn.
 const BREATH_FAINT: f32 = 0.35;
 const BREATH_FPS: f32 = 15.0;
 /// After a title: a controller's crown, and the star of the workspace the row stands for.
@@ -4080,9 +4087,17 @@ fn kind_mark(
     }
 }
 
-/// A row's kind's mark (P5-243), `side` points: the silhouette in one colour, or the name's
-/// letter for a kind without one; in its status's colour while something is going on, breathing
-/// while it works, else a share of the text's. A folded stack has them smaller.
+/// Whether a mark has a ring in its status's colour round it (P5-244): an original keeps its own
+/// colours, so the ring says that something is going on; a silhouette or a letter says it itself.
+fn ringed(original: bool, status: Status) -> bool {
+    original && card::lively(status)
+}
+
+/// A row's kind's mark, `side` points: this machine's original in its own colours, with a ring
+/// round it while something is going on (P5-244); without one the silhouette in one colour, or
+/// the name's letter for a kind without that either, in its status's colour while something is
+/// going on, else a share of the text's (P5-243). The ring, or what has none, breathes while its
+/// agent works. A folded stack has them smaller.
 fn mark(
     theme: &Theme,
     ui: &UiFont,
@@ -4095,7 +4110,20 @@ fn mark(
     } else {
         hsla(theme.fg(|t| t.agents_text), MARK_SHADES[shade as usize])
     };
-    let drawn = match kind.and_then(kind_icon::plain) {
+    let icon = kind.and_then(kind_icon::of);
+    let original = icon.filter(|icon| icon.original());
+    let drawn = match icon {
+        Some(icon) if original.is_some() => {
+            let drawn = if icon.tile() {
+                icon.render_tile(ui.px(side), ui.px(side * ORIGINAL_RADIUS))
+            } else {
+                icon.render(ui.px(side), color)
+            };
+            div()
+                .opacity(ORIGINAL_SHADES[shade as usize])
+                .child(drawn)
+                .into_any_element()
+        }
         Some(icon) => icon.render(ui.px(side), color),
         None => {
             let short = name.split_once('/').map_or(name, |(_, s)| s);
@@ -4109,23 +4137,40 @@ fn mark(
         }
     };
     let mark = div()
+        .relative()
         .flex_shrink_0()
         .size(ui.px(side))
         .flex()
         .items_center()
         .justify_center()
         .child(drawn);
-    if status != Status::Working || reduce_motion::on() {
-        return mark.into_any_element();
+    let breathe = |part: Div| {
+        if status != Status::Working || reduce_motion::on() {
+            return part.into_any_element();
+        }
+        part.with_animation(
+            "breath",
+            Animation::new(motion::GLOW)
+                .repeat_synced()
+                .with_max_fps(BREATH_FPS),
+            |part, t| part.opacity(1.0 - (1.0 - BREATH_FAINT) * motion::glow(t)),
+        )
+        .into_any_element()
+    };
+    if original.is_none() {
+        return breathe(mark);
     }
-    mark.with_animation(
-        "breath",
-        Animation::new(motion::GLOW)
-            .repeat_synced()
-            .with_max_fps(BREATH_FPS),
-        |mark, t| mark.opacity(1.0 - (1.0 - BREATH_FAINT) * motion::glow(t)),
-    )
-    .into_any_element()
+    let ring = ringed(true, status).then(|| {
+        let out = RING_GAP + RING;
+        let ring = div()
+            .absolute()
+            .inset(ui.px(-out))
+            .rounded(ui.px(side * ORIGINAL_RADIUS + out))
+            .border(ui.px(RING))
+            .border_color(color);
+        breathe(ring)
+    });
+    mark.children(ring).into_any_element()
 }
 
 /// The open card's buttons, and while it asks whether to pause its agent in a turn, the answers.
@@ -4931,6 +4976,20 @@ pub(crate) fn now() -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// P5-244: an original keeps its colours, so a ring says something is going on; a silhouette
+    /// takes the status's colour itself.
+    #[test]
+    fn only_an_original_with_something_going_on_has_a_ring() {
+        use Status::*;
+        for status in [Working, Waiting, Error, Failed, Stalled, Starting, Exited] {
+            assert!(ringed(true, status), "{status:?}");
+            assert!(!ringed(false, status), "{status:?}");
+        }
+        for status in [Idle, Paused, Unknown] {
+            assert!(!ringed(true, status), "{status:?}");
+        }
+    }
 
     #[test]
     fn a_closed_card_shows_its_arrow_down_on_hover_and_an_open_one_up_always() {
