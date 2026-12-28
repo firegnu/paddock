@@ -1,4 +1,4 @@
-//! The left sidebar's activity grid, what it knows (DESIGN §13 P5-32): each day's commits in the
+//! The left sidebar's activity, what it knows (DESIGN §13 P5-32): each day's commits in the
 //! repositories the sidebar's agents work in, read from Git and never stored. The one thing kept
 //! is the list of those repositories, in paddock's state directory beside the layout, so one stays
 //! counted after its agents are gone — and stays on the list while it is away (a disk unplugged, a
@@ -26,8 +26,6 @@ pub type Day = i64;
 const DAY: i64 = 86_400;
 /// The most weeks shown, however wide the sidebar.
 pub const MAX_WEEKS: usize = 53;
-/// The fewest commits in a day that reach the darkest level, when the busiest day shown has fewer.
-pub const FULL: u32 = 8;
 /// How long after the last read the repositories are read again.
 pub const EVERY: Duration = Duration::from_secs(60);
 
@@ -103,24 +101,6 @@ pub fn weeks_for(width: f32, cell: f32, gap: f32) -> usize {
     (((width + gap) / (cell + gap)).floor().max(1.0) as usize).min(MAX_WEEKS)
 }
 
-/// The months named over `weeks` columns from `first`: a name over each column whose Sunday starts
-/// a new month, at least three columns after the one before and two before the end, where it has
-/// room; the first column named only when the next name is three columns away.
-pub fn months(first: Day, weeks: usize) -> Vec<(usize, &'static str)> {
-    let month = |column: usize| date(first + 7 * column as i64).1;
-    let mut starts: Vec<usize> = (1..weeks).filter(|&c| month(c) != month(c - 1)).collect();
-    if starts.first().is_none_or(|&c| c >= 3) && weeks >= 3 {
-        starts.insert(0, 0);
-    }
-    let mut out: Vec<(usize, &'static str)> = Vec::new();
-    for column in starts {
-        if out.last().is_none_or(|&(last, _)| column >= last + 3) && column + 2 <= weeks {
-            out.push((column, MONTHS[month(column) as usize - 1]));
-        }
-    }
-    out
-}
-
 /// How many of `times` (Unix seconds) fall on each day from `first` to `last`, each counted on
 /// the calendar `offset(time)` seconds east of UTC; the rest are left out.
 pub fn bucket(
@@ -137,16 +117,6 @@ pub fn bucket(
         }
     }
     days
-}
-
-/// How dark a day with `commits` is drawn, 0 (none) to 4, against the busiest day shown: four
-/// equal steps up to it, or up to [`FULL`] while the busiest has fewer.
-pub fn level(commits: u32, busiest: u32) -> usize {
-    if commits == 0 {
-        return 0;
-    }
-    let top = busiest.max(FULL);
-    (commits * 4).div_ceil(top).clamp(1, 4) as usize
 }
 
 /// One day's tally.
@@ -188,15 +158,6 @@ impl Counts {
     /// Commits from `from` to today.
     pub fn total(&self, from: Day) -> u32 {
         self.days.range(from..).map(|(_, t)| t.commits()).sum()
-    }
-
-    /// The most commits on one day from `from` to today.
-    pub fn busiest(&self, from: Day) -> u32 {
-        self.days
-            .range(from..)
-            .map(|(_, t)| t.commits())
-            .max()
-            .unwrap_or(0)
     }
 
     /// Days in a row with commits, up to today; while today has none yet, up to yesterday.
@@ -384,7 +345,7 @@ pub fn remember(known: &mut Vec<PathBuf>, found: impl IntoIterator<Item = PathBu
     known.len() != before
 }
 
-/// What the grid asks for: the agents' directories, and how many weeks it shows.
+/// What the activity asks for: the agents' directories, and how many weeks it shows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Ask {
     pub cwds: Vec<String>,
@@ -546,23 +507,6 @@ mod tests {
         assert_eq!(days, BTreeMap::from([(OCT_7, 1)]));
     }
 
-    #[test]
-    fn five_levels_split_at_quarters_of_the_busiest_day() {
-        assert_eq!(level(0, 40), 0);
-        // Quarters of 40: 1–10, 11–20, 21–30, 31–40.
-        let levels: Vec<usize> = [1, 10, 11, 20, 21, 30, 31, 40]
-            .into_iter()
-            .map(|n| level(n, 40))
-            .collect();
-        assert_eq!(levels, [1, 1, 2, 2, 3, 3, 4, 4]);
-        // A quiet stretch: one commit is not drawn as the darkest.
-        assert_eq!(level(1, 1), 1);
-        assert_eq!(level(2, 3), 1);
-        assert_eq!(level(3, 3), 2);
-        assert_eq!(level(FULL, 3), 4);
-        assert_eq!(level(50, 40), 4);
-    }
-
     fn counts(today: Day, commits: &[(Day, u32)]) -> Counts {
         Counts {
             today,
@@ -616,28 +560,6 @@ mod tests {
     }
 
     #[test]
-    fn months_are_named_where_they_start_and_never_crowd() {
-        let first = first_day(OCT_7, 22);
-        // From Sunday 10 May 2026: June starts in column 4, July 8, August 12, September 17;
-        // October in the last, too narrow for its name.
-        let names = months(first, 22);
-        assert_eq!(
-            names,
-            [(0, "May"), (4, "Jun"), (8, "Jul"), (12, "Aug"), (17, "Sep")]
-        );
-        // A month starting a column after the first leaves the first unnamed.
-        let first = first_day(date_day(2026, 9, 27), 10);
-        assert_eq!(date(first), (2026, 7, 26));
-        assert_eq!(months(first, 10)[0], (1, "Aug"));
-    }
-
-    fn date_day(year: i64, month: u32, day: u32) -> Day {
-        (0..30_000)
-            .find(|&d| date(d) == (year, month, day))
-            .unwrap()
-    }
-
-    #[test]
     fn a_day_names_its_busiest_repositories_first() {
         let c = Counts {
             today: OCT_7,
@@ -655,7 +577,6 @@ mod tests {
         assert_eq!(c.commits(OCT_7), 29);
         assert_eq!(c.wrapped(OCT_7), 6);
         assert_eq!(c.total(OCT_7 - 10), 29);
-        assert_eq!(c.busiest(OCT_7 - 10), 29);
         assert!(c.repos_on(OCT_7 - 1).is_empty());
         // Four are all named; five or more name three and put the rest together.
         let four = [("a", 9), ("b", 5), ("c", 2), ("d", 1)];

@@ -401,7 +401,7 @@ const TASKS: [(&str, &str, &str); 5] = [
 ];
 
 /// The further agents `--workspaces` adds: name, kind, directory, state, how long, and the rest.
-const MORE: [(&str, &str, &str, &str, f64, &str); 6] = [
+const MORE: [(&str, &str, &str, &str, f64, &str); 8] = [
     (
         "lantern/main",
         "claude",
@@ -417,6 +417,22 @@ const MORE: [(&str, &str, &str, &str, f64, &str); 6] = [
         "idle",
         1500.0,
         r#","labels":{"role":"controller","effort":"high"}"#,
+    ),
+    (
+        "reef/main",
+        "claude",
+        "reef",
+        "idle",
+        600.0,
+        r#","labels":{"role":"controller","effort":"high"}"#,
+    ),
+    (
+        "reef/dev",
+        "codex",
+        "reef",
+        "idle",
+        7200.0,
+        r#","labels":{"effort":"medium"}"#,
     ),
     (
         "gull/docs",
@@ -614,11 +630,12 @@ exec /usr/bin/git "$@"
 
     /// More repositories, and the workspaces they are in, for `--workspaces`: one with a
     /// controller and two it started beside one agent alone, and a repository without any, by name
-    /// before both; one with two of those; and several with no agent, some starred.
+    /// before both; one with two of those; one named as its one repository (P5-243); and several
+    /// with no agent, some starred.
     fn workspaces(&self) -> Result<()> {
         let at = |name: &str| self.home.join(name);
         fs::create_dir(at("notes"))?;
-        for repo in ["lantern", "tide", "gull", "moss"] {
+        for repo in ["lantern", "tide", "gull", "moss", "reef"] {
             fs::create_dir(at(repo))?;
             self.git_in(&at(repo), &["init", "-q", "-b", "main"])?;
         }
@@ -626,9 +643,13 @@ exec /usr/bin/git "$@"
         // Commits over the last months, for Activity: read in at once, as hundreds of `git
         // commit` are slow, and set off git's housekeeping, which gets in the way of the next.
         let now = UNIX_EPOCH.elapsed()?.as_secs();
+        // Busy weeks and quiet ones, and a day's luck: the ridges as high as they come (P5-243).
+        let busy = [1, 1, 2, 2, 4, 7, 9, 8, 6, 3, 4, 6, 5, 8, 10, 11, 9, 10, 8];
         let mut history = String::new();
-        for day in (0..130).rev() {
-            for _ in 0..(day * 7 + day / 3) % 5 {
+        for day in (0..130u64).rev() {
+            let week = (130 - day) / 7;
+            let luck = (day * 2_654_435_761 % 97) % 11;
+            for _ in 0..busy[week.min(18) as usize] * (3 + luck) / 7 {
                 let who = format!("Sample <sample@example.com> {} +0000", now - day * 86_400);
                 history += &format!(
                     "commit refs/heads/main\nauthor {who}\ncommitter {who}\ndata 4\nWork\n"
@@ -643,7 +664,7 @@ exec /usr/bin/git "$@"
             .stdin(fs::File::open(&import)?)
             .status()?;
         ensure!(done.success(), "git fast-import: {done}");
-        for repo in ["lantern", "tide", "gull", "moss"] {
+        for repo in ["lantern", "tide", "gull", "moss", "reef"] {
             self.git_in(&at(repo), &["commit", "-q", "--allow-empty", "-m", "Start"])?;
         }
         let workspace = |name: &str, repos: &[&str], starred: bool, ago: u64| {
@@ -655,6 +676,7 @@ exec /usr/bin/git "$@"
         let all = serde_json::json!([
             workspace("Field-Kit", &["almanac", "lantern", "paddock"], true, 60),
             workspace("Harbor", &["buoy", "tide", "winch"], false, 60),
+            workspace("Reef", &["reef"], true, 60),
             workspace("demo-menubar", &["menubar"], true, 90_000),
             workspace("demo-runner", &["runner"], true, 90_000),
             workspace("side-tools", &["clip", "ruler"], true, 90_000),

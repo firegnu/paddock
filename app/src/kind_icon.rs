@@ -115,6 +115,13 @@ pub fn of(kind: &str) -> Option<KindIcon> {
     }
 }
 
+/// The silhouette for `kind`, whatever originals this machine has: for what is drawn in one
+/// colour, as a sidebar row's mark is (P5-243).
+pub fn plain(kind: &str) -> Option<KindIcon> {
+    let index = KINDS.iter().position(|k| k.eq_ignore_ascii_case(kind))?;
+    Some(silhouette(index))
+}
+
 /// The compiled-in silhouette. The official files are used as they are, so their widths even
 /// out their weight: pi's solid badge is drawn smaller, omp's wide, thin-legged π larger.
 fn silhouette(index: usize) -> KindIcon {

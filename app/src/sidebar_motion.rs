@@ -3,7 +3,7 @@
 //! each card that stays slides from where it was to its new place; one that comes fades in where
 //! it is laid out, and one that goes fades out where it was as the cards below close up over it.
 //! A card that moves for any other reason (one above opened or closed, the list scrolled) is there
-//! at once. An agent that stops or comes to need you sends one faint ring out of its status dot.
+//! at once. An agent that stops or comes to need you sends one faint ring out of its kind's mark.
 //! What the list shows when it is drawn open again, or first read, is there as it is. With the
 //! system's Reduce Motion on, cards only fade in and out: nothing slides or rings. Nothing asks for
 //! frames once all is still.
@@ -16,10 +16,11 @@ use std::{cell::RefCell, collections::HashSet};
 const SLIDE: Duration = Duration::from_millis(160);
 /// A card coming in or going, faded in or out.
 const FADE: Duration = Duration::from_millis(140);
-/// The ring a status dot sends out: it grows from the dot to this many times across as it fades
-/// from this opaque to nothing.
+/// The ring a row's mark sends out, this wide: it grows from the mark to this many times across
+/// as it fades from this opaque to nothing.
 const RIPPLE: Duration = Duration::from_millis(600);
-const RIPPLE_REACH: f32 = 3.0;
+const RIPPLE_WIDTH: f32 = 1.5;
+const RIPPLE_REACH: f32 = 2.2;
 const RIPPLE_OPACITY: f32 = 0.55;
 /// Nearer than this a card has not moved: what is laid out is snapped to the screen's pixels.
 const NEAR: f32 = 0.5;
@@ -169,7 +170,7 @@ impl CardMotion {
             .map_or(1.0, |fade| fade.value(self.now()))
     }
 
-    /// How far the ring of `name`'s status dot has gone out, 0 to 1, while it does.
+    /// How far the ring from `name`'s mark has gone out, 0 to 1, while it does.
     pub(super) fn ripple(&self, name: &str) -> Option<f32> {
         let now = self.now();
         self.ripples
@@ -270,7 +271,6 @@ impl Sidebar {
                         asking: false,
                         ripple: None,
                         width: self.width,
-                        last: true,
                         options: None,
                     })
                     .into_any_element()
@@ -279,15 +279,18 @@ impl Sidebar {
     }
 }
 
-/// The ring a status dot `dot` points across sends out in `color`, `went` of the way.
-pub(super) fn ripple(color: Hsla, dot: f32, went: f32) -> BoxShadow {
-    BoxShadow {
-        color: color.opacity(RIPPLE_OPACITY * (1.0 - went)),
-        offset: point(px(0.0), px(0.0)),
-        blur_radius: px(0.0),
-        spread_radius: px(dot * (RIPPLE_REACH - 1.0) / 2.0 * went),
-        inset: false,
-    }
+/// The ring a row's mark `side` points across sends out in `color`, `went` of the way: laid in
+/// the mark's own square.
+pub(super) fn ripple(color: Hsla, side: f32, went: f32) -> Div {
+    let out = side * (RIPPLE_REACH - 1.0) / 2.0 * went;
+    div()
+        .absolute()
+        .left(px(-out))
+        .top(px(-out))
+        .size(px(side + 2.0 * out))
+        .rounded_full()
+        .border(px(RIPPLE_WIDTH))
+        .border_color(color.opacity(RIPPLE_OPACITY * (1.0 - went)))
 }
 
 fn layout_place(bounds: Bounds<Pixels>, window: &Window) -> Bounds<f32> {

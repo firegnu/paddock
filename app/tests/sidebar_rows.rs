@@ -187,3 +187,59 @@ fn several_agents_without_one_controller_have_a_heading_and_so_do_those_of_no_re
         ["gull/docs", "gull/parser"]
     );
 }
+
+/// Whether `name`'s title goes unwritten, and what the line that stands for its repository says
+/// of its star.
+fn once(panel: &Panel, name: &str) -> (bool, Option<bool>) {
+    let lines = card::lines(panel, None, None, &[], None, 100.0);
+    let one = lines.iter().any(|line| match line {
+        Line::Workspace(tray) => tray.name == name && tray.one,
+        _ => false,
+    });
+    let stands = lines.iter().find_map(|line| match line {
+        Line::Group(heading) => heading.stands,
+        Line::Agent(card) => card.lead.as_deref().and_then(|lead| lead.stands),
+        _ => None,
+    });
+    (one, stands)
+}
+
+/// P5-243: the workspace `rein` with the repository `rein` alone says the name once.
+#[test]
+fn a_workspace_of_one_repository_with_its_name_writes_no_title() {
+    let panel_of = |entries: &[(&str, &str, bool)], name: &str, repos: &[&str]| {
+        let mut panel = panel(entries);
+        workspace(&mut panel, name, repos);
+        panel
+    };
+    let alone: &[(&str, &str, bool)] = &[("rein/main", "idle", true)];
+    // Whatever the case; one agent, a controller with others under it, or a heading over several.
+    let mut rein = panel_of(alone, "Rein", &["/w/rein"]);
+    assert_eq!(once(&rein, "Rein"), (true, Some(false)));
+    let led = [("rein/main", "idle", true), ("rein/dev", "idle", false)];
+    assert_eq!(
+        once(&panel_of(&led, "rein", &["/w/rein"]), "rein"),
+        (true, Some(false))
+    );
+    let headed = [("rein/a", "idle", false), ("rein/b", "idle", false)];
+    assert_eq!(
+        once(&panel_of(&headed, "rein", &["/w/rein"]), "rein"),
+        (true, Some(false))
+    );
+    // Its star is on that line.
+    rein.workspaces.star("Rein", true);
+    assert_eq!(once(&rein, "Rein"), (true, Some(true)));
+    // Folded, it is a pile with its name.
+    rein.folded.toggle_workspace("Rein");
+    assert_eq!(once(&rein, "Rein"), (false, None));
+    // Another name, or another repository in it, with an agent or without: the title is there.
+    for (name, repos) in [
+        ("Tools", &["/w/rein"][..]),
+        ("rein", &["/w/rein", "/w/cairn"][..]),
+    ] {
+        assert_eq!(once(&panel_of(alone, name, repos), name), (false, None));
+    }
+    let two = [("rein/main", "idle", true), ("ranch/main", "idle", true)];
+    let two = panel_of(&two, "rein", &["/w/rein", "/w/ranch"]);
+    assert_eq!(once(&two, "rein"), (false, None));
+}

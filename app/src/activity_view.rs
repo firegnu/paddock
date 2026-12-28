@@ -1,24 +1,27 @@
-//! The left sidebar's activity grid (DESIGN §13 P5-32): a small rounded panel under the agents'
-//! list, one cell a day and a column a week, as many weeks as the sidebar is wide for, each cell
-//! hotter for more commits that day (`activity.rs`). The first time it shows its cells pop in
-//! along the diagonal, today's cell breathes and a light sweeps the days with commits every few
-//! seconds (P5-34), a cell whose commits rose at a refresh swells once, and a hovered day shows its
-//! card; clicking the header folds it to one line. With the system's Reduce Motion on, nothing
-//! moves. Colours are the theme's: solid steps from the accent deep in the sidebar's colour to the
-//! accent white-hot. Nothing glows and the panel has no edge (P5-227): it moves by its colours.
+//! The left sidebar's activity at its foot (DESIGN §13 P5-32, P5-243): each day's commits
+//! (`activity.rs`) as three ridges one behind another, from the first day shown at the left edge to
+//! today, a bright dot, at the right; the nearest over the fewest days, the brightest, and each
+//! further one over more, flatter and fainter. It has no edge and no ground: the ridges run from
+//! edge to edge and fade out behind the footer. High, how many commits in how many weeks stand over
+//! them; low, one line does. It is low while the list above leaves no room for it high, or once
+//! folded by a click on its words. A hovered day has a faint upright line, and says its commits in
+//! place of the total, or on a small card while it is low. The first time it shows the ridges rise
+//! from flat ground; with the system's Reduce Motion on, nothing moves.
 use crate::{
     activity::{self, Ask, Counts, Day, Poller},
     fonts::UiFont,
     motion, popover, reduce_motion,
     theme::Theme,
-    view::hsla,
+    view::{hsla, tween::Tween},
 };
 use gpui::{
-    Anchor, Animation, AnimationExt, AnyElement, BoxShadow, ClickEvent, Context, Div, EventEmitter,
-    Font, FontWeight, Hsla, IntoElement, Render, Stateful, Window, anchored, deferred, div, point,
+    Anchor, Animation, AnimationExt, Background, ClickEvent, Context, Div, EventEmitter, Font,
+    FontWeight, Hsla, IntoElement, MouseMoveEvent, Path, PathBuilder, Pixels, Point, Render,
+    Stateful, Window, anchored, canvas, deferred, div, linear_color_stop, linear_gradient, point,
     prelude::*, px, relative,
 };
 use std::{
+    cell::{Cell, RefCell},
     rc::Rc,
     time::{Duration, Instant},
 };
@@ -27,11 +30,11 @@ use std::{
 pub struct Frame {
     /// The sidebar's width, in points.
     pub width: f32,
+    /// How high the footer under it is: the ridges go on behind it.
+    pub footer: f32,
     /// The column's colours.
     pub theme: Rc<Theme>,
-    /// The system's sidebar material shows through the column.
-    pub frosted: bool,
-    /// The terminal's font, for the numbers.
+    /// The terminal's font, for the numbers on a day's card.
     pub mono: Font,
     /// The window is the active one.
     pub active: bool,
@@ -39,223 +42,180 @@ pub struct Frame {
     pub working: bool,
 }
 
-/// The panel was folded (`true`) or opened: save it with the layout.
+/// It was folded to be low (`true`) or opened: save it with the layout.
 pub struct Folded(pub bool);
 
 impl EventEmitter<Folded> for ActivityView {}
 
-// Sizes, in points at the base interface size.
-/// Apart from the sidebar's edges, as the cards are.
-const MARGIN_X: f32 = 10.0;
-const PAD_X: f32 = 13.0;
-const PAD_TOP: f32 = 11.0;
-const PAD_BOTTOM: f32 = 10.0;
-const FOLDED_Y: f32 = 9.0;
-const RADIUS: f32 = 14.0;
-const ROW_GAP: f32 = 8.0;
-/// A line's height for its text's size, as the sidebar sets it.
-const LINE: f32 = 1.3;
-/// The panel's ground, over the list's end: this opaque, so the cards under it show faintly
-/// (P5-70). Nothing fades out above it: GPUI has no mask, so a fade was a square block of the
-/// ground, dark over the lighter cards (P5-73).
-const SEE_THROUGH: f32 = 0.78;
-/// How far the panel's ground goes from that of the list's workspaces under it (P5-227): towards
-/// black on a dark sidebar, towards white on a light one, and there its shadow's share of black.
-const ABOVE_DARK: f32 = 0.35;
-const ABOVE_LIGHT: f32 = 0.8;
-const SHADOW: f32 = 0.07;
-const CELL: f32 = 11.0;
-const GAP: f32 = 3.0;
-/// A cell's corners, as a share of its size.
-const CELL_ROUND: f32 = 0.27;
-const MONTHS_HEIGHT: f32 = 12.0;
-const LABEL_SIZE: f32 = 10.5;
+// Sizes, in points at the base interface size; pairs are high and low.
+/// Its height, down to the footer.
+const HEIGHT: [f32; 2] = [221.0, 65.0];
+/// Each ridge, the furthest first: where its ground lies, above the footer's button, and how far
+/// over that a day as high as the nearest one's highest rises.
+const RIDGES: [[(f32, f32); 2]; 3] = [
+    [(179.0, 110.0), (49.0, 30.0)],
+    [(200.0, 100.0), (55.0, 28.0)],
+    [(217.0, 76.0), (61.0, 24.0)],
+];
+/// The most of that each ridge comes to: the further ones, over days much alike, are brought down
+/// to it. So however the commits fall, all stay under the words, a hovered day's four lines too.
+const MOST: [f32; 3] = [0.79, 0.85, 1.0];
+/// How many days before and after a day its ridge's height there is over, the furthest first.
+const REACH: [usize; 3] = [16, 8, 4];
+/// Each ridge's line as a share of the accent, and its slope's from its top to the foot.
+const LINES: [f32; 3] = [0.22, 0.34, 0.8];
+const SLOPES: [(f32, f32); 3] = [(0.16, 0.0), (0.24, 0.02), (0.42, 0.05)];
+/// The words: where they start, in line with the rows' marks (not scaled, as those); how far from
+/// the top; and down to where the pointer is over them rather than over a day, all lines there may
+/// be of them.
+const WORDS_X: f32 = crate::sidebar::MARK_LEFT;
+const WORDS_Y: [f32; 2] = [8.0, 4.0];
+const SKY: [f32; 2] = [88.0, 21.0];
+const TOTAL_SIZE: f32 = 27.0;
 const SUM_SIZE: f32 = 11.5;
-const SMALL_SIZE: f32 = 10.0;
-const SWATCH: f32 = 9.0;
-/// The folded line's week of cells, and the panel width from which it has room.
-const MINI: f32 = 7.0;
-const MINI_FROM: f32 = 250.0;
-/// The room inside the panel from which the header and foot say everything.
-const ROOMY: f32 = 230.0;
-/// How far above its cell a day's card hangs.
-const CARD_LIFT: f32 = 7.0;
-/// A day without commits: the text this far into the sidebar's colour, or over the material this
-/// many times its `lit`.
-const EMPTY: f32 = 0.12;
-const EMPTY_FROSTED: f32 = 1.2;
-/// The two deep levels: the accent this far into the sidebar's colour.
-const DEEP: [f32; 2] = [0.3, 0.62];
-/// The busiest level: the accent this far towards the text.
-const HOT: f32 = 0.6;
-/// How much brighter than the accent the busiest level is at least (WCAG luminance ratio): where
-/// the text is hardly brighter than the accent (Kanagawa's carpYellow on fujiWhite), it goes on
-/// towards white until it is.
-const HOT_STEP: f32 = 1.18;
-/// A cell the sweep lights at its brightest: this far towards [`FLASH`].
-const SWEEP_LIFT: f32 = 0.7;
-/// The sweep's light: the accent this far towards the text, whiter than the busiest level.
-const FLASH: f32 = 0.85;
-/// How often the sweep is drawn as it crosses the grid.
-const SWEEP_FPS: f32 = 30.0;
-/// How often a finished read is looked for.
-const TICK: Duration = Duration::from_millis(250);
-/// The repositories a day's card names before the rest are put together.
-const NAMED: usize = 3;
-/// Today's ring without motion, part way through a breath.
+/// A line's height for its text's size, as the sidebar sets it, and the total's; and the gap
+/// between two.
+const LINE: f32 = 1.3;
+const TOTAL_LINE: f32 = 1.1;
+const WORDS_GAP: f32 = 1.0;
+/// Where a hovered day's line starts, under its words.
+const DAY_LINE_Y: [f32; 2] = [94.0, 21.0];
+const DAY_LINE: f32 = 0.4;
+/// Today's dot: how far from the right edge, how big, and its ring: how far from it, how wide.
+const TODAY_X: f32 = 6.5;
+const TODAY: f32 = 6.0;
+const HALO_GAP: f32 = 1.0;
+const HALO_WIDTH: f32 = 1.25;
+/// The ring at its faintest, and without motion, part way through a breath.
+const HALO_FAINT: f32 = 0.2;
+const HALO_FULL: f32 = 0.6;
 const STILL: f32 = 0.4;
 /// How often today's breath is drawn: it never stops, and a slow one needs few frames.
 const BREATH_FPS: f32 = 15.0;
-/// Today's ring: how far from its cell, and how wide; and how strong at a breath's end.
-const HALO_GAP: f32 = 1.0;
-const HALO_WIDTH: f32 = 1.25;
-const HALO_FAINT: f32 = 0.6;
+/// How many weeks fit is as when each was a column of cells (P5-32): the sidebar's sides, a cell
+/// and the gap between two.
+const SIDE: f32 = 10.0;
+const SIDE_PAD: f32 = 13.0;
+const CELL: f32 = 11.0;
+const GAP: f32 = 3.0;
+/// The room for words from which `commits in 20 weeks · 135-day streak` goes in one line.
+const ROOMY: f32 = 230.0;
+/// How far above it a day's card hangs.
+const CARD_LIFT: f32 = 4.0;
+/// From high to low, or back.
+const TURN: Duration = Duration::from_millis(200);
+/// Once low for want of room, it goes high only with this much to spare.
+const SLACK: f32 = 24.0;
+/// How often a finished read is looked for.
+const TICK: Duration = Duration::from_millis(250);
+/// The repositories a day names before the rest are put together.
+const NAMED: usize = 3;
 
-/// The theme's colours the panel uses.
+/// The theme's colours it uses.
 #[derive(Clone, Copy)]
 struct Colors {
-    ground: Hsla,
-    /// The panel's own ground, as see-through: a step further than that of the list's
-    /// workspaces, which it lies over (P5-227).
-    panel: Hsla,
-    /// The panel's faint shadow on a light theme, where its ground alone hardly stands out.
-    shadow: Option<Hsla>,
-    /// The five levels, no commits to the busiest (see [`ramp`]).
-    levels: [Hsla; 5],
     accent: Hsla,
-    /// The accent white-hot: the busiest level, today's ring.
-    hot: Hsla,
-    /// The sweep's light.
-    flash: Hsla,
     text: Hsla,
     dim: Hsla,
     dimmer: Hsla,
 }
 
 impl Colors {
-    fn of(theme: &Theme, frosted: bool) -> Self {
+    fn of(theme: &Theme) -> Self {
         let fg =
             |pick: fn(&crate::preset::Theme) -> crate::preset::Color| hsla(theme.fg(pick), 1.0);
-        let text = fg(|t| t.agents_text);
-        let accent = fg(|t| t.agents_accent);
-        let base = hsla(theme.bg(|t| t.agents_bg), 1.0);
-        // The panel lies over the list's end (P5-70) and lets what scrolls under it show faintly.
-        let (tint, frost) = if frosted {
-            let lit = theme.frost().lit;
-            (lit * 0.35, Some(lit))
-        } else {
-            (0.025, None)
-        };
-        // Over the material on a light theme (P5-175) the ground is whole: GPUI adds a
-        // see-through layer's alpha to the sidebar's wash's, which would grey a light one.
-        let see_through = if frosted && theme.is_light() {
-            1.0
-        } else {
-            SEE_THROUGH
-        };
-        let ground = motion::mix(base, text, tint).opacity(see_through);
-        let levels = ramp(base, accent, text, frost, theme.is_light());
-        let (far, share) = if theme.is_light() {
-            (gpui::white(), ABOVE_LIGHT)
-        } else {
-            (gpui::black(), ABOVE_DARK)
-        };
         Self {
-            ground,
-            panel: motion::mix(crate::sidebar::well(theme, base), far, share).opacity(see_through),
-            shadow: theme.is_light().then(|| gpui::black().opacity(SHADOW)),
-            levels,
-            accent,
-            hot: levels[4],
-            flash: white_hot(accent, text, FLASH, theme.is_light()),
-            text,
+            accent: fg(|t| t.agents_accent),
+            text: fg(|t| t.agents_text),
             dim: fg(|t| t.agents_dim),
             dimmer: fg(|t| t.agents_dimmer),
         }
     }
-
-    /// A cell at `level`, 0 (none) to 4.
-    fn level(&self, level: usize) -> Hsla {
-        self.levels[level.min(4)]
-    }
 }
 
-/// The accent `share` of the way towards the text, then towards white as far as it takes to stand
-/// [`HOT_STEP`] above the accent: the busiest level, and the sweep's light, which must not dim it.
-/// On a `light` theme (P5-175) the busiest level is the darkest: towards the dark text, then
-/// towards black as far as it takes to stand [`HOT_STEP`] below the accent.
-fn white_hot(accent: Hsla, text: Hsla, share: f32, light: bool) -> Hsla {
-    fn luminance(color: Hsla) -> f32 {
-        let c = gpui::Rgba::from(color);
-        let linear = |v: f32| {
-            if v <= 0.04045 {
-                v / 12.92
-            } else {
-                ((v + 0.055) / 1.055).powf(2.4)
-            }
-        };
-        0.2126 * linear(c.r) + 0.7152 * linear(c.g) + 0.0722 * linear(c.b)
-    }
-    let hot = motion::mix(accent, text, share);
-    let accent = luminance(accent) + 0.05;
-    let (far, bound) = if light {
-        (gpui::black(), accent / HOT_STEP - 0.05)
-    } else {
-        (gpui::white(), accent * HOT_STEP - 0.05)
-    };
-    let apart = |level: Hsla| {
-        if light {
-            luminance(level) <= bound
-        } else {
-            luminance(level) >= bound
-        }
-    };
-    let mut toward = 0.0;
-    let mut level = hot;
-    while !apart(level) && toward < 1.0 {
-        toward += 0.02;
-        level = motion::mix(hot, far, toward);
-    }
-    level
-}
-
-/// The five levels' colours: a day without commits a little lighter than the ground, so each day
-/// shows as a cell; then solid steps from the accent deep in the sidebar's colour `base`, through
-/// the accent, to the accent white-hot towards the `text`. Over the material (`frost`, its `lit`)
-/// the sidebar's colour is not what lies under a cell, so there the deep steps let the accent
-/// through over whatever does, which mixes it into that all the same. On a `light` theme the dark
-/// text makes the steps go darker instead, to the darkest at the busiest.
-fn ramp(base: Hsla, accent: Hsla, text: Hsla, frost: Option<f32>, light: bool) -> [Hsla; 5] {
-    let empty = match frost {
-        Some(lit) => text.opacity(lit * EMPTY_FROSTED),
-        None => motion::mix(base, text, EMPTY),
-    };
-    let deep = |share: f32| match frost {
-        Some(_) => accent.opacity(share),
-        None => motion::mix(base, accent, share),
-    };
-    [
-        empty,
-        deep(DEEP[0]),
-        deep(DEEP[1]),
-        accent,
-        white_hot(accent, text, HOT, light),
-    ]
-}
-
-/// The cells' sizes for this width and interface size.
-#[derive(Clone, Copy)]
-struct Sizes {
+/// The ridges' heights over the days shown, the furthest ridge first: each day's a share of the
+/// nearest one's highest. Worked out again only for other counts or another number of weeks.
+struct Land {
+    counts: Option<Rc<Counts>>,
     weeks: usize,
-    cell: f32,
-    gap: f32,
+    first: Day,
+    ridges: [Vec<f32>; 3],
 }
 
-impl Sizes {
-    fn step(&self) -> f32 {
-        self.cell + self.gap
+impl Land {
+    fn of(counts: Option<Rc<Counts>>, weeks: usize) -> Self {
+        let today = counts.as_ref().map_or_else(activity::today, |k| k.today);
+        let first = activity::first_day(today, weeks);
+        let days: Vec<f32> = (first..=today)
+            .map(|day| counts.as_ref().map_or(0.0, |k| k.commits(day) as f32))
+            .collect();
+        let mut ridges = REACH.map(|reach| smooth(&days, reach));
+        let top = ridges[2].iter().copied().fold(0.0, f32::max);
+        for (ridge, most) in ridges.iter_mut().zip(MOST) {
+            let own = ridge.iter().copied().fold(0.0, f32::max);
+            let share = if top > 0.0 {
+                (most / own).min(1.0 / top)
+            } else {
+                0.0
+            };
+            for height in ridge {
+                *height *= share;
+            }
+        }
+        Self {
+            counts,
+            weeks,
+            first,
+            ridges,
+        }
+    }
+
+    fn days(&self) -> usize {
+        self.ridges[0].len()
     }
 }
+
+/// Each of `days` averaged with those up to `reach` before and after it, the nearer the more.
+fn smooth(days: &[f32], reach: usize) -> Vec<f32> {
+    (0..days.len())
+        .map(|day| {
+            let from = day.saturating_sub(reach);
+            let near = days[from..].iter().take(day + reach + 1 - from);
+            let (sum, shares) = near.enumerate().fold((0.0, 0.0), |(sum, shares), (at, n)| {
+                let share = 1.0 - (from + at).abs_diff(day) as f32 / (reach + 1) as f32;
+                (sum + n * share, shares + share)
+            });
+            sum / shares
+        })
+        .collect()
+}
+
+/// How the ridges lie as they are drawn: how wide, how large, how low (0 to 1) and how far risen.
+#[derive(Clone, Copy, PartialEq)]
+struct Lie {
+    width: f32,
+    scale: f32,
+    low: f32,
+    rise: f32,
+}
+
+impl Lie {
+    /// How far from the top the `ridge` is where it is `height` high.
+    fn y(&self, ridge: usize, height: f32) -> f32 {
+        let [high, low] = RIDGES[ridge];
+        let ground = mix([high.0, low.0], self.low);
+        let rise = mix([high.1, low.1], self.low);
+        (ground - rise * height * self.rise) * self.scale
+    }
+}
+
+/// A pair of high and low, `low` of the way.
+fn mix([high, short]: [f32; 2], low: f32) -> f32 {
+    high + (short - high) * low
+}
+
+/// The ridges' slopes and lines as last drawn, and for what: kept while neither changes.
+type Drawn = Option<((Point<Pixels>, Lie), Vec<(Path<Pixels>, Path<Pixels>)>)>;
 
 pub struct ActivityView {
     poller: Poller,
@@ -263,31 +223,32 @@ pub struct ActivityView {
     counts: Option<Rc<Counts>>,
     theme: Rc<Theme>,
     colors: Colors,
-    frosted: bool,
     mono: Font,
     /// As the latest frame said: the window is active, an agent is working.
     active: bool,
     working: bool,
     width: f32,
+    footer: f32,
     weeks: usize,
     /// The agents' directories, from the sidebar's listing.
     cwds: Vec<String>,
+    /// Folded by a click: low whatever room there is.
     folded: bool,
+    /// Whether it is low, once the list has been laid out; and on its way there, 0 high, 1 low.
+    low: Option<bool>,
+    went: Tween,
+    /// The height the list and it, high, want, and what there is for them, as last laid out.
+    room: (f32, f32),
     hovered: Option<Day>,
-    /// When the cells began popping in: the first reading, or opening the panel again.
+    /// When the ridges began to rise: the first reading.
     shown_at: Option<Instant>,
-    /// The days whose commits rose at the latest refresh, and when.
-    rose: Option<(Instant, Vec<Day>)>,
-    /// The draw already asked for while the sweep runs, so each is asked for once.
-    wake: Option<Instant>,
+    land: Rc<Land>,
+    drawn: Rc<RefCell<Drawn>>,
+    /// Its top left corner in the window, as last laid out.
+    origin: Rc<Cell<Point<Pixels>>>,
 }
 
 impl ActivityView {
-    /// The panel's see-through ground, which the sidebar's footer under it takes too (P5-70b).
-    pub fn ground(&self) -> Hsla {
-        self.colors.ground
-    }
-
     /// `width` is the sidebar's; the repositories already listed are read at once.
     pub fn new(theme: Rc<Theme>, mono: Font, width: f32, cx: &mut Context<Self>) -> Self {
         cx.spawn(async move |this, cx| {
@@ -299,25 +260,29 @@ impl ActivityView {
             }
         })
         .detach();
+        let weeks = weeks(width, &UiFont::get(cx));
         let mut view = Self {
             poller: Poller::start("git".into(), activity::repos_path(), activity::EVERY),
             counts: None,
-            colors: Colors::of(&theme, false),
+            colors: Colors::of(&theme),
             theme,
-            frosted: false,
             mono,
             active: false,
             working: false,
             width,
-            weeks: 0,
+            footer: 0.0,
+            weeks,
             cwds: Vec::new(),
             folded: false,
+            low: None,
+            went: Tween::at(0.0),
+            room: (0.0, 0.0),
             hovered: None,
             shown_at: None,
-            rose: None,
-            wake: None,
+            land: Rc::new(Land::of(None, weeks)),
+            drawn: Rc::default(),
+            origin: Rc::default(),
         };
-        view.weeks = view.sizes(&UiFont::get(cx)).weeks;
         view.ask();
         view
     }
@@ -335,27 +300,65 @@ impl ActivityView {
         });
     }
 
-    /// Folded to one line, as the layout saved it.
+    /// Folded to be low, or not, as the layout saved it.
     pub fn set_folded(&mut self, folded: bool, cx: &mut Context<Self>) {
         if self.folded != folded {
             self.folded = folded;
+            // There at once, when the list is next laid out.
+            self.low = None;
+            self.went = Tween::at(if folded { 1.0 } else { 0.0 });
             cx.notify();
         }
     }
 
-    /// Folded to one line.
-    pub fn folded(&self) -> bool {
-        self.folded
+    /// The list above it is laid out, `list` high as a whole, with `room` for both: whether it goes
+    /// low or high, at once the first time.
+    pub fn fit(&mut self, list: f32, room: f32, cx: &mut Context<Self>) {
+        self.room = (list + height(&UiFont::get(cx), false), room);
+        let low = goes_low(self.low, self.folded, self.room);
+        if self.low.is_none() {
+            self.low = Some(low);
+            self.went = Tween::at(if low { 1.0 } else { 0.0 });
+            cx.notify();
+        } else {
+            self.turn(low, cx);
+        }
+    }
+
+    fn turn(&mut self, low: bool, cx: &mut Context<Self>) {
+        if self.low == Some(low) {
+            return;
+        }
+        self.low = Some(low);
+        self.hovered = None;
+        let to = if low { 1.0 } else { 0.0 };
+        if reduce_motion::on() {
+            self.went = Tween::at(to);
+        } else {
+            let curve = crate::view::tween::POP_CURVE;
+            self.went.go(to, Instant::now(), TURN, curve);
+        }
+        cx.notify();
+    }
+
+    /// A click on its words: low from high, whatever room there is, and from low as high as there
+    /// is room for.
+    fn toggle(&mut self, cx: &mut Context<Self>) {
+        let folded = self.low != Some(true);
+        if self.folded != folded {
+            self.folded = folded;
+            cx.emit(Folded(folded));
+        }
+        self.turn(goes_low(Some(false), folded, self.room), cx);
     }
 
     /// The sidebar's latest: asks for the weeks that fit, redraws only when something here
     /// changed.
     pub fn frame(&mut self, frame: Frame, cx: &mut Context<Self>) {
         let mut changed = false;
-        if !Rc::ptr_eq(&frame.theme, &self.theme) || frame.frosted != self.frosted {
-            self.colors = Colors::of(&frame.theme, frame.frosted);
+        if !Rc::ptr_eq(&frame.theme, &self.theme) {
+            self.colors = Colors::of(&frame.theme);
             self.theme = frame.theme;
-            self.frosted = frame.frosted;
             changed = true;
         }
         if (frame.active, frame.working) != (self.active, self.working) {
@@ -366,13 +369,14 @@ impl ActivityView {
             self.mono = frame.mono;
             changed = true;
         }
-        if frame.width != self.width {
-            self.width = frame.width;
+        if (frame.width, frame.footer) != (self.width, self.footer) {
+            (self.width, self.footer) = (frame.width, frame.footer);
             changed = true;
         }
-        let weeks = self.sizes(&UiFont::get(cx)).weeks;
+        let weeks = weeks(self.width, &UiFont::get(cx));
         if weeks != self.weeks {
             self.weeks = weeks;
+            self.hovered = None;
             self.ask();
             changed = true;
         }
@@ -389,538 +393,415 @@ impl ActivityView {
         if self.counts.as_deref() == Some(&counts) {
             return;
         }
-        let now = Instant::now();
-        match &self.counts {
-            // Days already read whose commits rose since swell once.
-            Some(old) => {
-                let rose: Vec<Day> = counts
-                    .days
-                    .keys()
-                    .copied()
-                    .filter(|&day| {
-                        day >= old.first
-                            && day <= old.today
-                            && counts.commits(day) > old.commits(day)
-                    })
-                    .collect();
-                if !rose.is_empty() {
-                    self.rose = Some((now, rose));
-                }
-            }
-            None => self.shown_at = Some(now),
+        if self.counts.is_none() {
+            self.shown_at = Some(Instant::now());
         }
         self.counts = Some(Rc::new(counts));
         cx.notify();
     }
 
-    fn toggle(&mut self, cx: &mut Context<Self>) {
-        self.folded = !self.folded;
-        self.hovered = None;
-        if !self.folded && self.counts.is_some() {
-            // Opened again: the cells pop in again.
-            self.shown_at = Some(Instant::now());
-        }
-        cx.emit(Folded(self.folded));
-        cx.notify();
-    }
-
-    fn hover(&mut self, day: Day, hovered: bool, cx: &mut Context<Self>) {
-        let now = if hovered {
-            Some(day)
-        } else if self.hovered == Some(day) {
-            None
-        } else {
-            return;
-        };
-        if now != self.hovered {
-            self.hovered = now;
+    fn hover(&mut self, day: Option<Day>, cx: &mut Context<Self>) {
+        if self.hovered != day {
+            self.hovered = day;
             cx.notify();
         }
     }
 
-    /// Draws again at `at` for the sweep, unless a draw before then is already coming.
-    fn wake(&mut self, at: Instant, now: Instant, cx: &mut Context<Self>) {
-        if self.wake.is_some_and(|wake| wake > now && wake <= at) {
-            return;
-        }
-        self.wake = Some(at);
-        cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(at - now).await;
-            this.update(cx, |view, cx| {
-                // One asked for since, sooner, takes over from this one.
-                if view.wake == Some(at) {
-                    view.wake = None;
-                    cx.notify();
-                }
-            })
-            .ok();
-        })
-        .detach();
-    }
-
-    /// The room inside the panel.
-    fn inner(&self, ui: &UiFont) -> f32 {
-        inner(self.width, ui)
-    }
-
-    /// Whether the header and foot have room for all their words, or keep to the numbers.
-    fn roomy(&self, ui: &UiFont) -> bool {
-        self.inner(ui) >= ui.scale(ROOMY)
-    }
-
-    fn sizes(&self, ui: &UiFont) -> Sizes {
-        sizes(self.width, ui)
-    }
-
-    /// The header: `Activity`, then the commits and weeks shown, or why there are none.
-    /// `total` is the count shown now, counting up as the cells pop in, and the whole count.
-    fn head(
-        &self,
-        ui: &UiFont,
-        total: Option<(u32, u32)>,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
+    /// High: how many commits, large, then in how many weeks and the streak; or the hovered day's,
+    /// its date, its repositories and the tasks wrapped up. `total` is the count shown now,
+    /// counting up as the ridges rise.
+    fn high_words(&self, ui: &UiFont, total: u32, counts: &Counts) -> Vec<Div> {
         let c = self.colors;
-        let summary = match total {
-            None => div(),
-            Some((_, 0)) => div().text_color(c.dim).child("No activity yet"),
-            Some((total, _)) => div()
-                .flex()
-                .items_baseline()
-                .text_color(c.dim)
-                .child(
-                    div()
-                        .font(self.mono.clone())
-                        .text_color(c.text)
-                        .child(thousands(total)),
-                )
-                .child(format!(" {}", plural(total, "commit")))
-                .when(self.roomy(ui), |line| {
-                    line.child(format!(" · {} weeks", self.weeks))
-                }),
+        let large = |n: u32| {
+            div()
+                .text_size(ui.px(TOTAL_SIZE))
+                .line_height(relative(TOTAL_LINE))
+                .font_weight(FontWeight::LIGHT)
+                .font_features(crate::sidebar::tabular())
+                .text_color(c.text)
+                .child(thousands(n))
         };
-        header(ui, c)
-            .justify_between()
-            .gap(ui.px(8.0))
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle(cx)))
-            .child(summary.text_size(ui.px(SUM_SIZE)).whitespace_nowrap())
+        if let Some(day) = self.hovered {
+            let commits = counts.commits(day);
+            let mut words = vec![
+                large(commits),
+                div().child(format!(
+                    "{} on {}",
+                    plural(commits, "commit"),
+                    activity::label(day)
+                )),
+            ];
+            let repos = counts.repos_on(day);
+            if !repos.is_empty() {
+                words.push(self.repos(&repos, ui).text_color(c.dim));
+            }
+            let wrapped = counts.wrapped(day);
+            if wrapped > 0 {
+                words.push(self.wrapped(wrapped, ui).text_color(c.dim));
+            }
+            return words;
+        }
+        if counts.total(self.land.first) == 0 {
+            return vec![div().child("No activity yet")];
+        }
+        let weeks = format!(
+            "{} in {} {}",
+            plural(total, "commit"),
+            self.weeks,
+            plural(self.weeks as u32, "week")
+        );
+        let streak = counts.streak();
+        let mut words = vec![large(total)];
+        if streak == 0 {
+            words.push(div().child(weeks));
+        } else if self.width - 2.0 * WORDS_X >= ui.scale(ROOMY) {
+            words.push(div().child(format!("{weeks} · {streak}-day streak")));
+        } else {
+            words.push(div().child(weeks));
+            words.push(div().child(format!("{streak}-day streak")));
+        }
+        words
     }
 
-    /// Folded: one line, `Activity · 29 today · 12-day streak`, and the last seven days' cells when
-    /// there is room.
-    fn folded_line(&self, ui: &UiFont, cx: &mut Context<Self>) -> Stateful<Div> {
-        let c = self.colors;
-        let words = match &self.counts {
-            None => div(),
-            Some(k) if k.total(k.first) == 0 => div().child("· No activity yet"),
-            Some(k) => {
-                let streak = k.streak();
+    /// Low: `29 today · 135-day streak`.
+    fn low_words(&self, counts: &Counts) -> Div {
+        if counts.total(counts.first) == 0 {
+            return div().child("No activity yet");
+        }
+        let streak = counts.streak();
+        div()
+            .flex()
+            .items_baseline()
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(self.colors.text)
+                    .child(thousands(counts.commits(counts.today))),
+            )
+            .child(" today")
+            .when(streak > 0, |line| {
+                line.child(format!(" · {streak}-day streak"))
+            })
+    }
+
+    /// A day's repositories with their commits, the busiest first.
+    fn repos(&self, repos: &[(&str, u32)], ui: &UiFont) -> Div {
+        div().flex().items_baseline().gap(ui.px(8.0)).children(
+            (activity::grouped(repos, NAMED).into_iter()).map(|(name, n)| {
                 div()
                     .flex()
                     .items_baseline()
-                    .child("· ")
-                    .child(
-                        div()
-                            .font(self.mono.clone())
-                            .text_color(c.text)
-                            .child(k.commits(k.today).to_string()),
-                    )
-                    .child(" today")
-                    .when(streak > 0 && self.roomy(ui), |line| {
-                        line.child(" · ")
-                            .child(
-                                div()
-                                    .font(self.mono.clone())
-                                    .text_color(c.text)
-                                    .child(streak.to_string()),
-                            )
-                            .child("-day streak")
-                    })
-            }
-        };
-        let week = self
-            .counts
-            .as_ref()
-            .filter(|_| self.inner(ui) + 2.0 * ui.scale(PAD_X) >= ui.scale(MINI_FROM))
-            .map(|k| {
-                let first = k.today - 6;
-                let busiest = k.busiest(activity::first_day(k.today, self.weeks));
-                div()
-                    .flex_shrink_0()
-                    .self_center()
-                    .flex()
-                    .gap(ui.px(2.0))
-                    .children((first..first + 7).map(|day| {
-                        let cell = div()
-                            .size(ui.px(MINI))
-                            .rounded(ui.px(MINI * CELL_ROUND))
-                            .bg(c.level(activity::level(k.commits(day), busiest)));
-                        if day == k.today {
-                            cell.shadow(vec![ring(c.accent, ui.scale(1.0))])
-                        } else {
-                            cell
-                        }
-                    }))
-            });
-        header(ui, c)
-            .gap(ui.px(6.0))
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle(cx)))
-            .child(
-                words
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_size(ui.px(SUM_SIZE))
-                    .text_color(c.dim),
-            )
-            .children(week)
+                    .gap(ui.px(4.0))
+                    .child(name.unwrap_or("others").to_owned())
+                    .child(self.number(n))
+            }),
+        )
     }
 
-    /// One day's cell: `col` weeks in, `row` days into its week. `sweep` is how long since the
-    /// sweeps began, while they run.
-    #[allow(clippy::too_many_arguments)]
-    fn cell(
-        &self,
-        counts: Option<&Counts>,
-        day: Day,
-        (col, row): (usize, usize),
-        sizes: Sizes,
-        (today, busiest): (Day, u32),
-        (now, still, glowing, sweep): (Instant, bool, bool, Option<Duration>),
-        ui: &UiFont,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let c = self.colors;
-        let slot = div()
-            .id(("activity-day", day as u64))
-            .flex_shrink_0()
-            .size(px(sizes.cell))
-            .relative()
+    /// How many tasks were wrapped up on a day.
+    fn wrapped(&self, wrapped: u32, ui: &UiFont) -> Div {
+        div()
             .flex()
-            .items_center()
-            .justify_center();
-        if day > today {
-            return slot.into_any_element();
-        }
-        let commits = counts.map_or(0, |k| k.commits(day));
-        let level = activity::level(commits, busiest);
-        let (mut scale, opacity) = match self.shown_at {
-            _ if still => (1.0, 1.0),
-            None => motion::cell_in(None),
-            Some(at) => {
-                let turn = at + motion::CELL_STAGGER * (col + row) as u32;
-                motion::cell_in(now.checked_duration_since(turn))
-            }
-        };
-        if !still
-            && let Some((at, days)) = &self.rose
-            && days.contains(&day)
-        {
-            scale *= motion::bump(now - *at);
-        }
-        let size = sizes.cell * scale;
-        let hovered = self.hovered == Some(day);
-        // A day with commits lights up as the sweep passes, but today breathes.
-        let lit = match sweep {
-            Some(since) if level > 0 && day != today => motion::sweep(since, col + row),
-            _ => 0.0,
-        };
-        let color = motion::mix(c.level(level), c.flash, SWEEP_LIFT * lit);
-        let edge = hovered.then(|| ring(c.text.opacity(0.85), ui.scale(1.0)));
-        let inner = div()
-            .size(px(size))
-            .rounded(px(size * CELL_ROUND))
-            .bg(Hsla {
-                a: color.a * opacity,
-                ..color
-            })
-            .shadow(edge.into_iter().collect());
-        // Today's ring, a little apart from the cell: laid first, under the cell.
-        let halo = (day == today && opacity >= 1.0).then(|| {
-            let reach = ui.scale(HALO_GAP + HALO_WIDTH);
-            let ring = div()
-                .absolute()
-                .top(px(-reach))
-                .left(px(-reach))
-                .size(px(sizes.cell + 2.0 * reach))
-                .rounded(px(sizes.cell * CELL_ROUND + reach))
-                .border(ui.px(HALO_WIDTH));
-            let hot = c.hot;
-            if glowing {
-                ring.with_animation(
-                    "activity-today",
-                    Animation::new(motion::GLOW)
-                        .repeat()
-                        .with_max_fps(BREATH_FPS),
-                    move |ring, t| halo(ring, hot, motion::glow(t)),
-                )
-                .into_any_element()
-            } else {
-                halo(ring, hot, STILL).into_any_element()
-            }
-        });
-        let card = (hovered && counts.is_some()).then(|| {
-            div()
-                .absolute()
-                .top_0()
-                .left(px(sizes.cell / 2.0))
-                .size(px(0.0))
-                .child(deferred(
-                    anchored()
-                        .anchor(Anchor::BottomCenter)
-                        .offset(point(px(0.0), -ui.px(CARD_LIFT)))
-                        .snap_to_window_with_margin(px(8.0))
-                        .child(self.card(counts.expect("read"), day, ui)),
-                ))
-        });
-        let on_hover =
-            cx.listener(move |this, hovered: &bool, _, cx| this.hover(day, *hovered, cx));
-        slot.on_hover(on_hover)
-            .children(halo)
-            .child(inner)
-            .children(card)
-            .into_any_element()
+            .items_baseline()
+            .gap(ui.px(5.0))
+            .child(
+                div()
+                    .size(ui.px(6.0))
+                    .rounded_full()
+                    .bg(self.colors.accent)
+                    .flex_shrink_0(),
+            )
+            .child(self.number(wrapped))
+            .child(format!("{} wrapped up", plural(wrapped, "task")))
     }
 
-    /// A day's card: its date and commits, its busiest repositories, and the tasks wrapped up.
+    fn number(&self, n: u32) -> Div {
+        div()
+            .font(self.mono.clone())
+            .text_color(self.colors.text)
+            .child(n.to_string())
+    }
+
+    /// A day's card, while it is low: its date and commits, its busiest repositories, and the
+    /// tasks wrapped up.
     fn card(&self, counts: &Counts, day: Day, ui: &UiFont) -> Div {
         let c = self.colors;
         let commits = counts.commits(day);
-        let number = |n: u32| {
-            div()
-                .font(self.mono.clone())
-                .text_color(c.text)
-                .child(n.to_string())
-        };
         let repos = counts.repos_on(day);
-        let repos = activity::grouped(&repos, NAMED);
         let wrapped = counts.wrapped(day);
-        let line = || div().flex().items_baseline().text_color(c.dim);
         popover::panel(&self.theme, ui)
             .px(ui.px(9.0))
             .py(ui.px(6.0))
             .gap(ui.px(2.0))
             .text_size(ui.px(SUM_SIZE))
+            .text_color(c.dim)
             .child(
-                line()
+                div()
+                    .flex()
+                    .items_baseline()
                     .child(div().text_color(c.text).child(activity::label(day)))
                     .child(" · ")
-                    .child(number(commits))
+                    .child(self.number(commits))
                     .child(format!(" {}", plural(commits, "commit"))),
             )
-            .when(!repos.is_empty(), |card| {
-                card.child(
-                    line()
-                        .gap(ui.px(8.0))
-                        .children(repos.into_iter().map(|(name, n)| {
-                            div()
-                                .flex()
-                                .items_baseline()
-                                .gap(ui.px(4.0))
-                                .child(name.unwrap_or("others").to_owned())
-                                .child(number(n))
-                        })),
-                )
-            })
-            .when(wrapped > 0, |card| {
-                card.child(
-                    line()
-                        .gap(ui.px(5.0))
-                        .child(
-                            div()
-                                .size(ui.px(6.0))
-                                .rounded_full()
-                                .bg(c.accent)
-                                .flex_shrink_0(),
-                        )
-                        .child(number(wrapped))
-                        .child(format!(
-                            "{} wrapped up",
-                            if wrapped == 1 { "task" } else { "tasks" }
-                        )),
-                )
-            })
+            .when(!repos.is_empty(), |card| card.child(self.repos(&repos, ui)))
+            .when(wrapped > 0, |card| card.child(self.wrapped(wrapped, ui)))
+    }
+
+    /// The three ridges, from edge to edge and down to the sidebar's foot.
+    fn ridges(&self, lie: Lie) -> impl IntoElement {
+        let (land, drawn) = (self.land.clone(), self.drawn.clone());
+        let origin = self.origin.clone();
+        let accent = self.colors.accent;
+        canvas(
+            move |bounds, _, _| origin.set(bounds.origin),
+            move |bounds, _, window, _| {
+                let key = (bounds.origin, lie);
+                let mut drawn = drawn.borrow_mut();
+                if drawn.as_ref().is_none_or(|(of, _)| *of != key) {
+                    let foot = bounds.size.height;
+                    let paths = (0..RIDGES.len())
+                        .filter_map(|ridge| outline(&land.ridges[ridge], ridge, lie, key.0, foot));
+                    *drawn = Some((key, paths.collect()));
+                }
+                let paths = drawn.iter().flat_map(|(_, paths)| paths);
+                for ((slope, line), (shown, (top, foot))) in
+                    paths.zip(LINES.into_iter().zip(SLOPES))
+                {
+                    window.paint_path(slope.clone(), fade(accent, top, foot));
+                    window.paint_path(line.clone(), accent.opacity(shown));
+                }
+            },
+        )
+        .size_full()
+    }
+
+    /// Today's dot on the nearest ridge, with its ring, breathing or still.
+    fn today(&self, lie: Lie, ui: &UiFont, breathing: bool) -> Div {
+        let text = self.colors.text;
+        // As high as the ridge is there, between two days.
+        let ridge = &self.land.ridges[2];
+        let days = ridge.len() as f32;
+        let at = (days * (1.0 - ui.scale(TODAY_X) / lie.width) - 0.5).clamp(0.0, days - 1.0);
+        let (before, part) = (at as usize, at.fract());
+        let height = mix([ridge[before], ridge[at.ceil() as usize]], part);
+        let round = |size: f32| {
+            div()
+                .absolute()
+                .right(px(ui.scale(TODAY_X - size / 2.0)))
+                .top(px(lie.y(2, height) - ui.scale(size / 2.0)))
+                .size(ui.px(size))
+                .rounded_full()
+        };
+        let ring = round(TODAY + 2.0 * (HALO_GAP + HALO_WIDTH)).border(ui.px(HALO_WIDTH));
+        let ring = if breathing {
+            ring.with_animation(
+                "activity-today",
+                Animation::new(motion::GLOW)
+                    .repeat()
+                    .with_max_fps(BREATH_FPS),
+                move |ring, t| halo(ring, text, motion::glow(t)),
+            )
+            .into_any_element()
+        } else {
+            halo(ring, text, STILL).into_any_element()
+        };
+        div()
+            .absolute()
+            .inset_0()
+            .child(ring)
+            .child(round(TODAY).bg(text))
     }
 }
 
 impl Render for ActivityView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div().flex().flex_col().child(self.panel(window, cx))
+        let ui = UiFont::get(cx);
+        let c = self.colors;
+        let (still, now) = (reduce_motion::on(), Instant::now());
+        if self.land.weeks != self.weeks || !same(&self.land.counts, &self.counts) {
+            self.land = Rc::new(Land::of(self.counts.clone(), self.weeks));
+            self.drawn.take();
+        }
+        // Risen from flat ground, the total counting up on the same curve; flat until read.
+        let rise = match self.shown_at {
+            None => 0.0,
+            Some(_) if still => 1.0,
+            Some(at) => motion::rise(now - at),
+        };
+        let rising = self.shown_at.is_some() && rise < 1.0;
+        if rising || self.went.moving(now) {
+            window.request_animation_frame();
+        }
+        let low = self.went.value(now);
+        let lie = Lie {
+            width: self.width,
+            scale: ui.scale(1.0),
+            low,
+            rise,
+        };
+        let high = ui.scale(mix(HEIGHT, low));
+        let breathing = breathes(self.active, self.working, still) && self.shown_at.is_some();
+
+        let counts = self.counts.clone();
+        // On its way the words of one shape fade out before the other's fade in.
+        let words = counts.as_deref().map(|counts| {
+            let total = (counts.total(self.land.first) as f32 * rise).round() as u32;
+            let (words, shown) = if low < 0.5 {
+                (self.high_words(&ui, total, counts), 1.0 - 2.0 * low)
+            } else {
+                (vec![self.low_words(counts)], 2.0 * low - 1.0)
+            };
+            words_block(&ui, c)
+                .top(ui.px(mix(WORDS_Y, low)))
+                .opacity(shown)
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle(cx)))
+                .children(words.into_iter().map(|line| {
+                    line.whitespace_nowrap()
+                        .overflow_hidden()
+                        .font_features(crate::sidebar::tabular())
+                }))
+        });
+        let day = self.hovered.zip(counts.as_deref()).map(|(day, counts)| {
+            let days = self.land.days() as f32;
+            let x = ((day - self.land.first) as f32 + 0.5) / days * self.width;
+            let card = (low >= 0.5).then(|| {
+                deferred(
+                    anchored()
+                        .anchor(Anchor::BottomCenter)
+                        .offset(point(px(0.0), -ui.px(CARD_LIFT)))
+                        .snap_to_window_with_margin(px(8.0))
+                        .child(self.card(counts, day, &ui)),
+                )
+            });
+            div()
+                .absolute()
+                .left(px(x - 0.5))
+                .top_0()
+                .bottom_0()
+                .w(px(1.0))
+                .child(
+                    div()
+                        .absolute()
+                        .top(ui.px(mix(DAY_LINE_Y, low)))
+                        .bottom(px(-self.footer))
+                        .w(px(1.0))
+                        .bg(c.text.opacity(DAY_LINE)),
+                )
+                .children(card)
+        });
+        // The pointer over the ridges is over a day, behind the footer too; over the words, or the
+        // footer's button in its corner, over none.
+        let sky = ui.scale(mix(SKY, low));
+        let over = cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
+            let at = event.position - this.origin.get();
+            let (x, y) = (f32::from(at.x), f32::from(at.y));
+            let button = y > high && x < this.footer;
+            let read = this.counts.is_some() && y >= sky && !button;
+            let day = day_at(x, this.width, this.land.days());
+            this.hover(read.then(|| this.land.first + day as Day), cx);
+        });
+        div()
+            .relative()
+            .flex_shrink_0()
+            .w_full()
+            .h(px(high))
+            .line_height(relative(LINE))
+            .child(
+                div()
+                    .id("activity-land")
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .h(px(high + self.footer))
+                    .on_mouse_move(over)
+                    .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                        if !hovered {
+                            this.hover(None, cx);
+                        }
+                    }))
+                    .child(self.ridges(lie)),
+            )
+            .children(day)
+            .child(self.today(lie, &ui, breathing))
+            .children(words)
     }
 }
 
-impl ActivityView {
-    /// The panel, over the list's end: the mouse does not reach the cards under it.
-    fn panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
-        let ui = UiFont::get(cx);
-        let c = self.colors;
-        let panel = div()
-            .id("activity")
-            .occlude()
-            .flex_shrink_0()
-            .mx(px(MARGIN_X))
-            .line_height(relative(LINE))
-            .rounded(ui.px(RADIUS))
-            .bg(c.panel)
-            .when_some(c.shadow, |panel, color| {
-                panel.shadow(vec![BoxShadow {
-                    color,
-                    offset: point(px(0.0), px(1.0)),
-                    blur_radius: ui.px(10.0),
-                    spread_radius: px(0.0),
-                    inset: false,
-                }])
-            })
-            .flex()
-            .flex_col()
-            .px(ui.px(PAD_X));
-        if self.folded {
-            return panel.py(ui.px(FOLDED_Y)).child(self.folded_line(&ui, cx));
+/// A ridge's slope, filled down to `foot`, and the line along its top, with `origin` its corner:
+/// a point every other day, today's the last, the curve through each as steep as from the one
+/// before it to the one after, but never over the highest the ridge may come.
+fn outline(
+    heights: &[f32],
+    ridge: usize,
+    lie: Lie,
+    origin: Point<Pixels>,
+    foot: Pixels,
+) -> Option<(Path<Pixels>, Path<Pixels>)> {
+    let last = heights.len().checked_sub(1)?;
+    let at = |x: f32, height: f32| origin + point(px(x), px(lie.y(ridge, height)));
+    let mut points = vec![at(0.0, heights[last % 2])];
+    points.extend((last % 2..=last).step_by(2).map(|day| {
+        let x = (day as f32 + 0.5) / heights.len() as f32 * lie.width;
+        at(x, heights[day])
+    }));
+    points.push(at(lie.width, heights[last]));
+    let top = at(0.0, MOST[ridge]).y;
+    let under = |by: Point<Pixels>| point(by.x, by.y.max(top));
+    let along = |path: &mut PathBuilder| {
+        path.move_to(points[0]);
+        for next in 1..points.len() {
+            let (from, to) = (points[next - 1], points[next]);
+            let before = points[next.saturating_sub(2)];
+            let after = points[(next + 1).min(points.len() - 1)];
+            let (leaves, comes) = (from + (to - before) / 6.0, to - (after - from) / 6.0);
+            path.cubic_bezier_to(to, under(leaves), under(comes));
         }
-        let still = reduce_motion::on();
-        let now = Instant::now();
-        let sizes = self.sizes(&ui);
-        let today = self
-            .counts
-            .as_ref()
-            .map_or_else(activity::today, |k| k.today);
-        let first = activity::first_day(today, sizes.weeks);
-        let counts = self.counts.clone();
-        let busiest = counts.as_ref().map_or(0, |k| k.busiest(first));
-        // The cells pop in, then today's starts breathing; a risen cell swells.
-        let popped = self
-            .shown_at
-            .map(|at| at + motion::CELL_STAGGER * (sizes.weeks + 6) as u32 + motion::CELL_IN);
-        let popping = !still && popped.is_some_and(|end| now < end);
-        let swelling = !still
-            && self
-                .rose
-                .as_ref()
-                .is_some_and(|(at, _)| now < *at + motion::BUMP);
-        if !swelling {
-            self.rose = None;
-        }
-        if popping || swelling {
-            window.request_animation_frame();
-        }
-        let glowing =
-            breathes(self.active, self.working, still) && !popping && self.shown_at.is_some();
-        // In front, a sweep crosses the grid every few seconds from when the cells have popped in,
-        // drawn as it goes and not again until the next; unlike the breath it needs no agent working.
-        let sweep = popped
-            .filter(|_| sweeps(self.active, still) && !popping && self.shown_at.is_some())
-            .map(|end| now.saturating_duration_since(end));
-        if let Some(since) = sweep {
-            let frame = Duration::from_secs_f32(1.0 / SWEEP_FPS);
-            let wait = motion::sweep_wake(since, sizes.weeks + 6, frame);
-            self.wake(now + wait, now, cx);
-        }
-        // The total counts up as the cells pop in, on their curve.
-        let total = counts.as_ref().map(|k| {
-            let total = k.total(first);
-            let shown = match (self.shown_at, popped) {
-                (Some(at), Some(end)) if popping => {
-                    let t = (now - at).as_secs_f32() / (end - at).as_secs_f32();
-                    let (_, eased) = motion::cell_in(Some(motion::CELL_IN.mul_f32(t)));
-                    (total as f32 * eased).round() as u32
-                }
-                _ => total,
-            };
-            (shown, total)
-        });
+    };
+    let mut slope = PathBuilder::fill();
+    along(&mut slope);
+    slope.line_to(origin + point(px(lie.width), foot));
+    slope.line_to(origin + point(px(0.0), foot));
+    slope.close();
+    let mut line = PathBuilder::stroke(px(1.0));
+    along(&mut line);
+    Some((slope.build().ok()?, line.build().ok()?))
+}
 
-        let months = div()
-            .relative()
-            .h(ui.px(MONTHS_HEIGHT))
-            .text_size(ui.px(SMALL_SIZE))
-            .text_color(c.dimmer)
-            .whitespace_nowrap()
-            .children(
-                activity::months(first, sizes.weeks)
-                    .into_iter()
-                    .map(|(col, name)| {
-                        div()
-                            .absolute()
-                            .top_0()
-                            .left(px(col as f32 * sizes.step()))
-                            .child(name)
-                    }),
-            );
-        let mut grid = div().flex().gap(px(sizes.gap));
-        for col in 0..sizes.weeks {
-            let mut column = div().flex().flex_col().gap(px(sizes.gap));
-            for row in 0..7 {
-                let day = first + (col * 7 + row) as i64;
-                column = column.child(self.cell(
-                    counts.as_deref(),
-                    day,
-                    (col, row),
-                    sizes,
-                    (today, busiest),
-                    (now, still, glowing, sweep),
-                    &ui,
-                    cx,
-                ));
-            }
-            grid = grid.child(column);
-        }
-        let streak = counts.as_deref().map_or(0, Counts::streak);
-        let roomy = self.roomy(&ui);
-        let foot = div()
-            .h(px(line(&ui, SMALL_SIZE)))
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(ui.px(8.0))
-            .text_size(ui.px(SMALL_SIZE))
-            .text_color(c.dimmer)
-            .whitespace_nowrap()
-            .child(if streak > 0 {
-                div()
-                    .flex()
-                    .items_baseline()
-                    .child(
-                        div()
-                            .font(self.mono.clone())
-                            .text_color(c.dim)
-                            .child(streak.to_string()),
-                    )
-                    .child("-day streak")
-            } else {
-                div().child(if counts.is_some() {
-                    "No streak yet"
-                } else {
-                    ""
-                })
-            })
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(ui.px(3.0))
-                    .when(roomy, |legend| {
-                        legend.child(div().mr(ui.px(2.0)).child("Less"))
-                    })
-                    .children((0..5).map(|level| {
-                        div()
-                            .size(ui.px(SWATCH))
-                            .rounded(ui.px(SWATCH * CELL_ROUND))
-                            .bg(c.level(level))
-                    }))
-                    .when(roomy, |legend| {
-                        legend.child(div().ml(ui.px(2.0)).child("More"))
-                    }),
-            );
-        panel
-            .pt(ui.px(PAD_TOP))
-            .pb(ui.px(PAD_BOTTOM))
-            .gap(ui.px(ROW_GAP))
-            .child(self.head(&ui, total, cx))
-            .child(months)
-            .child(grid)
-            .child(foot)
+/// A slope's colour: this much of the accent at its top, and at the foot.
+fn fade(accent: Hsla, top: f32, foot: f32) -> Background {
+    linear_gradient(
+        180.0,
+        linear_color_stop(accent.opacity(top), 0.0),
+        linear_color_stop(accent.opacity(foot), 1.0),
+    )
+}
+
+/// Both the same reading, or none.
+fn same(a: &Option<Rc<Counts>>, b: &Option<Rc<Counts>>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => Rc::ptr_eq(a, b),
+        (None, None) => true,
+        _ => false,
     }
+}
+
+/// Whether it is low, having been so or not (`was`, none before the list is first laid out): once
+/// `folded`, or while `room`, what the list and it want and what there is, is short. Once low it
+/// goes high only with [`SLACK`] to spare, so a list about as high as there is room for does not
+/// send it back and forth.
+fn goes_low(was: Option<bool>, folded: bool, room: (f32, f32)) -> bool {
+    let (wants, room) = room;
+    let slack = if was == Some(true) { SLACK } else { 0.0 };
+    folded || wants + slack > room
+}
+
+/// The day under the pointer `x` from the left, of `days` that go from edge to edge of `width`:
+/// 0 the first.
+fn day_at(x: f32, width: f32, days: usize) -> usize {
+    let day = (x / width * days as f32).max(0.0) as usize;
+    day.min(days.saturating_sub(1))
 }
 
 /// Whether today's ring breathes: only while the window is the `active` one and an agent is
@@ -930,98 +811,38 @@ pub fn breathes(active: bool, working: bool, still: bool) -> bool {
     active && working && !still
 }
 
-/// Whether the sweep crosses the grid: whenever the window is the `active` one, busy agents or not
-/// (between sweeps it asks for no frames), and never with Reduce Motion on (`still`).
-pub fn sweeps(active: bool, still: bool) -> bool {
-    active && !still
-}
-
-/// The room inside the panel, at the sidebar's `width`.
-fn inner(width: f32, ui: &UiFont) -> f32 {
-    width - 2.0 * MARGIN_X - 2.0 * ui.scale(PAD_X)
-}
-
-/// As many weeks as fit, the cells grown a little to fill the width exactly.
-fn sizes(width: f32, ui: &UiFont) -> Sizes {
+/// As many weeks as fit, a column of cells each.
+fn weeks(width: f32, ui: &UiFont) -> usize {
     let (cell, gap) = (ui.scale(CELL), ui.scale(GAP));
-    let inner = inner(width, ui).max(cell);
-    let weeks = activity::weeks_for(inner, cell, gap);
-    Sizes {
-        weeks,
-        cell: ((inner + gap) / weeks as f32 - gap).min(cell * 1.25),
-        gap,
-    }
+    let inner = (width - 2.0 * SIDE - 2.0 * ui.scale(SIDE_PAD)).max(cell);
+    activity::weeks_for(inner, cell, gap)
 }
 
-/// A line of text `size` points high at the base interface size: GPUI rounds a line's height to
-/// whole points.
-fn line(ui: &UiFont, size: f32) -> f32 {
-    (LINE * ui.scale(size)).round()
+/// How high it is over the footer, `low` or high.
+pub fn height(ui: &UiFont, low: bool) -> f32 {
+    ui.scale(HEIGHT[usize::from(low)])
 }
 
-/// The panel's height at the sidebar's `width`: the sidebar keeps this much room, and a gap, at
-/// the end of the list it lies over (P5-70). Each row is drawn this high.
-pub fn height(width: f32, ui: &UiFont, folded: bool) -> f32 {
-    if folded {
-        return 2.0 * ui.scale(FOLDED_Y) + line(ui, SUM_SIZE);
-    }
-    let sizes = sizes(width, ui);
-    let grid = 7.0 * sizes.cell + 6.0 * sizes.gap;
-    ui.scale(PAD_TOP)
-        + line(ui, SUM_SIZE)
-        + ui.scale(MONTHS_HEIGHT)
-        + grid
-        + line(ui, SMALL_SIZE)
-        + 3.0 * ui.scale(ROW_GAP)
-        + ui.scale(PAD_BOTTOM)
-}
-
-/// Where the card's outer edge is, from the sidebar's left edge: its margin.
-pub fn card_left() -> f32 {
-    MARGIN_X
-}
-
-/// Where the card's words start (`Activity`, the summary), from the sidebar's left edge: past its
-/// margin and its side.
-pub fn text_left(ui: &UiFont) -> f32 {
-    MARGIN_X + ui.scale(PAD_X)
-}
-
-/// The clickable header row both shapes start with: `Activity`, brighter under the mouse.
-fn header(ui: &UiFont, c: Colors) -> Stateful<Div> {
+/// Its words, which a click takes low or high: brighter under the pointer.
+fn words_block(ui: &UiFont, c: Colors) -> Stateful<Div> {
     div()
         .id("activity-head")
-        .group("activity-head")
-        // As high as `height` counts it.
-        .h(px(line(ui, SUM_SIZE)))
+        .absolute()
+        .left(px(WORDS_X))
+        .max_w_full()
+        .pr(px(2.0 * WORDS_X))
         .flex()
-        .items_baseline()
+        .flex_col()
+        .gap(ui.px(WORDS_GAP))
+        .text_size(ui.px(SUM_SIZE))
+        .text_color(c.dimmer)
+        .hover(move |words| words.text_color(c.dim))
         .cursor_pointer()
-        .child(
-            div()
-                .flex_shrink_0()
-                .text_size(ui.px(LABEL_SIZE))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(c.dimmer)
-                .group_hover("activity-head", |s| s.text_color(c.dim))
-                .child("Activity"),
-        )
 }
 
-/// A thin ring around a cell.
-fn ring(color: Hsla, width: f32) -> BoxShadow {
-    BoxShadow {
-        color,
-        offset: point(px(0.0), px(0.0)),
-        blur_radius: px(0.0),
-        spread_radius: px(width),
-        inset: false,
-    }
-}
-
-/// Today's ring, white-hot (`hot`), `swell` (0 to 1) of the way through a breath: brighter.
-fn halo(ring: Div, hot: Hsla, swell: f32) -> Div {
-    ring.border_color(hot.opacity(HALO_FAINT + (1.0 - HALO_FAINT) * swell))
+/// Today's ring, `swell` (0 to 1) of the way through a breath: clearer.
+fn halo(ring: Div, color: Hsla, swell: f32) -> Div {
+    ring.border_color(color.opacity(HALO_FAINT + (HALO_FULL - HALO_FAINT) * swell))
 }
 
 /// `1,234`.
@@ -1049,6 +870,7 @@ fn plural(n: u32, word: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{activity::Tally, fonts::BASE_SIZE};
 
     #[test]
     fn numbers_read_as_written() {
@@ -1061,110 +883,128 @@ mod tests {
     }
 
     #[test]
-    fn each_level_is_a_step_further_than_the_last() {
-        // `top` laid over the opaque `under`.
-        fn over(top: Hsla, under: gpui::Rgba) -> gpui::Rgba {
-            let top = gpui::Rgba::from(top);
-            let at = |t: f32, u: f32| t * top.a + u * (1.0 - top.a);
-            gpui::Rgba {
-                r: at(top.r, under.r),
-                g: at(top.g, under.g),
-                b: at(top.b, under.b),
-                a: 1.0,
-            }
+    fn it_is_low_without_room_and_does_not_go_back_and_forth_at_the_edge() {
+        let room = 600.0;
+        // First laid out: high as soon as it fits.
+        assert!(!goes_low(None, false, (600.0, room)));
+        assert!(goes_low(None, false, (601.0, room)));
+        // The list growing and shrinking a little about the edge takes it low once.
+        let mut low = false;
+        let mut turns = 0;
+        for want in [598.0, 602.0, 599.0, 603.0, 590.0, 601.0, 580.0, 600.0] {
+            let goes = goes_low(Some(low), false, (want, room));
+            turns += usize::from(goes != low);
+            low = goes;
         }
-        fn luminance(c: gpui::Rgba) -> f32 {
-            let linear = |v: f32| {
-                if v <= 0.04045 {
-                    v / 12.92
-                } else {
-                    ((v + 0.055) / 1.055).powf(2.4)
-                }
-            };
-            0.2126 * linear(c.r) + 0.7152 * linear(c.g) + 0.0722 * linear(c.b)
-        }
-        for name in crate::preset::Preset::ALL.map(crate::preset::Preset::name) {
-            let theme = Theme::from_config(&crate::config::Config {
-                theme: Some(name.into()),
-                ..crate::config::Config::default()
-            })
-            .unwrap();
-            let base = hsla(theme.bg(|t| t.agents_bg), 1.0);
-            // Over the material: about the grey under a selected card, washed with the
-            // sidebar's colour as the column is; the material's light look on a light theme, as
-            // a screenshot shows it (P5-175).
-            let light = theme.is_light();
-            let material = if light { 0xe6e6e6 } else { 0x45494a };
-            let washed = motion::mix(gpui::rgb(material).into(), base, theme.frost().wash);
-            for (column, frosted) in [(base, false), (washed, true)] {
-                let c = Colors::of(&theme, frosted);
-                // See-through as it was, but whole over the material on a light theme.
-                let whole = frosted && light;
-                let alpha = if whole { 1.0 } else { SEE_THROUGH };
-                assert_eq!(c.panel.a, alpha, "{name}, frosted {frosted}");
-                let ground = over(c.panel, column.into());
-                // Over a workspace's ground it stands out as a layer on it: darker on a dark
-                // theme, lighter on a light one, where a faint shadow helps it (P5-227).
-                let list = over(
-                    crate::sidebar::well(&theme, gpui::transparent_black()),
-                    column.into(),
-                );
-                let sum = |c: gpui::Rgba| c.r + c.g + c.b;
-                let (under, panel) = (sum(list), sum(over(c.panel, list)));
-                if light {
-                    assert!(panel > under, "{name}, frosted {frosted}");
-                } else {
-                    assert!(panel < under * 0.85, "{name}, frosted {frosted}");
-                }
-                assert_eq!(c.shadow.is_some(), light, "{name}, frosted {frosted}");
-                // The panel's ground, then the five levels: a day without commits shows as a
-                // cell, and each level stands well apart from the one below, brighter on a dark
-                // theme, darker on a light one.
-                let lum: Vec<f32> = std::iter::once(ground)
-                    .chain(c.levels.iter().map(|&level| over(level, ground)))
-                    .map(luminance)
-                    .collect();
-                let steps: Vec<f32> = lum
-                    .windows(2)
-                    .map(|pair| {
-                        let (from, to) = if light {
-                            (pair[1], pair[0])
-                        } else {
-                            (pair[0], pair[1])
-                        };
-                        (to + 0.05) / (from + 0.05)
-                    })
-                    .collect();
-                assert!(
-                    steps.iter().all(|&step| step >= 1.15),
-                    "{name}, frosted {frosted}: {steps:.2?}"
-                );
-            }
+        assert_eq!((low, turns), (true, 1));
+        // With room to spare it goes high again, and stays till there is none.
+        assert!(!goes_low(Some(true), false, (room - SLACK, room)));
+        assert!(!goes_low(Some(false), false, (room, room)));
+    }
+
+    #[test]
+    fn folded_it_stays_low_whatever_room_there_is() {
+        for was in [None, Some(false), Some(true)] {
+            assert!(goes_low(was, true, (200.0, 2000.0)));
         }
     }
 
     #[test]
-    fn white_hot_goes_towards_white_only_where_the_text_is_too_dim() {
-        let colors = |name: &str| {
-            let theme = Theme::from_config(&crate::config::Config {
-                theme: Some(name.into()),
-                ..crate::config::Config::default()
-            })
-            .unwrap();
-            Colors::of(&theme, false)
-        };
-        // Dune, Tide and Lagoon keep the accent mixed towards the text, the sweep's light too.
-        for name in ["dune", "tide", "lagoon"] {
-            let c = colors(name);
-            assert_eq!(c.hot, motion::mix(c.accent, c.text, HOT), "{name}");
-            assert_eq!(c.flash, motion::mix(c.accent, c.text, FLASH), "{name}");
+    fn the_pointer_is_over_the_day_that_far_across() {
+        // The narrowest sidebar, twelve weeks and a day; a wide one.
+        for (width, days) in [(220.0, 85), (560.0, 260)] {
+            assert_eq!(day_at(0.0, width, days), 0);
+            assert_eq!(day_at(width - 0.5, width, days), days - 1);
+            assert_eq!(day_at(width / 2.0, width, days), days / 2);
+            // Past either edge, the day at it.
+            assert_eq!(day_at(-3.0, width, days), 0);
+            assert_eq!(day_at(width + 3.0, width, days), days - 1);
+            // In the middle of each day's share of the width, that day.
+            for day in 0..days {
+                let x = (day as f32 + 0.5) / days as f32 * width;
+                assert_eq!(day_at(x, width, days), day);
+            }
         }
-        // Kanagawa's text is hardly brighter than its accent: the busiest level goes past it.
-        let c = colors("kanagawa");
-        let toward_text = motion::mix(c.accent, c.text, HOT);
-        assert_ne!(c.hot, toward_text);
-        let rgba = |color: Hsla| gpui::Rgba::from(color);
-        assert!(rgba(c.hot).g > rgba(toward_text).g && rgba(c.hot).b > rgba(toward_text).b);
+    }
+
+    /// Where the highest of the three lines comes, over `commits` a day, in base points.
+    fn highest(commits: &dyn Fn(i64) -> u32, (width, scale, low): (f32, f32, f32)) -> f32 {
+        let ui = UiFont {
+            size: BASE_SIZE * scale,
+            ..UiFont::default()
+        };
+        let (today, weeks) = (20_000, weeks(width, &ui));
+        let first = activity::first_day(today, weeks);
+        let days = (first..=today).map(|day| {
+            let tally = Tally {
+                by_repo: vec![commits(today - day)],
+                wrapped: 0,
+            };
+            (day, tally)
+        });
+        let counts = Counts {
+            today,
+            first,
+            repos: vec!["a".into()],
+            days: days.collect(),
+        };
+        let land = Land::of(Some(Rc::new(counts)), weeks);
+        let lie = Lie {
+            width,
+            scale,
+            low,
+            rise: 1.0,
+        };
+        let foot = px(400.0 * scale);
+        let tops = (0..RIDGES.len()).map(|ridge| {
+            let drawn = outline(
+                &land.ridges[ridge],
+                ridge,
+                lie,
+                point(px(0.0), px(0.0)),
+                foot,
+            );
+            let (slope, line) = drawn.unwrap();
+            f32::from(slope.bounds.origin.y.min(line.bounds.origin.y)) / scale
+        });
+        tops.fold(f32::MAX, f32::min)
+    }
+
+    #[test]
+    fn no_ridge_comes_near_the_words_however_the_commits_fall() {
+        // Busy weeks and quiet ones; every day alike; one day alone, the first, today or between;
+        // a rush after nothing, and before it; every other week.
+        let rough = |ago: i64| {
+            let busy = [1, 1, 2, 2, 4, 7, 9, 8, 6, 3, 4, 6, 5, 8, 10, 11, 9, 10, 8];
+            let luck = (ago as u64 * 2_654_435_761 % 97) % 11;
+            busy[((130 - ago).max(0) / 7).min(18) as usize] * (3 + luck as u32) / 7
+        };
+        let falls: [&dyn Fn(i64) -> u32; 9] = [
+            &rough,
+            &|_| 3,
+            &|ago| u32::from(ago == 0),
+            &|ago| u32::from(ago == 40),
+            &|ago| u32::from(ago == 84),
+            &|ago| if ago < 30 { 40 } else { 0 },
+            &|ago| if ago > 50 { 40 } else { 1 },
+            &|ago| if ago / 7 % 2 == 0 { 12 } else { 0 },
+            &|ago| if ago % 9 < 6 { 9 } else { 0 },
+        ];
+        // The large number and the three lines a hovered day may have under it; low, one line.
+        let line = WORDS_GAP + SUM_SIZE * LINE;
+        let high = WORDS_Y[0] + TOTAL_SIZE * TOTAL_LINE + 3.0 * line;
+        let low = WORDS_Y[1] + SUM_SIZE * LINE;
+        for (at, commits) in falls.into_iter().enumerate() {
+            for width in [220.0, 334.0, 380.0, 560.0] {
+                for scale in [1.0, 17.0 / BASE_SIZE] {
+                    for (shape, words) in [(0.0, high), (1.0, low)] {
+                        let top = highest(commits, (width, scale, shape));
+                        let place = format!("{at}: {width} wide, {scale}, low {shape}");
+                        assert!(top >= words + 5.0, "{place}: {top} under {words}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]
@@ -1177,13 +1017,5 @@ mod tests {
         assert!(!breathes(false, false, false));
         // Reduce Motion keeps it still even then.
         assert!(!breathes(true, true, true));
-    }
-
-    #[test]
-    fn the_sweep_runs_in_front_whatever_the_agents_do() {
-        assert!(sweeps(true, false));
-        // In the background, or with Reduce Motion on: no sweep.
-        assert!(!sweeps(false, false));
-        assert!(!sweeps(true, true));
     }
 }
