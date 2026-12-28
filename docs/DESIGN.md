@@ -41,7 +41,7 @@ paddock 与 Saddle 在代码上完全分开：用到的 Saddle 代码迁入 padd
 
   | 约定 | 归属 | paddock 怎么用 |
   | --- | --- | --- |
-  | `corral` 命令（`ls`/`status`/`attach`/`start`/`stop`/`reply`/`send` 等）及其 JSON 输出 | ranch（迁入前随 Saddle 安装） | 照公开格式调用，格式变化时 paddock 跟进。收件箱用 `send` 送用户打的字（§13 P5-87），干活中支持插话的 agent 用 `--steer`（P5-199）。总览页读 `ls`／`status` 的 `started_by`、`questions`、`command`，开着时一分钟读一次 `history`（ranch R61，旧版没有就不画以前的；§13 P5-216）。agent 窗格的聊天读 `transcript`，能不能读只看 `status` 的 `supports.transcript`（ranch R71，没有这个字段就当不支持），`Stop` 用 `keys <名字> esc`（§13 P5-230）。Voice 只在本机大主控空闲时送转写原文（P5-205b） |
+  | `corral` 命令（`ls`/`status`/`attach`/`start`/`stop`/`reply`/`send` 等）及其 JSON 输出 | ranch（迁入前随 Saddle 安装） | 照公开格式调用，格式变化时 paddock 跟进。收件箱用 `send` 送用户打的字（§13 P5-87），干活中支持插话的 agent 用 `--steer`（P5-199）。总览页读 `ls`／`status` 的 `started_by`、`questions`、`command`，开着时一分钟读一次 `history`（ranch R61，旧版没有就不画以前的；§13 P5-216）。agent 窗格的聊天读 `transcript`，能不能读只看 `status` 的 `supports.transcript`（ranch R71，没有这个字段就当不支持），`Stop` 用 `keys <名字> esc`（§13 P5-230），模型和强度也从 `transcript` 来（ranch R83，旧版没有就用标签；§13 P5-241）。Voice 只在本机大主控空闲时送转写原文（P5-205b） |
   | `corral integration status`、`corral integration install\|uninstall --agent <种类> [--dry-run \| --yes]`（R6）、`corral install-skills --target <位置> --yes`、`ranch dispatch install-skills [--dry-run \| --target <位置> --yes]` 及其 JSON 输出 | ranch（R4 起，约定在 ranch `docs/CONTRACT.md`） | 只有 Settings › Agents › Integrations 用（§13 P5-94）：打开那一页、点 Refresh、装完后读；装技能、装／卸插件只在用户在确认框里点了之后跑（§13 P5-98）。不认识的 `hooks` 值照原样显示，不认识的技能状态当作没事可做 |
   | 插件协议 | ranch（迁入前在 Saddle） | paddock 做自己的插件系统：进程、命令、生命周期部分沿用这份协议，界面部分 paddock 自定（下文“插件”） |
   | 遥测命令（迁入前是 `saddle telemetry …`）、Drover 的公开命令 | 遥测归 ranch；Drover 在 Saddle（第 8 步再定） | 需要时照公开命令调用 |
@@ -1199,8 +1199,9 @@ paddock 与 Saddle 在代码上完全分开：用到的 Saddle 代码迁入 padd
     - 等宽字体只用在整段代码和点开后的命令、输出、改动；行内代码用正文字体，稍粗，带圆角的底。代码块用稍深的底、不描边，鼠标停上去有 `Copy`；表格只有横线，第一列靠左，后面全是数字的列靠右。
     - 用户的话是靠右的气泡，最宽是正文的八成；超过 8 行收成 5 行左右，底下渐隐，点 `Show all N lines` 展开、`Show less` 收回，复制总是全文。agent 的话没有头像、名字和框，每条的第一段亮一点。
     - 隔了 30 分钟以上，两轮之间居中写一次时间，跨天带日期。其余的时间和 `Copy`（复制这一轮最后的话）鼠标停在这一轮上才出现，位置一直留着，不推动别的。
-    - 输入框空着时一行高，打字再长高；没有字时发送钮是灰的，干活时换成停止钮，有字时旁边另有发送钮。模型、目录、分支那行在鼠标移到输入框附近或框里有字时才出现，位置也一直留着。
+    - 输入框空着时一行高，打字再长高；没有字时发送钮是灰的，干活时换成停止钮，有字时旁边另有发送钮。输入框下面一行，两边缩进到和输入框里的字对齐：左边是模型和强度，一直在；右边是目录和分支，鼠标移到输入框附近或框里有字时才出现，位置也一直留着。
     - 点开、收起和新来的一句有 180 毫秒的动效，正在跑的那步有一道流光，干活那一行的种类标记始终摆正、2.4 秒一次淡下去再亮起来（P5-240，原来是慢慢转圈，π 这类有正反的标记会转歪、转倒）；系统开了减弱动态效果就都不动。
+  - **模型和强度（P5-241，样稿 `docs/设计稿/P5-241-聊天里的模型和强度/refined.html` 的「两端」）**：取 `corral transcript` 列表最外层的 `model`、`effort`（ranch R83），每次读到都换成新的；哪项没有（旧版 corral、还没回复过）就用那项的标签，再没有就不写。模型名去掉 `/` 前面的部分，`claude-opus-5-6` 写成 `Opus 5.6`，其余照原名。corral 给了模型没给强度、模型名又以强度结尾的（agy 的 `gemini-4-neon-high`），不写标签里的强度。窗格窄了先让出目录和分支，再截短模型名，强度写全。agent 卡片照旧看标签。
   - **宽度**：正文 720，输入框和卡片跟着它，两边各宽出一点。鼠标移到正文两侧出现细把手，拖动两边对称地变，双击还原；最窄 480，最宽到窗格两边各留 48。所有聊天用同一个，存进布局文件（`chat_width`，没拖过就没有），窗格放不下时照窗格来，设的值不丢。
   - **中文折行**（`chat_words.rs`）：逗号、句号、右括号这类标点不落行首，GPUI 的折行不管这个，所以聊天自己折一段话；GPUI 和收件箱、看板的画法不变。折行只在画的时候算，复制不会多出换行。
   - **一轮一行**：从用户的一句到下一句是一轮。中间的步骤，和后面还有步骤的短话（只有一段、不超过 120 字，没有列表和代码），按先后收进一行；长的留在外面，前后各收各的；最后说的话留在外面，打断、出错停下的也一样。那一行写 agent 种类的标记、用时、改了几个文件和加减行数、跑了几条命令，没改文件的写读了几个，都数不出来时写 `N steps`。

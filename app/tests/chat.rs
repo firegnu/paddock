@@ -3,7 +3,7 @@
 //! agents' chats the layout file keeps. Everything said here is made up.
 mod common;
 use paddock::{
-    chat::{self, Ask, Kind, Section, Talk},
+    chat::{self, Ask, Kind, Runs, Section, Talk},
     corral::{Agent, Client},
     layout::{Shown, Workspace},
     layout_state::{Content, Layout, Store},
@@ -1326,4 +1326,92 @@ fn a_file_given_in_full_and_from_the_agents_directory_is_one() {
     talk.works_in(Some("/home/me/demo"));
     let line = talk.worked(&talk.rows(false)[1], 1000.0).to_string();
     assert_eq!(line, "4s · 2 files +4 −0");
+}
+
+fn runs(model: Option<&str>, effort: Option<&str>) -> Runs {
+    Runs {
+        model: model.map(str::to_owned),
+        effort: effort.map(str::to_owned),
+    }
+}
+
+#[test]
+fn what_the_agent_runs_on_is_as_corral_said_last() {
+    let answer = |model: Value, effort: Value| {
+        Section::read(json!({
+            "ok": true, "name": "demo/main", "instance": "i", "session": "s", "reset": false,
+            "model": model, "effort": effort,
+            "items": [], "after": "A", "before": "B", "more": false,
+        }))
+        .unwrap()
+    };
+    let mut talk = Talk::default();
+    assert_eq!(talk.runs(), &Runs::default());
+    talk.take(&Ask::Last, answer(json!("claude-opus-5-6"), json!("high")));
+    assert_eq!(talk.runs(), &runs(Some("claude-opus-5-6"), Some("high")));
+    // Another model with nothing new said, and one told while reading back.
+    let next = talk.next();
+    talk.take(&next, answer(json!("claude-sonnet-5-6"), json!("low")));
+    assert_eq!(talk.runs(), &runs(Some("claude-sonnet-5-6"), Some("low")));
+    let older = talk.older().unwrap();
+    talk.take(&older, answer(json!("claude-haiku-5-5"), Value::Null));
+    assert_eq!(talk.runs(), &runs(Some("claude-haiku-5-5"), None));
+    // An older corral says nothing of it.
+    after(&mut talk, json!([]));
+    assert_eq!(talk.runs(), &Runs::default());
+}
+
+#[test]
+fn a_model_is_told_by_a_short_name_and_what_is_not_known_by_its_label() {
+    let told = |said: Runs, labels: Runs| {
+        let told = said.told(&labels);
+        (told.model, told.effort)
+    };
+    let shown = |model: &str, effort: &str| (Some(model.to_owned()), Some(effort.to_owned()));
+    let none = Runs::default;
+    for (model, name) in [
+        ("claude-opus-5-6", "Opus 5.6"),
+        ("claude-haiku-5-5-20260901", "Haiku 5.5"),
+        ("claude-sonnet-5", "Sonnet 5"),
+        ("anthropic/claude-opus-5-6", "Opus 5.6"),
+        ("deepseek/deepseek-flash", "deepseek-flash"),
+        ("deepseek-flash", "deepseek-flash"),
+        ("gpt-6.3-astra", "gpt-6.3-astra"),
+        ("gemini-4-neon-high", "gemini-4-neon-high"),
+        // Not of the form known: as it is.
+        ("claude-3-5-sonnet-20241022", "claude-3-5-sonnet-20241022"),
+        ("claude-next", "claude-next"),
+        ("opus[1m]", "opus[1m]"),
+    ] {
+        assert_eq!(
+            told(runs(Some(model), None), none()),
+            (Some(name.to_owned()), None)
+        );
+    }
+    let labels = || runs(Some("opus[1m]"), Some("high"));
+    assert_eq!(
+        told(runs(Some("claude-sonnet-5-6"), Some("low")), labels()),
+        shown("Sonnet 5.6", "low")
+    );
+    assert_eq!(told(none(), labels()), shown("opus[1m]", "high"));
+    assert_eq!(
+        told(runs(Some("claude-opus-5-6"), None), labels()),
+        shown("Opus 5.6", "high")
+    );
+    assert_eq!(
+        told(runs(None, Some("max")), labels()),
+        shown("opus[1m]", "max")
+    );
+    assert_eq!(told(none(), none()), (None, None));
+    assert_eq!(told(runs(Some(""), Some("")), none()), (None, None));
+    // The effort is in the model's name: the label's, maybe of another, is not told as well.
+    for model in ["gemini-4-neon-high", "gemini-4-neon-low"] {
+        let read = runs(Some(model), None);
+        assert_eq!(told(read, labels()), (Some(model.to_owned()), None));
+    }
+    // Only a name that ends like an effort: both were read.
+    assert_eq!(
+        told(runs(Some("gpt-6-max"), Some("high")), labels()),
+        shown("gpt-6-max", "high")
+    );
 }

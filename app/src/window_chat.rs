@@ -3,6 +3,7 @@
 //! goes on under its chat as it does in a tab that is not on show: attached, only not drawn.
 use super::*;
 use crate::{
+    chat::Runs,
     chat_view::{self, ChatEvent, ChatView, Facts, Went},
     corral::Client,
     git::Head,
@@ -282,12 +283,8 @@ impl PaddockWindow {
         };
         let label = |name: &str| {
             let label = agent.and_then(|agent| agent.labels.get(name)?.as_str());
-            label.filter(|label| !label.is_empty())
+            label.map(str::to_owned)
         };
-        let model: Vec<&str> = [label("model"), label("effort")]
-            .into_iter()
-            .flatten()
-            .collect();
         let cwd = agent.and_then(|agent| agent.cwd.as_ref());
         let git = cwd.and_then(|cwd| panel.git.get(cwd)?.as_ref());
         Facts {
@@ -299,7 +296,10 @@ impl PaddockWindow {
                 .filter(|_| status == Some(Status::Waiting))
                 .and_then(overview::asked),
             typed: agent.and_then(|agent| agent.last_human_input),
-            model: model.join(" "),
+            labels: Runs {
+                model: label("model"),
+                effort: label("effort"),
+            },
             branch: git.and_then(|git| match &git.head {
                 Head::Branch(branch) => Some(branch.clone()),
                 _ => None,
