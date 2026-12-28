@@ -47,8 +47,10 @@ const HELP: &str = "shot --out FILE.png [--layer none|overview|menubar|kanban|in
 [--asks command|long|wide|question|questions|nothing] [--limits plenty|low|used-up|old|unknown|missing] [--mouse X,Y] \
 [--chat idle|working|asking|approval|unsupported|typing|merged|long] \
 [--quiet HOURS] [--hour 17:30] [--at SECONDS] \
-[--size WIDTHxHEIGHT] [--ui-size PX] [--sidebar WIDTH] [--workspaces] [--do 'STEP']...
+[--size WIDTHxHEIGHT] [--ui-size PX] [--sidebar WIDTH] [--workspaces] [--icons FOLDER] [--do 'STEP']...
 --workspaces adds more repositories and agents, in workspaces and in none.
+--icons draws the kinds' icons from a folder such as ~/.config/paddock/icons, not the silhouettes;
+pictures with them stay out of the repository.
 --quiet leaves no agents: --layer overview is then a picture, of --hour, --at so long after it began.
 Steps run after --layer and --mouse in the front window (coordinates in points):
   click X,Y | double X,Y | drag X,Y X,Y | move X,Y | scroll X,Y DY (points, negative scrolls down)
@@ -141,6 +143,8 @@ struct Ask {
     sidebar: Option<f32>,
     /// More repositories and agents, in workspaces and in none (P5-227).
     workspaces: bool,
+    /// The folder with the kinds' original icons (P5-244).
+    icons: Option<PathBuf>,
     /// The chat on show and how its agent stands.
     chat: Option<Scene>,
     /// No agents, and since how many hours; the hour of the Overview's picture then, and how many
@@ -165,6 +169,7 @@ fn ask(mut args: impl Iterator<Item = String>) -> Result<Ask> {
         ui_size: None,
         sidebar: None,
         workspaces: false,
+        icons: None,
         chat: None,
         quiet: None,
         hour: None,
@@ -198,6 +203,7 @@ fn ask(mut args: impl Iterator<Item = String>) -> Result<Ask> {
             "--ui-size" => ask.ui_size = Some(value()?.parse()?),
             "--sidebar" => ask.sidebar = Some(value()?.parse()?),
             "--workspaces" => ask.workspaces = true,
+            "--icons" => ask.icons = Some(value()?.into()),
             "--chat" => ask.chat = Some(Scene::read(&value()?)?),
             "--quiet" => ask.quiet = Some(value()?.parse()?),
             "--hour" => {
@@ -483,6 +489,14 @@ impl Stage {
         let stage = Stage {
             home: home.canonicalize()?,
         };
+        if let Some(from) = &ask.icons {
+            let to = stage.home.join(".config/paddock/icons");
+            fs::create_dir_all(&to)?;
+            for file in fs::read_dir(from)? {
+                let file = file?;
+                fs::copy(file.path(), to.join(file.file_name()))?;
+            }
+        }
         let bin = stage.home.join("bin");
         fs::create_dir(&bin)?;
         // SAFETY: the first thing `main` does, before any other thread is there.

@@ -28,9 +28,12 @@ const SHELF_TITLE: f32 = 32.0;
 pub(super) const SHELF_X: f32 = 7.0;
 /// A workspace's tile on its line on the Idle shelf (P5-201).
 pub(super) const SIGN: f32 = 22.0;
-/// The marks in a folded title's or heading's stack (P5-243), and the room between them.
+/// The marks in a folded title's or heading's stack (P5-243), and the room between them: more
+/// between originals, which may have rings round them (P5-244).
 const STACK_MARK: f32 = 15.0;
-const STACK_GAP: f32 = 3.0;
+const STACK_GAP: [f32; 2] = [3.0, 7.0];
+/// An idle agent's stroke in a bar, as a share of the text's colour.
+const IDLE_STROKE: f32 = 0.3;
 /// An opened workspace with no agent (P5-201): its corners and the room at its sides; its dashed
 /// edge; how much black darkens its face on a dark sidebar and on a light one; and the glow of its
 /// tint in its top left corner, fading towards the bottom right, and where that is gone.
@@ -493,17 +496,22 @@ impl Sidebar {
     /// (P5-128).
     pub(super) fn stack_mark(&self, stack: &[String], now: f64, ui: &UiFont) -> AnyElement {
         let panel = &self.listing.panel;
-        let marks = stack.iter().filter_map(|name| {
-            let a = panel.agents.iter().find(|a| a.name == *name)?;
+        let agents = stack
+            .iter()
+            .filter_map(|name| panel.agents.iter().find(|a| a.name == *name));
+        let originals = (agents.clone())
+            .filter_map(|a| kind_icon::of(a.kind.as_deref()?))
+            .any(|icon| icon.original());
+        let marks = agents.map(|a| {
             let as_row = card::marked(panel, a, self.selected.as_deref(), &self.here, now);
             let who = (a.kind.as_deref(), a.name.as_str());
-            Some(mark(&self.theme, ui, who, as_row, STACK_MARK))
+            mark(&self.theme, ui, who, as_row, STACK_MARK)
         });
         div()
             .flex_shrink_0()
             .flex()
             .items_center()
-            .gap(ui.px(STACK_GAP))
+            .gap(ui.px(STACK_GAP[usize::from(originals)]))
             .children(marks)
             .into_any_element()
     }
@@ -895,7 +903,10 @@ impl Sidebar {
             .rounded(ui.px(6.0))
             .cursor_pointer()
             .hover(move |style| style.bg(lit))
-            .tooltip(move |_, cx| cx.new(|_| tip.clone()).into())
+            // Not over the menu it opened.
+            .when(!menu_open, |button| {
+                button.tooltip(move |_, cx| cx.new(|_| tip.clone()).into())
+            })
             .on_mouse_down(MouseButton::Left, options)
             .map(|button| {
                 if menu_open {
@@ -2521,7 +2532,10 @@ impl Sidebar {
             .rounded(ui.px(ARROW_RADIUS))
             .cursor_pointer()
             .hover(move |style| style.bg(lit))
-            .tooltip(move |_, cx| cx.new(|_| tip.clone()).into())
+            // Not over the menu it opened.
+            .when(!open, |button| {
+                button.tooltip(move |_, cx| cx.new(|_| tip.clone()).into())
+            })
             .on_mouse_down(MouseButton::Left, press)
             .when(open, |button| button.bg(lit));
         let button = match hover {
@@ -3096,6 +3110,14 @@ pub(super) fn bar_width(count: usize, most: f32) -> f32 {
     (BAR_SHARE * count as f32).min(most)
 }
 
+/// A stroke's colour in such a bar: the status's, but an idle agent's is a quiet grey (P5-244).
+fn stroke(theme: &Theme, status: Status) -> Hsla {
+    match status {
+        Status::Idle => hsla(theme.fg(|t| t.agents_text), IDLE_STROKE),
+        _ => hsla(theme.fg(card::look(status).color), 1.0),
+    }
+}
+
 /// How agents are doing, a short stroke each, `most` wide at most: a group's bar, a folded
 /// workspace's, or that of the agents folded away under their controller.
 pub(super) fn bar_of(theme: &Theme, ui: &UiFont, bar: Vec<Status>, most: f32) -> Div {
@@ -3109,7 +3131,7 @@ pub(super) fn bar_of(theme: &Theme, ui: &UiFont, bar: Vec<Status>, most: f32) ->
                 .flex_1()
                 .h(px(3.0))
                 .rounded(px(2.0))
-                .bg(hsla(theme.fg(card::look(status).color), 1.0))
+                .bg(stroke(theme, status))
         }))
 }
 
@@ -3125,6 +3147,18 @@ pub(super) fn tip_group(card: &Card) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// P5-244: colour only for what is going on.
+    #[test]
+    fn an_idle_agent_s_stroke_is_a_quiet_grey_and_the_others_keep_their_colours() {
+        let theme = Theme::from_config(&crate::config::Config::default()).unwrap();
+        let text = hsla(theme.fg(|t| t.agents_text), 1.0);
+        assert_eq!(stroke(&theme, Status::Idle), text.opacity(IDLE_STROKE));
+        for status in [Status::Working, Status::Waiting, Status::Error] {
+            let color = hsla(theme.fg(card::look(status).color), 1.0);
+            assert_eq!(stroke(&theme, status), color, "{status:?}");
+        }
+    }
 
     /// P5-243: with no title of its own, all a workspace's title did is in its row's `⋯`.
     #[test]
