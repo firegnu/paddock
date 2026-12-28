@@ -1,0 +1,231 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>P5-243 左侧栏再精修</title>
+<meta name="viewport" content="width=device-width">
+<style>
+:root{
+  --wall:radial-gradient(120% 34% at 0% 58%,#7a5a22 0%,transparent 70%),radial-gradient(130% 30% at 0% 72%,#7c2f1e 0%,transparent 72%),radial-gradient(110% 26% at 0% 14%,#6d3a20 0%,transparent 70%),radial-gradient(120% 20% at 30% 100%,#8a6238 0%,transparent 80%),linear-gradient(95deg,#3a2a22,#292a2a 55%,#262828);
+  --veil:rgba(20,24,24,.34);
+  --text:#e3ece8;--dim:#a9b9b3;--dimmer:#84968f;--accent:#8fd6c4;
+  --t:227,236,232;--a:143,214,196;--tray:rgba(0,0,0,.24);
+  --work:#8fb6f7;--wait:#e8c57c;--err:#f0867f;--w:143,182,247;--y:232,197,124;--e:240,134,127;
+  --page:#0b0f0f;--note:#96a6a0;--edge:#26312e;--clay:#e08a66;
+}
+[data-t=light]{
+  --wall:radial-gradient(120% 34% at 0% 58%,#efe0bd 0%,transparent 70%),radial-gradient(130% 30% at 0% 72%,#efcfc2 0%,transparent 72%),linear-gradient(95deg,#ece6dc,#e4e9e6);
+  --veil:rgba(250,250,246,.5);
+  --text:#2b3936;--dim:#53645f;--dimmer:#697a75;--accent:#1d7c69;
+  --t:43,57,54;--a:29,124,105;--tray:rgba(255,255,255,.5);
+  --work:#2b61c2;--wait:#94620a;--err:#c93f3c;--w:43,97,194;--y:176,122,20;--e:201,63,60;
+  --page:#eef0ec;--note:#5a6964;--edge:#ccd3cd;--clay:#c4623b;
+}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--page);color:var(--text);font:13px/1.4 Geist,-apple-system,"SF Pro Text","PingFang SC",sans-serif;-webkit-font-smoothing:antialiased}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer}
+svg{display:block;flex:none}
+.top{display:flex;flex-wrap:wrap;gap:10px 18px;align-items:center;padding:18px 28px 14px}
+.top h1{font-size:16px;margin:0 8px 0 0}
+.seg{display:flex;border-radius:9px;padding:3px;background:rgba(var(--t),.08)}
+.seg button{padding:5px 13px;border-radius:7px;color:var(--note)}
+.seg button[aria-pressed=true]{background:rgba(var(--a),.2);color:var(--text)}
+.all{display:flex;gap:26px;padding:4px 28px 40px;overflow-x:auto;align-items:flex-start}
+figure{margin:0;flex:none;width:331px}
+figcaption{height:84px;color:var(--note);font-size:12.5px}
+figcaption b{display:block;font-size:15px;color:var(--text);margin-bottom:3px}
+
+.bar{height:1150px;border-radius:12px;overflow:hidden;position:relative;background:var(--wall);outline:1px solid var(--edge)}
+.col{position:absolute;inset:0;background:var(--veil);display:flex;flex-direction:column}
+.mac{display:flex;gap:4px;padding:12px 6px 14px;flex:none;color:var(--dim)}
+.mac span{padding:4px 10px;border-radius:8px;display:flex;gap:7px;align-items:center}
+.mac .on{background:rgba(var(--t),.1);color:var(--text)}
+.list{flex:1;overflow:hidden;padding:0 6px}
+.foot{height:44px;display:flex;align-items:center;padding:0 14px;color:var(--dim);flex:none}
+.sp{flex:1}
+.num{font-variant-numeric:tabular-nums}
+
+/* what the three share */
+.sec{background:var(--tray);border-radius:15px;padding:5px;margin-bottom:9px}
+.ws{display:flex;align-items:center;gap:6px;height:25px;padding:3px 10px 0;font-size:11.5px;font-weight:500;color:var(--dimmer)}
+.ws svg{opacity:.75}
+.hv{opacity:0;display:flex;gap:9px;transition:opacity .14s}.sec:hover .hv{opacity:1}
+.row{display:flex;gap:12px;padding:8px 10px;border-radius:11px;position:relative;transition:background .14s}
+.row:hover{background:rgba(var(--t),.055)}
+.row.on{background:rgba(var(--a),.13)}
+.b{flex:1}
+.r1{display:flex;align-items:baseline;gap:7px;white-space:nowrap}
+.r1 b{font-weight:600;font-size:14px;letter-spacing:0}
+.r1 .who{flex:1;color:var(--dimmer);font-size:11.5px;overflow:hidden;text-overflow:ellipsis;opacity:0;transition:opacity .14s}
+.row:hover .who{opacity:1}
+.r1 .tm{color:var(--dimmer);font-size:11px}
+.r2{font-size:12px;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:1px}
+.end{position:relative;display:flex}.do{position:absolute;right:0;top:1px;display:flex;gap:8px;color:var(--dim);opacity:0}
+.row:hover .do{opacity:1}.row:hover .tm{opacity:0}
+.k1 b{opacity:.88}.k2 b{opacity:.72}.k2 .r2{color:var(--dimmer)}
+.work{--c:var(--work);--cc:var(--w)}.wait{--c:var(--wait);--cc:var(--y)}.err{--c:var(--err);--cc:var(--e)}
+.work .r2,.wait .r2,.err .r2,.work .tm,.wait .tm,.err .tm{color:var(--c)}
+.work b,.wait b,.err b{opacity:1}
+.new{width:6px;height:6px;border-radius:6px;background:var(--accent);align-self:center;flex:none}
+.reply{background:var(--wait);color:#1f1a0e;font-weight:600;font-size:11.5px;border-radius:8px;padding:3px 11px;align-self:center;flex:none}
+[data-t=light] .reply{color:#fff}
+.crown{color:var(--accent);opacity:.8;align-self:center}
+.vac{display:flex;align-items:center;gap:12px;padding:6px 10px 8px;border-radius:11px;color:var(--dimmer);font-size:12.5px}
+.vac .go{margin-left:auto;opacity:0;color:var(--accent);font-size:11.5px}
+.vac:hover{color:var(--text);background:rgba(var(--a),.07)}.vac:hover .go{opacity:1}
+.names{display:flex;flex-wrap:wrap;gap:1px 2px;padding:3px 3px 6px}
+.names span{padding:3px 8px;border-radius:7px;color:var(--dim);font-size:12px}
+.names span:hover{background:rgba(var(--t),.08);color:var(--text)}
+@keyframes br{50%{opacity:.35}}
+.live{animation:br 2.4s ease-in-out infinite}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+
+/* now */
+.now .ws{height:36px;font-size:13.5px;font-weight:600;color:var(--text);padding:0 8px;gap:8px}
+.now .sign{width:20px;height:20px;border-radius:6px;display:grid;place-items:center;font-size:9px;font-weight:700;color:var(--accent);background:rgba(var(--a),.18)}
+.now .who{opacity:1}.now .k1 b,.now .k2 b{opacity:1}
+.now .row{align-items:center;gap:11px;padding:7px 9px}.now .r1 b{font-size:13.5px}
+.av{position:relative;width:30px;height:30px;border-radius:9px;background:#d9764f;display:grid;place-items:center;color:#fff;flex:none}
+.av.pi{background:rgba(var(--t),.13);color:var(--text)}
+.now .av:after{content:"";position:absolute;right:-3px;bottom:-3px;width:9px;height:9px;border-radius:9px;background:var(--c,#9cc78b);box-shadow:0 0 0 2px #2b2a27}
+.now .av .crown{position:absolute;left:-5px;top:-6px;opacity:1}
+.now .kids{padding-left:26px}.now .kids .av{width:22px;height:22px;border-radius:7px}
+.box{margin:0 6px;border-radius:14px;padding:12px 13px;background:rgba(3,8,8,.93)}
+[data-t=light] .box{background:rgba(255,255,255,.9)}
+.grid{display:grid;grid-auto-flow:column;grid-template-rows:repeat(7,1fr);gap:3px;margin-top:9px}
+.grid i{aspect-ratio:1;border-radius:3px;background:rgba(var(--a),calc(.16 + var(--v)*.84))}
+.cap{display:flex;align-items:baseline;gap:5px;font-size:11.5px;color:var(--dimmer)}.cap b{font-weight:600;color:var(--text)}
+
+/* A: colour only where something happens */
+.A .mk{width:20px;height:20px;margin-top:1px;color:rgba(var(--t),.5);flex:none}
+.A .row.work .mk,.A .row.wait .mk,.A .row.err .mk{color:var(--c)}
+.A .k2 .mk{color:rgba(var(--t),.32)}
+.A .kids{padding-left:32px}.A .kids .mk{width:15px;height:15px;margin-top:2px}.A .kids b{font-size:13px;font-weight:500}.A .kids .row{gap:10px;padding:6px 10px}
+.A .vac .mk{display:grid;place-items:center}
+.A .act{padding:14px 17px 0}
+.dots{display:block;width:100%;margin:9px 0 8px;overflow:visible}
+
+/* B: every row carries its last six hours */
+.B .av{width:28px;height:28px;border-radius:8.5px;background:rgba(224,138,102,.17);color:var(--clay);margin-top:2px}
+.B .av.pi{background:rgba(var(--t),.09);color:var(--dim)}
+.B .av.slot{background:none;border:1px dashed rgba(var(--t),.25);color:var(--dimmer);height:24px;width:28px;margin:0}
+.B .kids{padding-left:0}.B .kids .av{width:20px;height:20px;border-radius:6.5px;margin:1px 4px 0}
+.B .kids b{font-size:13px;font-weight:500}
+.B .row{flex-wrap:wrap}.B .row .b{flex:1 0 0}.B .six{flex:0 0 calc(100% - 40px);margin:0 0 2px 40px}.B .row{row-gap:8px}
+.six{position:relative;height:3px;border-radius:2px;background:linear-gradient(90deg,rgba(var(--t),.03),rgba(var(--t),.11))}
+.six i{position:absolute;top:0;height:3px;border-radius:2px;background:rgba(var(--a),var(--o))}
+.six i.y{background:rgba(var(--y),.95)}.six i.r{background:rgba(var(--e),.95)}.six i.n{background:rgba(var(--w),.95)}
+.six u{position:absolute;right:-2px;top:-1.5px;width:6px;height:6px;border-radius:6px;background:rgb(var(--cc))}
+.B .act{padding:14px 17px 2px}
+.bars{display:flex;align-items:flex-end;gap:1px;height:56px;margin:10px 0 7px}
+.bars i{flex:1;border-radius:1px;background:rgba(var(--a),calc(.26 + var(--v)*.6));height:calc(3px + var(--v)*53px)}
+.bars i:hover{background:var(--text)}.bars i.today{background:var(--text)}
+
+/* C: names and light; the weeks are a horizon */
+.C .row{padding:8px 10px 8px 15px}
+.C .row:before{content:"";position:absolute;left:4px;top:11px;bottom:11px;width:2.5px;border-radius:2px;background:rgba(var(--t),.13)}
+.C .row.k0:before{background:rgba(var(--a),.75)}
+.C .row.work:before,.C .row.wait:before,.C .row.err:before{background:var(--c)}
+.C .row.work:before{animation:br 2.4s ease-in-out infinite}
+.C .row.work,.C .row.wait,.C .row.err{background:linear-gradient(90deg,rgba(var(--cc),.15),rgba(var(--cc),0) 78%)}
+.C .r1 b{font-size:15px;font-weight:550}
+.C .mk{width:13px;height:13px;color:rgba(var(--t),.42);align-self:center;flex:none}
+.C .kids{padding-left:15px}.C .kids b{font-size:13px}.C .kids .row{padding-top:6px;padding-bottom:6px}
+.C .ws{padding-left:15px}.C .names{padding-left:7px}.C .vac{padding-left:15px}.C .vac .mk{display:none}
+.land{position:absolute;left:0;right:0;bottom:0;height:232px;}
+.hits{position:absolute;inset:0;display:flex}.hits i{flex:1}.hits i:hover{background:linear-gradient(90deg,transparent 40%,rgba(var(--t),.55) 40%,rgba(var(--t),.55) 60%,transparent 60%)}
+.say,.D .foot,.C .foot{pointer-events:none}
+.land svg{position:absolute;inset:0;width:100%;height:100%}
+.say{position:relative;padding:0 21px;height:178px;flex:none}
+.big{font-size:27px;font-weight:300;line-height:1.1}
+.low{height:104px}.lowsay{height:62px!important;padding-top:8px!important}
+.st{color:var(--dimmer);align-self:center;opacity:.75}
+.C .foot,.D .foot{position:relative}
+</style>
+</head>
+<body>
+<div class="top"><h1>左侧栏再精修</h1>
+  <div class="seg" id="scene"><button data-v="calm" aria-pressed="true">平时</button><button data-v="busy" aria-pressed="false">忙的时候</button><button data-v="long" aria-pressed="false">列表很长</button></div>
+  <div class="seg" id="theme"><button data-v="dark" aria-pressed="true">深色</button><button data-v="light" aria-pressed="false">浅色</button></div>
+  <span style="color:var(--note)">鼠标停在行上、底部的图上有变化。数据是编的。</span>
+</div>
+<div class="all" id="all"></div>
+<script>
+{
+const q=new URLSearchParams(location.search);
+const ic=(d,s=14,w=1.75)=>`<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
+const I={find:ic('<circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/>',13),down:ic('<path d="m6 9 6 6 6-6"/>',12,2),right:ic('<path d="m9 6 6 6-6 6"/>',11,2),plus:ic('<path d="M12 5v14M5 12h14"/>',12,2),dots:ic('<path d="M5 12h.01M12 12h.01M19 12h.01"/>',14,3),
+ set:ic('<path d="M3 6h5M12 6h9M3 12h11M18 12h3M3 18h4M11 18h10"/><circle cx="10" cy="6" r="2"/><circle cx="16" cy="12" r="2"/><circle cx="9" cy="18" r="2"/>',17),
+ star:'<svg width="10" height="10" viewBox="0 0 24 24" fill="currentColor"><path d="m12 2 3 6.600 7.200.8-5.400 4.800 1.600 7.100L12 17.700l-6.400 3.600 1.600-7.100L1.800 9.400 9 8.600z"/></svg>',
+ crown:(s=11)=>`<svg class="crown" width="${s}" height="${s}" viewBox="0 0 24 24" fill="currentColor"><path d="M3 7l4.500 4L12 4l4.500 7L21 7l-1.800 12H4.800z"/></svg>`};
+const rays=[...Array(12)].map((_,i)=>`<path d="M12 10V3" transform="rotate(${i*30+8} 12 12)"/>`).join('');
+const glyph=k=>k=='pi'?'<svg width="100%" height="100%" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.200" stroke-linecap="round"><path d="M4 7h16M9 7v11M16 7v8q0 3 3 3"/></svg>':k=='x'?'<svg width="100%" height="100%" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.200" stroke-linecap="round" stroke-linejoin="round"><path d="m6 7 5 5-5 5M13 17h6"/></svg>':`<svg width="100%" height="100%" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.100" stroke-linecap="round">${rays}<circle cx="12" cy="12" r="2.500" fill="currentColor" stroke="none"/></svg>`;
+
+/* k: how long ago, 0 fresh, 2 old; six: [from, to, kind] in per cent of the last six hours */
+const calm=[
+ ['My-Coding',[['canter',[{n:'main',e:'high',c:1,t:'1m',k:0,say:'还没完，不过已经到最后一步了：其他部分都好了',six:[[8,21],[34,41],[63,99]]}]]],[]],
+ ['My-Harness',[['paddock',[{n:'main',e:'high',c:1,t:'2s',k:0,u:1,say:'开好了，是一个 pi，用它的默认模型',six:[[2,9],[22,47],[58,71],[88,99.500]]},{n:'test-any-1',e:'',a:'pi',t:'6s',k:0,on:1,say:'⎇ main  ?2',six:[[97,99.500]]}]],['ranch',[{n:'main',e:'high',c:1,t:'3.4h',k:2,say:'已经发给对方，对方收到了。',six:[[4,18],[27,43]]}]]],['cairn']],
+ ['rein',[['rein',[{n:'main',e:'high',c:1,t:'1m',k:0,say:'窄窗口那条查到了，从上个月起就一直挂着',six:[[45,52],[70,98.500]]}]]],[]]];
+const busy=[
+ ['My-Harness',[['paddock',[{n:'main',e:'high',c:1,t:'12s',k:0,s:'work',on:1,say:'Reviewing the diff of P5-243',six:[[2,9],[22,47],[58,71],[90,100,'n']]},{n:'dev-p5-243',e:'high',t:'4m',k:0,s:'work',say:'cargo test --all-targets',six:[[72,86],[88,100,'n']]},{n:'dev-p5-244',e:'xhigh',a:'x',t:'1m',k:0,s:'wait',say:'Allow writing outside the worktree?',six:[[80,97],[97,100,'y']]}]],['ranch',[{n:'main',e:'high',c:1,t:'9m',k:1,u:1,say:'R84 is merged and pushed.',six:[[4,18],[27,43],[82,96]]}]]],['cairn','docs-site']],
+ ['rein',[['rein',[{n:'main',e:'high',c:1,t:'2m',k:0,s:'err',say:'Error: usage limit reached',six:[[45,52],[70,97],[97,100,'r']]}]]],[]]];
+const long=[...busy,["Side-Works",[["demo-site",[{n:"main",e:"high",c:1,t:"22m",k:1,say:"The landing page is up on the preview.",six:[[60,90]]}]],["demo-notes",[{n:"main",e:"high",c:1,t:"2h",k:2,say:"Exported 14 notes.",six:[[40,60]]}]],["demo-tools",[{n:"main",e:"high",c:1,t:"5h",k:2,say:"Nothing left to do here.",six:[[2,12]]}]]],[]],["Studies",[["demo-lab",[{n:"main",e:"high",c:1,t:"6h",k:2,say:"Results are in the notes.",six:[[0,6]]}]]],["demo-old"]]];
+const idle=['demo-menubar','demo-runner','side-tools','voice-lab','plat'];
+
+/* twenty weeks, made up */
+let r=11;const N=134,days=[...Array(N)].map((_,i)=>{r=(r*1103515245+12345)%2147483648;const w=i/7,h=w<5?.14:w<10?.3+(w-5)*.13:w<13?.42:.72;return i==N-1?.2:Math.min(1,((r>>8)%100/100)*.75*h+h*.3)});
+const date=i=>new Date(Date.UTC(2026,11,28-(N-1-i))).toLocaleDateString('en-US',{month:'short',day:'numeric',timeZone:'UTC'});
+const tip=i=>`data-d="${date(i)}" data-n="${Math.round(days[i]*260)}"`;
+const cap='<div class="cap num" data-cap><span>Activity</span><span class="sp"></span><b>14,323</b> commits · 20 weeks</div>';
+const under='<div class="cap num" style="font-size:10.500px"><span>Aug</span><span class="sp"></span><span>133-day streak</span></div>';
+
+const mac='<div class="mac"><span class="on">This Mac</span><span>RTX-5090</span></div>';
+const shell=(k,body,act)=>`<div class="bar ${k}"><div class="col">${mac}<div class="list">${body}</div>${act}<div class="foot">${I.set}</div></div></div>`;
+const cls=a=>`row k${a.k} ${a.s||''} ${a.on?'on':''}`;
+const end=a=>`<span class="end"><span class="tm num">${a.t}</span><span class="do">${I.dots}${I.down}</span></span>`;
+const who=(a,own)=>`<span class="who">${own?'':a.n+(a.e?' · ':'')}${a.e}</span>`;
+const line=(a,title,own,x='')=>`<div class="r1"><b>${title}</b>${x}${a.u?'<i class="new"></i>':''}${who(a,own)}${end(a)}</div><div class="r2">${a.say}</div>`;
+const reply=a=>a.s=='wait'?'<button class="reply">Reply</button>':'';
+
+/* a workspace of one repository with the same name says it once */
+const lay=(d,one,mk)=>d.map(([w,rs,vs])=>{const n=rs.flatMap(x=>x[1]).length,same=rs.length==1&&!vs.length&&rs[0][0]==w;
+  return `<div class="sec">${same?'':`<div class="ws"><span>${w}</span>${I.star}<span class="sp"></span><span class="hv">${I.dots}${I.down}</span><span class="hv num">${n}</span></div>`}${rs.map(([t,[a,...ks]])=>one(a,t,0,same)+(ks.length?`<div class="kids">${ks.map(x=>one(x,x.n,1)).join('')}</div>`:'')).join('')}${vs.length?`<div class="vac">${mk}<span>${vs.join(' · ')}</span><span class="go">New Agent</span></div>`:''}</div>`}).join('')
+  +`<div class="sec"><div class="ws"><span>Idle</span><span class="num">12</span>${I.right}<span class="sp"></span>${I.find}</div><div class="names">${idle.map(i=>`<span>${i}</span>`).join('')}</div></div>`;
+
+const now=d=>shell('now',d.map(([w,rs,vs])=>`<div class="sec"><div class="ws"><span class="sign">${w.split('-').map(x=>x[0].toUpperCase()).join('')}</span>${w}${I.star}<span class="sp"></span><span class="num" style="font-size:11px;color:var(--dimmer)">${rs.flatMap(x=>x[1]).length}</span></div>${rs.map(([t,[a,...ks]])=>[[a,t,0],...ks.map(x=>[x,x.n,1])].map(([a,t,own])=>`<div class="${own?'kids':''}"><div class="${cls(a)}"><div class="av ${a.a?'pi':''}"><div style="width:68%;height:68%">${glyph(a.a)}</div>${a.c?I.crown(12):''}</div><div class="b">${line(a,t,own)}</div>${reply(a)}</div></div>`).join('')).join('')}${vs.length?`<div class="vac"><span style="width:22px;height:22px;margin-left:4px;border:1px dashed rgba(var(--t),.3);border-radius:12px;display:grid;place-items:center">${I.plus}</span>${vs.join(' · ')}</div>`:''}</div>`).join('')+`<div class="sec"><div class="ws">Idle <span class="num" style="font-size:11px;color:var(--dimmer)">12</span>${I.right}<span class="sp"></span>${I.find}</div><div class="names">${idle.map(i=>`<span>${i}</span>`).join('')}</div></div>`,
+ `<div class="box">${cap}<div class="grid">${days.map((v,i)=>`<i style="--v:${Math.round(v*4)/4}" ${tip(i)}></i>`).join('')}</div><div style="height:9px"></div>${under}</div>`);
+
+const rowsA=d=>lay(d,(a,t,own,lone)=>`<div class="${cls(a)}"><div class="mk ${a.s=='work'?'live':''}">${glyph(a.a)}</div><div class="b">${line(a,t,own,(a.c?I.crown(10):"")+(lone?`<span class="st">${I.star}</span>`:""))}</div>${reply(a)}</div>`,`<div class="mk">${I.plus}</div>`);
+const A=d=>shell("A",rowsA(d),
+ `<div class="act">${cap}<svg class="dots" viewBox="0 0 297 104">${days.map((v,i)=>{const x=7.500+Math.floor(i/7)*14.850,y=7+(i%7)*15,l=i==N-1;return `<circle cx="${x}" cy="${y}" r="${(1.300+v*4.700).toFixed(1)}" fill="${l?'var(--text)':'var(--accent)'}" opacity="${l?1:(.3+v*.6).toFixed(2)}"/><rect x="${x-7}" y="${y-7}" width="14" height="14" fill="transparent" ${tip(i)}/>`}).join('')}</svg>${under}</div>`);
+
+const six=a=>`<div class="six" title="Last 6 hours">${a.six.map(([f,to,k])=>`<i class="${k||''}" style="left:${f}%;width:${to-f}%;--o:${(.28+to/100*.55).toFixed(2)}"></i>`).join('')}${a.s?`<u class="${a.s=='work'?'live':''}"></u>`:''}</div>`;
+const B=d=>shell('B',lay(d,(a,t,own)=>`<div class="${cls(a)}"><div class="av ${a.a?'pi':''}"><div style="width:64%;height:64%">${glyph(a.a)}</div></div><div class="b">${line(a,t,own,a.c?I.crown(10):'')}</div>${reply(a)}${six(a)}</div>`,`<div class="av slot">${I.plus}</div>`),
+ `<div class="act">${cap}<div class="bars">${days.map((v,i)=>`<i class="${i==N-1?'today':''}" style="--v:${v.toFixed(2)}" ${tip(i)}></i>`).join('')}</div>${under}</div>`);
+
+/* the horizon: the same days smoothed three ways, the far ones wider */
+const ridge=(win,base,high)=>{const W=331,p=[...Array(68)].map((_,j)=>{const i=j*2;let s=0,c=0;for(let m=-win;m<=win;m++){const v=days[i+m];if(v!=null){const g=1-Math.abs(m)/(win+1);s+=v*g;c+=g}}return[j/67*W,base-s/c*high]});
+ let o=`M0 ${p[0][1].toFixed(1)}`;for(let i=1;i<p.length;i++){const[x0,y0]=p[i-1],[x,y]=p[i];o+=` C${((x0+x)/2).toFixed(1)} ${y0.toFixed(1)} ${((x0+x)/2).toFixed(1)} ${y.toFixed(1)} ${x.toFixed(1)} ${y.toFixed(1)}`}return[o,p[p.length-1]]};
+const land=()=>{const f=ridge(16,146,120),m=ridge(8,176,118),n=ridge(4,200,88),g=(k,a,b)=>`<linearGradient id="${k}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" style="stop-color:rgba(var(--a),${a})"/><stop offset="1" style="stop-color:rgba(var(--a),${b})"/></linearGradient>`;
+ return `<div class="land"><svg viewBox="0 0 331 232" preserveAspectRatio="none"><defs>${g('g1',.16,0)}${g('g2',.24,.02)}${g('g3',.42,.05)}</defs>${[[f,'g1',.22],[m,'g2',.34],[n,'g3',.8]].map(([x,k,s])=>`<path d="${x[0]} V232 H0Z" fill="url(#${k})"/><path d="${x[0]}" fill="none" style="stroke:rgba(var(--a),${s})" stroke-width="1"/>`).join('')}<circle cx="327" cy="${n[1][1].toFixed(1)}" r="3" fill="var(--text)"/></svg><div class="hits">${days.map((_,i)=>`<i ${tip(i)}></i>`).join("")}</div></div><div class="say" data-say><div class="big num">14,323</div><div class="cap num" style="margin-top:2px">commits in 20 weeks · 133-day streak</div></div>`};
+const C=d=>shell("C",lay(d,(a,t,own)=>`<div class="${cls(a)}"><div class="b">${line(a,t,own,`<span class="mk">${glyph(a.a)}</span>${a.c?I.crown(10):''}`)}</div>${reply(a)}</div>`,""),land());
+const low=()=>land().replace("class=\"land\"","class=\"land low\"").replace(/<div class="say".*/s,`<div class="say lowsay" data-cap><div class="cap num"><b>52</b> today · 133-day streak</div></div>`);
+const D=d=>shell("A D",rowsA(d),d==long?low():land());
+
+const kinds=[['现在','四个一样的橙块、皇冠和绿点最抢眼；底部的黑底格子最重。',now],
+ ['推荐　一的行 ＋ 三的远山','上面安静：颜色只留给正在干活、等你、出错的。下面是二十周的提交化成的远山，最右的亮点是今天。',D],
+ ['一　有事才有颜色','平时整列只有深浅：越近的越亮，越久的越淡。谁在干活、等你、出错，谁才上色。格子变成大小不一的圆点。',A],
+ ['二　六小时','每个 agent 下面一条细线，是它最近六小时干活的痕迹，最右边是现在。底部同一种线条画 20 周。',B],
+ ['三　地平线','只剩名字和左边一道光。20 周的提交化成侧栏底部的远山，没有框，最右的亮点是今天。',C]];
+let sc=q.get('s')||'calm';if(q.get('t'))document.documentElement.dataset.t=q.get('t');
+const all=document.getElementById('all'),draw=()=>{all.innerHTML=kinds.map(([t,s,f])=>`<figure><figcaption><b>${t}</b>${s}</figcaption>${f({calm,busy,long}[sc])}</figure>`).join('')};
+all.onmouseover=e=>{const x=e.target.closest('[data-d]'),c=e.target.closest('.bar')?.querySelector('[data-cap]');for(const y of all.querySelectorAll('[data-cap]'))if(y.dataset.was&&y!=c||(y==c&&!x&&y.dataset.was)){y.innerHTML=y.dataset.was;delete y.dataset.was}
+ const say=e.target.closest(".bar")?.querySelector("[data-say]");for(const y of all.querySelectorAll("[data-say]"))if(y.dataset.was&&(y!=say||!x)){y.innerHTML=y.dataset.was;delete y.dataset.was}
+ if(x&&say){say.dataset.was??=say.innerHTML;say.innerHTML=`<div class="big num">${x.dataset.n}</div><div class="cap num" style="margin-top:2px">commits on ${x.dataset.d}</div>`}
+ if(x&&c){c.dataset.was??=c.innerHTML;c.innerHTML=`<span>${x.dataset.d}</span><span class="sp"></span><b>${x.dataset.n}</b> commits`}};
+for(const id of['scene','theme'])document.getElementById(id).onclick=e=>{const v=e.target.dataset.v;if(!v)return;for(const b of e.currentTarget.children)b.setAttribute('aria-pressed',b==e.target);if(id=='scene')sc=v;else document.documentElement.dataset.t=v;draw()};
+draw();
+}
+</script>
+</body>
+</html>
