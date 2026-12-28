@@ -4,7 +4,7 @@
 //! `window_chat.rs` holds the chats of the window's agents. What was said stays in memory.
 use crate::{
     agents::Status,
-    chat::{self, Ask, Entry, Item, Jump, Kind, Line, Section, Talk, Text, What},
+    chat::{self, Ask, Entry, Item, Jump, Kind, Line, Runs, Section, Talk, Text, What},
     chat_text::{self, Aside, Drawn, Selection, Spot},
     corral::Client,
     fonts::UiFont,
@@ -162,8 +162,8 @@ pub struct Facts {
     pub asked: Option<Asked>,
     /// When someone last typed in its terminal, by its machine's clock.
     pub typed: Option<f64>,
-    /// Its model and effort, as far as they are known, and the branch of its directory.
-    pub model: String,
+    /// The model and effort it was started with, by its labels, and the branch of its directory.
+    pub labels: Runs,
     pub branch: Option<String>,
     /// Before the user's eyes: its pane shows the chat and nothing covers it.
     pub shown: bool,
@@ -288,7 +288,7 @@ pub struct ChatView {
     /// The line under the pointer; and whether it is by the box.
     over: Option<(bool, String)>,
     near: bool,
-    /// What the agent runs on is told under the box.
+    /// Where the agent works is told under the box.
     told: bool,
     /// What was copied by its button just now.
     copied: Option<(String, Task<()>)>,

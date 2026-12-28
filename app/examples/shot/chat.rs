@@ -135,6 +135,7 @@ impl Told {
 
 fn section(items: &[Value], after: &str, before: Option<&str>) -> String {
     json!({"ok": true, "name": "paddock/main", "instance": "i", "session": "sample",
+        "model": "claude-opus-5-6", "effort": "high",
         "reset": false, "items": items, "after": after, "before": before, "more": false})
     .to_string()
 }

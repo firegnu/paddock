@@ -181,6 +181,56 @@ const OUT: usize = 3;
 /// Between two turns this far apart the time is written, in seconds.
 const APART: f64 = 1800.0;
 
+/// The model an agent runs on and how hard it thinks, each as far as it is known.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Runs {
+    pub model: Option<String>,
+    pub effort: Option<String>,
+}
+
+/// The words for an effort that a model's name may end in.
+const EFFORTS: [&str; 7] = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
+
+impl Runs {
+    /// The two as the chat shows them: what corral read, and for what it did not the label the
+    /// agent was started with.
+    pub fn told(&self, labels: &Runs) -> Runs {
+        let some = |said: &Option<String>| said.clone().filter(|said| !said.is_empty());
+        let model = some(&self.model);
+        // agy has the effort in the model's name: the label's may be that of another.
+        let named = model
+            .as_deref()
+            .and_then(|model| model.rsplit_once('-'))
+            .is_some_and(|(_, end)| EFFORTS.contains(&end));
+        Runs {
+            effort: some(&self.effort).or_else(|| some(&labels.effort).filter(|_| !named)),
+            model: model
+                .or_else(|| some(&labels.model))
+                .map(|model| called(&model)),
+        }
+    }
+}
+
+/// A model's name without whose it is; `claude-opus-5-6` is `Opus 5.6`.
+fn called(model: &str) -> String {
+    let model = model.rsplit('/').next().unwrap_or(model);
+    claude(model).unwrap_or_else(|| model.to_owned())
+}
+
+/// The name of a model of Claude's: its family, its version, and maybe the day it is of.
+fn claude(model: &str) -> Option<String> {
+    let digits = |part: &&str| part.bytes().all(|b| b.is_ascii_digit());
+    let mut parts: Vec<&str> = model.strip_prefix("claude-")?.split('-').collect();
+    parts.pop_if(|part| part.len() == 8 && digits(&&**part));
+    let (family, version) = parts.split_first()?;
+    let known = !version.is_empty() && version.iter().all(|part| !part.is_empty() && digits(part));
+    let first = family.chars().next().filter(char::is_ascii_alphabetic)?;
+    known.then(|| {
+        let rest = &family[1..];
+        format!("{}{rest} {}", first.to_ascii_uppercase(), version.join("."))
+    })
+}
+
 /// A part of a conversation, the oldest first, as corral answered.
 #[derive(Clone, Debug, Default)]
 pub struct Section {
@@ -193,6 +243,8 @@ pub struct Section {
     pub before: Option<String>,
     /// There is more after this.
     pub more: bool,
+    /// As it stands now, whichever part this is; an older corral does not say.
+    pub runs: Runs,
 }
 
 impl Section {
@@ -209,6 +261,10 @@ impl Section {
             before: Option<String>,
             #[serde(default)]
             more: bool,
+            #[serde(default)]
+            model: Option<String>,
+            #[serde(default)]
+            effort: Option<String>,
         }
         let said: Said = serde_json::from_value(value)
             // serde's words may quote what was said.
@@ -222,6 +278,10 @@ impl Section {
             after: said.after,
             before: said.before,
             more: said.more,
+            runs: Runs {
+                model: said.model,
+                effort: said.effort,
+            },
         })
     }
 }
@@ -597,6 +657,7 @@ pub struct Talk {
     after: Option<String>,
     before: Option<String>,
     read: bool,
+    runs: Runs,
     sent: Vec<Sent>,
     sends: u64,
     /// The message each send came in, by its number.
@@ -700,6 +761,11 @@ impl Talk {
         self.read
     }
 
+    /// What the agent runs on, as corral said last.
+    pub fn runs(&self) -> &Runs {
+        &self.runs
+    }
+
     /// Where the item is.
     pub fn place(&self, id: &str) -> Option<usize> {
         self.places.get(id).copied()
@@ -724,6 +790,7 @@ impl Talk {
             ..Took::default()
         };
         self.read = true;
+        self.runs = section.runs;
         if section.reset || *ask == Ask::Last {
             self.items.clear();
             self.places.clear();

@@ -2172,8 +2172,8 @@ impl ChatView {
             .children(send)
     }
 
-    /// Whether what the agent runs on, and where, is told under the box: while the pointer is by
-    /// it, or something is typed there. The keys are in it at other times too.
+    /// Whether the agent's directory and branch are told under the box: while the pointer is by it,
+    /// or something is typed there. The keys are in it at other times too.
     fn tells(&self, window: &Window, cx: &App) -> bool {
         let input = self.input.read(cx);
         let lit = self.typing() && input.focus_handle(cx).is_focused(window);
@@ -2181,7 +2181,8 @@ impl ChatView {
     }
 
     /// The bottom of the pane: where a message is typed, or what is asked in its place, with what
-    /// the agent runs on and where under it. That takes its room unseen too, so nothing moves.
+    /// the agent runs on under it, and where it works: that takes its room unseen too, so nothing
+    /// moves.
     fn foot(
         &self,
         window: &Window,
@@ -2192,8 +2193,26 @@ impl ChatView {
         let facts = &self.facts;
         let dir = facts.cwd.as_deref();
         let dir = dir.map(|dir| crate::window::short_dir(dir, facts.home.as_deref()));
-        let model = Some(facts.model.clone()).filter(|model| !model.is_empty());
-        let parts = [model, dir, facts.branch.clone()].into_iter().flatten();
+        let runs = self.talk.runs().told(&facts.labels);
+        let runs = div()
+            .debug_selector(|| "chat-runs".into())
+            .min_w(px(0.0))
+            .flex()
+            .gap(ui.px(6.0))
+            .children(runs.model.map(|model| {
+                div()
+                    .min_w(px(0.0))
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(ink.dim)
+                    .child(model)
+            }))
+            .children(
+                runs.effort
+                    .map(|effort| div().flex_shrink_0().child(effort)),
+            );
+        let parts = [dir, facts.branch.clone()].into_iter().flatten();
         let parts = parts.enumerate().map(|(at, words)| {
             div()
                 .min_w(px(0.0))
@@ -2209,20 +2228,32 @@ impl ChatView {
                 )
         });
         let told = if self.told { 1.0 } else { 0.0 };
-        let meta = div()
-            .debug_selector(|| "chat-meta".into())
-            .mt(ui.px(8.0))
-            .h(ui.px(16.0))
-            .w_full()
+        let mut place = div()
+            .min_w(px(0.0))
+            .overflow_hidden()
             .flex()
             .items_center()
-            .justify_center()
+            .opacity(self.share("meta").unwrap_or(told))
+            .children(parts);
+        // In a narrow pane this goes before the model is cut.
+        place.style().flex_shrink = Some(1000.0);
+        let meta = div()
+            .debug_selector(|| "chat-meta".into())
+            .mt(ui.px(9.0))
+            .h(ui.px(16.0))
+            .w_full()
+            // As far in as the words in the box.
+            .px(ui.px(19.0))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(ui.px(18.0))
             .text_size(ui.px(11.5))
             .line_height(ui.px(16.0))
             .text_color(ink.dimmer)
             .whitespace_nowrap()
-            .opacity(self.share("meta").unwrap_or(told))
-            .children(parts);
+            .child(runs)
+            .child(place);
         div()
             .id("chat-foot")
             .on_hover(cx.listener(|this, over: &bool, _, cx| {
