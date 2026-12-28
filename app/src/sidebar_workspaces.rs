@@ -5,7 +5,7 @@
 //! which workspace is `workspaces.rs`'s, and the list's lines are `card.rs`'s.
 use super::*;
 use crate::{
-    activity, kanban_repos, menu, popover, tab_stack,
+    activity, kanban_repos, menu, popover,
     text_input::{self, Changed, TextInput},
     workspaces::{self, Picks, Workspaces},
 };
@@ -19,19 +19,18 @@ use std::{
 /// The tray: its corners, and the room it keeps round what lies in it.
 const TRAY_RADIUS: f32 = 14.0;
 pub(super) const TRAY_X: f32 = 4.0;
-/// The title's height in an open tray, and a folded tray's; the Idle shelf's title's, and the
-/// room the shelf keeps at its sides.
-const TITLE: f32 = 30.0;
+/// The title's height in an open tray, one opened with no agent, and a folded tray's; the Idle
+/// shelf's title's, and the room the shelf keeps at its sides.
+const TITLE: f32 = 25.0;
+const RAISED_TITLE: f32 = 30.0;
 const FOLDED: f32 = 38.0;
 const SHELF_TITLE: f32 = 32.0;
 pub(super) const SHELF_X: f32 = 7.0;
-/// A workspace's tile (P5-201): on its line on the Idle shelf, and on its title; how much of the
-/// tint the ring inside the title's of an opened one with no agent takes, and how much fainter
-/// that is.
+/// A workspace's tile on its line on the Idle shelf (P5-201).
 pub(super) const SIGN: f32 = 22.0;
-const TITLE_SIGN: f32 = 20.0;
-const SIGN_RING: f32 = 0.25;
-const SIGN_FAINT: f32 = 0.7;
+/// The marks in a folded title's or heading's stack (P5-243), and the room between them.
+const STACK_MARK: f32 = 15.0;
+const STACK_GAP: f32 = 3.0;
 /// An opened workspace with no agent (P5-201): its corners and the room at its sides; its dashed
 /// edge; how much black darkens its face on a dark sidebar and on a light one; and the glow of its
 /// tint in its top left corner, fading towards the bottom right, and where that is gone.
@@ -57,9 +56,13 @@ const PILE_UNDER: f32 = 18.0;
 const PILE_DARK: [f32; 2] = [0.09, 0.055];
 const PILE_LIGHT: [f32; 2] = [0.65, 0.35];
 const PILE_LIT: f32 = 0.04;
+/// A workspace's name in the field that renames it.
 const NAME: f32 = 13.0;
-/// A workspace's name on its title (P5-201).
-const TITLE_NAME: f32 = 13.5;
+/// A workspace's name on its title, and the Idle shelf's (P5-243); and on a folded one's (P5-201).
+const TITLE_NAME: f32 = 11.5;
+const FOLDED_NAME: f32 = 13.5;
+/// How strongly the star after it shows.
+const STAR: f32 = 0.75;
 const COUNT: f32 = 11.0;
 /// A line of the shelf is this high, in two lines (P5-201): its name, and under it its
 /// repositories; its corners.
@@ -91,19 +94,13 @@ pub(super) const RULE: f32 = 0.07;
 /// The line of a workspace's repositories with no agent, before the pointer is on it (P5-134;
 /// fainter since P5-201).
 const VACANCIES: f32 = 0.8;
-/// A repository with no agent beside agents (P5-202): a dashed slot with a plus, centred on the
-/// rows' avatars' column; its line's height and its name's size; at rest the slot as a share of
-/// the text colour, and under the pointer the line's face and the slot's as shares of the accent.
-const SLOT: f32 = 22.0;
+/// A repository with no agent beside agents (P5-202): a plus centred on the rows' marks' column
+/// (P5-243); its line's height and its name's size; under the pointer the line's face as a share
+/// of the accent.
+const SLOT: f32 = 12.0;
 const SLOT_LINE: f32 = 32.0;
-const SLOT_NAME: f32 = 12.0;
-const SLOT_REST: f32 = 0.28;
+const SLOT_NAME: f32 = 12.5;
 const SLOT_LIT_FACE: f32 = 0.07;
-const SLOT_LIT_FILL: f32 = 0.12;
-/// The folded composite line's two slots, the second over the first (P5-202): how high they are,
-/// and how wide together (as `SLOTS_SVG` lies).
-const SLOTS: f32 = 16.0;
-const SLOTS_WIDE: f32 = SLOTS * 34.0 / 22.0;
 /// The menus, and the panel.
 const GROUP_MENU: f32 = 232.0;
 const AGENT_MENU: f32 = 216.0;
@@ -117,11 +114,6 @@ const BOX: f32 = 13.0;
 const PANEL_REST: f32 = 340.0;
 /// How long the folder a repository is in may run, beside its name when another has that name.
 const TWIN_PATH: usize = 24;
-
-/// A repository with no agent (P5-202): a dashed circle with a plus in it.
-const SLOT_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 22 22"><circle cx="11" cy="11" r="10" fill="none" stroke="#000" stroke-width="1.2" stroke-dasharray="2.6 2.4"/><path d="M11 7.2v7.6M7.2 11h7.6" fill="none" stroke="#000" stroke-width="1.5" stroke-linecap="round"/></svg>"##;
-/// Several (P5-202): two dashed circles, the second over the first and a plus in it.
-const SLOTS_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 34 22"><mask id="under"><rect width="34" height="22" fill="#fff"/><circle cx="23" cy="11" r="11.6" fill="#000"/></mask><circle cx="11" cy="11" r="10" fill="none" stroke="#000" stroke-width="1.5" stroke-dasharray="2.6 2.4" mask="url(#under)"/><circle cx="23" cy="11" r="10" fill="none" stroke="#000" stroke-width="1.5" stroke-dasharray="2.6 2.4"/><path d="M23 7.2v7.6M19.2 11h7.6" fill="none" stroke="#000" stroke-width="1.8" stroke-linecap="round"/></svg>"##;
 
 /// What floats over the list, one at a time.
 pub(super) enum Floating {
@@ -190,6 +182,34 @@ pub(super) struct GroupMenu {
     /// The name as the heading shows it.
     title: String,
     repos: Vec<PathBuf>,
+    /// It stands for its workspace, whose menu follows its own (P5-243).
+    stands: bool,
+    /// `Remove workspace` in that was clicked, for the click that confirms it.
+    removing: bool,
+}
+
+/// What a workspace's menu offers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Offer {
+    NewAgent,
+    Star,
+    Rename,
+    Add,
+    /// Folds it, as a click on its title does.
+    Fold,
+    /// After a rule.
+    Remove,
+}
+
+/// A workspace's menu's rows; on the `⋯` of a row that stands for it (`in_row`), which has no
+/// title to click, `Fold` among them (P5-243).
+fn offers(in_row: bool) -> Vec<Offer> {
+    let mut offers = vec![Offer::NewAgent, Offer::Star, Offer::Rename, Offer::Add];
+    if in_row {
+        offers.push(Offer::Fold);
+    }
+    offers.push(Offer::Remove);
+    offers
 }
 
 /// The panel that picks a workspace's repositories.
@@ -205,17 +225,6 @@ pub(super) struct Editor {
     /// Why the folder chosen was not added.
     note: Option<SharedString>,
     _changed: Option<Subscription>,
-}
-
-/// How a workspace's tile is drawn (P5-201).
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Sign {
-    /// On its line on the Idle shelf.
-    Row,
-    /// On its title: smaller.
-    Title,
-    /// On the title of one opened with no agent: fainter, with a ring of its tint inside its edge.
-    Raised,
 }
 
 /// The Idle shelf's filter while it is open (P5-201): the field, the line selected among those it
@@ -254,6 +263,24 @@ fn input_colors(theme: &Theme) -> text_input::Colors {
         selection: hsla(theme.fg(|t| t.focus), 0.3),
         faded: theme.is_faded(),
     }
+}
+
+/// The star after a starred workspace's name, `size` points.
+pub(super) fn star(theme: &Theme, ui: &UiFont, size: f32) -> Div {
+    let dimmer = hsla(theme.fg(|t| t.agents_dimmer), 1.0);
+    let star = footer_icon::sized(Icon::Star { on: true }, dimmer, ui.scale(size));
+    div().flex_shrink_0().opacity(STAR).child(star)
+}
+
+/// A repository with no agent (P5-243): a plus as wide as a row's mark.
+fn slot(color: Hsla, ui: &UiFont) -> Div {
+    div()
+        .flex_shrink_0()
+        .size(ui.px(ROW_MARK))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(footer_icon::sized(Icon::Plus, color, ui.scale(SLOT)))
 }
 
 /// What a workspace holds, faint after its name in a menu, or on its line among the idle ones.
@@ -461,24 +488,24 @@ impl Sidebar {
 
     // The tray.
 
-    /// The mark led by the cards of the agents `stack` names, front first (P5-91): as a split
-    /// tab's mark, each the kind's icon in its colour, no status dot. A folded workspace's title
-    /// wears it, and a folded group's heading (P5-128).
-    pub(super) fn stack_mark(&self, stack: &[String], ui: &UiFont) -> AnyElement {
-        let agents = &self.listing.panel.agents;
-        let faces: Vec<_> = stack
-            .iter()
-            .map(|name| {
-                let kind = agents
-                    .iter()
-                    .find(|a| a.name == *name)
-                    .and_then(|a| a.kind.as_deref())
-                    .unwrap_or_default();
-                tab_stack::Face::of_kind(&self.theme, kind)
-            })
-            .collect();
-        let inks = tab_stack::Inks::of(&self.theme);
-        tab_stack::stack(&faces, inks, ui.scale(1.0)).into_any_element()
+    /// The marks of the agents `stack` names, the front one first (P5-91), small and as their rows
+    /// have them (P5-243). A folded workspace's title wears them, and a folded group's heading
+    /// (P5-128).
+    pub(super) fn stack_mark(&self, stack: &[String], now: f64, ui: &UiFont) -> AnyElement {
+        let panel = &self.listing.panel;
+        let marks = stack.iter().filter_map(|name| {
+            let a = panel.agents.iter().find(|a| a.name == *name)?;
+            let as_row = card::marked(panel, a, self.selected.as_deref(), &self.here, now);
+            let who = (a.kind.as_deref(), a.name.as_str());
+            Some(mark(&self.theme, ui, who, as_row, STACK_MARK))
+        });
+        div()
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .gap(ui.px(STACK_GAP))
+            .children(marks)
+            .into_any_element()
     }
 
     /// Whether the column is light: its tiles, glows and wells take another share.
@@ -486,36 +513,18 @@ impl Sidebar {
         hsla(self.theme.bg(|t| t.agents_bg), 1.0).l >= 0.5
     }
 
-    /// A workspace's tile (P5-201): its initials on its own tint, as `kind` says to draw it.
-    pub(super) fn sign(&self, name: &str, kind: Sign, ui: &UiFont) -> Div {
+    /// A workspace's tile on the Idle shelf (P5-201): its initials on its own tint.
+    pub(super) fn sign(&self, name: &str, ui: &UiFont) -> Div {
         let monogram = self.theme.monogram(workspaces::tint(name));
-        let hue = hsla(monogram.hue, 1.0);
-        let faint = if kind == Sign::Raised {
-            SIGN_FAINT
-        } else {
-            1.0
-        };
-        let size = match kind {
-            Sign::Title => TITLE_SIGN,
-            Sign::Row | Sign::Raised => SIGN,
-        };
-        let ring = (kind == Sign::Raised).then(|| BoxShadow {
-            color: hue.opacity(SIGN_RING * faint),
-            offset: point(px(0.0), px(0.0)),
-            blur_radius: px(0.0),
-            spread_radius: px(1.0),
-            inset: true,
-        });
         div()
             .flex_shrink_0()
-            .size(ui.px(size))
+            .size(ui.px(SIGN))
             .flex()
             .items_center()
             .justify_center()
-            .rounded(ui.px(size * 7.0 / SIGN))
-            .bg(hue.opacity(monogram.share * faint))
-            .when_some(ring, |tile, ring| tile.shadow(vec![ring]))
-            .text_size(ui.px(size * 10.0 / SIGN))
+            .rounded(ui.px(7.0))
+            .bg(hsla(monogram.hue, monogram.share))
+            .text_size(ui.px(10.0))
             .font_weight(FontWeight::BOLD)
             .text_color(hsla(monogram.ink, 1.0))
             .child(workspaces::initials(name))
@@ -559,11 +568,12 @@ impl Sidebar {
 
     /// A workspace: its title and under it `inside`, its groups' lines, on one ground; folded, the
     /// title alone with the bar of all its agents, on the top card of a pile and led by its
-    /// agents' cards stacked (P5-91). A click on the title folds it or opens it. Its title: its
-    /// tile, name and star, and at the right how many agents, before that under the pointer `⋯`
-    /// and the arrow (P5-227); folded, the bar and the arrow always. Opened with no agent, its
-    /// tray is dashed and fainter, `Put back` on its title, and `inside` says nothing runs there
-    /// (P5-201). `first` when nothing is above it in the list.
+    /// agents' marks (P5-91). A click on the title folds it or opens it. Its title, small: its
+    /// name and star, and at the right, while the pointer is anywhere on the workspace, `⋯`, the
+    /// arrow and how many agents (P5-243); folded, all but `⋯` always. One of one repository of
+    /// its name has no title but while it is renamed (P5-243). Opened with no agent, its tray is
+    /// dashed and fainter, `Put back` on its title, and `inside` says nothing runs there (P5-201).
+    /// `first` when nothing is above it in the list.
     pub(super) fn tray(
         &self,
         tray: card::Tray,
@@ -587,10 +597,14 @@ impl Sidebar {
             stack,
             opened,
             starred,
+            one,
         } = tray;
+        let renaming = self.renaming(&name);
+        if one && renaming.is_none() {
+            return self.loose(inside, first);
+        }
         let hover: SharedString = format!("workspace-{name}").into();
         let menu_open = self.workspace_menu_open(&name);
-        let renaming = self.renaming(&name);
         // Opened with no agent, it goes back to the list's foot rather than folding (P5-134).
         let fold = {
             let name = name.clone();
@@ -602,6 +616,8 @@ impl Sidebar {
                 }
             })
         };
+        // The field that renames it takes the title's room.
+        let field = renaming.is_some();
         let label = match renaming {
             Some(input) => self.rename_field(&name, input, &ui, cx).into_any_element(),
             None => div()
@@ -610,35 +626,48 @@ impl Sidebar {
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .text_ellipsis()
-                .text_size(ui.px(TITLE_NAME))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(text)
+                .map(|label| {
+                    if folded {
+                        label
+                            .text_size(ui.px(FOLDED_NAME))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(text)
+                    } else {
+                        label
+                            .text_size(ui.px(TITLE_NAME))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(dimmer)
+                    }
+                })
                 .child(name.clone())
                 .into_any_element(),
         };
         let named = div()
             .flex_shrink(1.0)
+            .when(field, |named| named.flex_1())
             .min_w(px(0.0))
             .flex()
             .items_center()
             .gap(ui.px(5.0))
             .child(label)
             .when(starred, |named| {
-                named.child(footer_icon::sized(
-                    Icon::Star { on: true },
-                    dimmer,
-                    ui.scale(11.5),
-                ))
+                named.child(star(&self.theme, &ui, if folded { 11.5 } else { ROW_STAR }))
             });
-        // Folded, its agents' cards stacked as a split tab's, with no status dot (the bar says);
-        // with none, the sheets. Open, its tile (P5-201).
-        let mark = if !folded {
-            let kind = if opened { Sign::Raised } else { Sign::Title };
-            self.sign(&name, kind, &ui).into_any_element()
-        } else if stack.is_empty() {
-            footer_icon::icon(Icon::Layers, accent, ui.scale(1.0)).into_any_element()
-        } else {
-            self.stack_mark(&stack, &ui)
+        // Folded, its agents' marks; with none, the sheets.
+        let mark = folded.then(|| {
+            if stack.is_empty() {
+                footer_icon::icon(Icon::Layers, accent, ui.scale(1.0)).into_any_element()
+            } else {
+                self.stack_mark(&stack, now(), &ui)
+            }
+        });
+        // Shown by its opacity (P5-201 rework 1) while the pointer is on the workspace, or its menu
+        // is open; folded, always.
+        let shown = |part: Div| {
+            part.when(!folded && !menu_open, |part| {
+                part.opacity(0.0)
+                    .group_hover(hover.clone(), |style| style.opacity(1.0))
+            })
         };
         let chevron = footer_icon::sized(
             if folded { Icon::Forward } else { Icon::Down },
@@ -647,16 +676,19 @@ impl Sidebar {
         );
         let title = div()
             .id(ElementId::Name(hover.clone()))
-            .group(hover.clone())
             .relative()
             .flex()
             .items_center()
             .gap(ui.px(7.0))
-            .h(ui.px(if folded { FOLDED } else { TITLE }))
+            .h(ui.px(match (folded, opened) {
+                (true, _) => FOLDED,
+                (false, true) => RAISED_TITLE,
+                (false, false) => TITLE,
+            }))
             .px(px(ROW_X))
             .cursor_pointer()
             .on_click(fold)
-            .child(mark)
+            .children(mark)
             .child(named)
             // Hollow, as on a folded group: the agent the active pane shows is folded away.
             .when(folded && showing, |title| {
@@ -669,7 +701,7 @@ impl Sidebar {
                         .border_color(accent),
                 )
             })
-            .child(div().flex_1());
+            .when(!field, |title| title.child(div().flex_1()));
         let count = div()
             .flex_shrink_0()
             .text_size(ui.px(COUNT))
@@ -681,28 +713,24 @@ impl Sidebar {
                 .child(self.put_back(&name, &ui, cx))
                 .child(self.options_button(&name, &hover, menu_open, &ui, true, cx))
         } else {
-            // Folded, how all its agents are doing. The arrow, shown by its opacity (P5-201 rework
-            // 1), stays while it is folded. How many, at the far right.
+            // Folded, how all its agents are doing. How many, at the far right.
             title
                 .child(self.options_button(&name, &hover, menu_open, &ui, false, cx))
                 .when(folded, |title| {
                     title.child(bar_of(&self.theme, &ui, bar, BAR_MAX))
                 })
-                .child(div().flex_shrink_0().child(chevron).when(!folded, |arrow| {
-                    arrow
-                        .opacity(0.0)
-                        .group_hover(hover.clone(), |style| style.opacity(1.0))
-                }))
-                .child(count)
+                .child(shown(div().flex_shrink_0().child(chevron)))
+                .child(shown(count))
         };
         let title = title.when(menu_open, |title| {
             title.child(Self::hung(self.workspace_menu(&name, &ui, cx), false))
         });
         if folded {
-            return self.pile(title, stack.len(), menu_open, first);
+            return self.pile(title.group(hover), stack.len(), menu_open, first);
         }
         if !opened {
-            return (self.ground(first).child(title).children(inside)).into_any_element();
+            let ground = self.ground(first).group(hover);
+            return ground.child(title).children(inside).into_any_element();
         }
         // Fainter than one in use, and dashed (P5-201).
         div()
@@ -1092,9 +1120,9 @@ impl Sidebar {
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.fold_idle(cx)))
                     .child(
                         div()
-                            .text_size(ui.px(NAME))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(dim)
+                            .text_size(ui.px(TITLE_NAME))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(dimmer)
                             .child("Idle"),
                     )
                     .child(
@@ -1364,7 +1392,7 @@ impl Sidebar {
                 }
             })
             .on_click(raise)
-            .child(self.sign(name, Sign::Row, &ui))
+            .child(self.sign(name, &ui))
             .child(words)
             .child(corner)
             .when(menu_open, |row| {
@@ -1628,10 +1656,10 @@ impl Sidebar {
     }
 
     /// The repositories of `workspace` with no agent, in one faint line after its groups (P5-134):
-    /// two dashed slots one over the other, their names with ` · ` between, `no agents` and the
-    /// arrow right after (P5-202). Opened out, the line says `No agents`, how many and the arrow,
-    /// and its repositories follow a line each, their names alone (P5-164). A click opens them
-    /// out, or puts them back.
+    /// a plus (P5-243), their names with ` · ` between, `no agents` and the arrow right after
+    /// (P5-202). Opened out, the line says `No agents`, how many and the arrow, and its
+    /// repositories follow a line each, their names alone (P5-164). A click opens them out, or
+    /// puts them back.
     pub(super) fn vacancies(
         &self,
         workspace: &str,
@@ -1677,19 +1705,10 @@ impl Sidebar {
                         .child(repos.len().to_string()),
                 )
         } else {
-            let slots = svg()
-                .data(SLOTS_SVG)
-                .flex_shrink_0()
-                .w(ui.px(SLOTS_WIDE))
-                .h(ui.px(SLOTS))
-                .text_color(fg(|t| t.agents_text).opacity(SLOT_REST));
-            // The two slots centred on the rows' avatars' column, as one slot's line has it, and
-            // the names in line with the rows' titles.
-            let beside = (ROW_AVATAR - SLOTS_WIDE) / 2.0;
-            row.pl(px(ROW_X) + ui.px(beside))
-                .pr(px(ROW_X))
+            // On the rows' marks' column, the names in line with the rows' titles.
+            row.px(px(ROW_X))
                 .gap(ui.px(6.0))
-                .child(slots.mr(ui.px(ROW_AVATAR_GAP + beside - 6.0)))
+                .child(slot(dimmer, &ui).mr(ui.px(ROW_MARK_GAP - 6.0)))
                 .child(
                     div()
                         .flex_shrink(1.0)
@@ -1822,10 +1841,10 @@ impl Sidebar {
 
     /// A whole repository of `workspace` with no agent now, or (`None`) a workspace with nothing
     /// to list: a faint line, and a way to start an agent there (P5-93). For the repository
-    /// (P5-202): a dashed slot with a plus on the rows' avatars' column and its name (P5-227);
-    /// under the pointer the line is lit in the accent, the slot too, the name brighter, and
-    /// `New Agent` at its end; a click anywhere on it starts an agent there. For the empty
-    /// workspace, `No agents` and a `New Agent` button.
+    /// (P5-202): a plus on the rows' marks' column and its name (P5-227, P5-243); under the
+    /// pointer the line is lit in the accent, the name brighter, and `New Agent` at its end; a
+    /// click anywhere on it starts an agent there. For the empty workspace, `No agents` and a
+    /// `New Agent` button.
     pub(super) fn vacant(
         &self,
         workspace: &str,
@@ -1893,36 +1912,21 @@ impl Sidebar {
                 .child(div().h(px(0.0)).flex().items_center().child(button))
                 .into_any_element();
         };
-        let slot = div()
-            .flex_shrink_0()
-            .size(ui.px(SLOT))
-            .rounded_full()
-            .group_hover(hover.clone(), move |style| {
-                style.bg(accent.opacity(SLOT_LIT_FILL))
-            })
-            .child(
-                svg()
-                    .data(SLOT_SVG)
-                    .size(ui.px(SLOT))
-                    .text_color(text.opacity(SLOT_REST))
-                    .group_hover(hover.clone(), move |style| style.text_color(accent)),
-            );
         div()
             .id(hover.clone())
             .group(hover.clone())
             .flex()
             .items_center()
-            // The slot centred on the rows' avatars' column, the name in line with their titles.
-            .gap(ui.px(ROW_AVATAR_GAP + (ROW_AVATAR - SLOT) / 2.0))
+            // On the rows' marks' column, the name in line with their titles.
+            .gap(ui.px(ROW_MARK_GAP))
             .h(ui.px(SLOT_LINE))
-            .pl(px(ROW_X) + ui.px((ROW_AVATAR - SLOT) / 2.0))
-            .pr(px(ROW_X))
+            .px(px(ROW_X))
             .rounded(px(ROW_RADIUS))
             .cursor_pointer()
             .hover(move |style| style.bg(accent.opacity(SLOT_LIT_FACE)))
             .on_click(on_click)
             .text_size(ui.px(SLOT_NAME))
-            .child(slot)
+            .child(slot(dimmer, &ui))
             .child(
                 div()
                     .flex_shrink(1.0)
@@ -2118,7 +2122,11 @@ impl Sidebar {
             .collect();
         let mut panel = self
             .floated(popover::panel(theme, ui), "group-workspaces", cx)
-            .w(ui.px(GROUP_MENU))
+            .w(ui.px(if menu.stands {
+                WORKSPACE_MENU
+            } else {
+                GROUP_MENU
+            }))
             .mt(ui.px(4.0));
         if !others.is_empty() {
             panel = panel.child(popover::heading(
@@ -2158,7 +2166,7 @@ impl Sidebar {
                         this.remove_group(&menu, window, cx)
                     })
                 };
-                panel.child(
+                let panel = panel.child(
                     popover::row(
                         theme,
                         ui,
@@ -2168,7 +2176,13 @@ impl Sidebar {
                         popover::Tone::Plain,
                     )
                     .on_click(on_click),
-                )
+                );
+                if menu.stands {
+                    let panel = panel.child(popover::rule(theme, ui));
+                    self.offered(panel, workspace, Some(menu), ui, cx)
+                } else {
+                    panel
+                }
             }
             None => {
                 let picks = Picks {
@@ -2250,52 +2264,133 @@ impl Sidebar {
         panel.child(self.new_row(picks, ui, cx))
     }
 
-    /// The menu of a workspace's `⋯`: renaming it, picking its members, and removing it, which
-    /// asks once more in the menu.
+    /// The menu of a workspace's `⋯`.
     fn workspace_menu(
         &self,
         name: &str,
         ui: &UiFont,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<Div> {
+        let panel = self
+            .floated(popover::panel(&self.theme, ui), "workspace-menu", cx)
+            .w(ui.px(WORKSPACE_MENU))
+            .mt(ui.px(4.0));
+        self.offered(panel, name, None, ui, cx)
+    }
+
+    /// `panel` with what the workspace's menu offers (see [`offers`]): a new agent in it, its star,
+    /// renaming it, picking its members, and removing it, which asks once more in the menu. `row`
+    /// the menu it is in, of the group that stands for it: folding it, too.
+    fn offered(
+        &self,
+        panel: gpui::Stateful<Div>,
+        name: &str,
+        row: Option<&GroupMenu>,
+        ui: &UiFont,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<Div> {
         let theme = &*self.theme;
         let fg = |pick: Pick| hsla(theme.fg(pick), 1.0);
-        let removing = matches!(
-            &self.floating,
-            Some(Floating::Workspace { removing: true, .. })
-        );
-        let new_agent = {
-            let name = name.to_owned();
-            cx.listener(move |this, _: &ClickEvent, window, cx| {
-                this.new_agent_in(&name, None, window, cx)
-            })
+        let plain = |id: &'static str, icon: Icon, words: &'static str| {
+            popover::row(theme, ui, id, icon, words, popover::Tone::Plain)
         };
-        let rename = {
+        let mut panel = panel;
+        for offer in offers(row.is_some()) {
             let name = name.to_owned();
-            cx.listener(move |this, _: &ClickEvent, window, cx| {
-                this.start_rename(&name, window, cx)
-            })
-        };
-        let add = {
-            let name = name.to_owned();
-            cx.listener(move |this, _: &ClickEvent, window, cx| {
-                this.edit_members(&name, window, cx)
-            })
-        };
-        let remove = {
-            let name = name.to_owned();
-            cx.listener(move |this, _: &ClickEvent, window, cx| {
-                if removing {
-                    this.remove_workspace(&name, window, cx);
-                } else {
-                    this.floating = Some(Floating::Workspace {
-                        name: name.clone(),
-                        removing: true,
-                    });
-                    cx.notify();
+            panel = match offer {
+                Offer::NewAgent => panel.child(
+                    plain("workspace-new-agent", Icon::NewAgent, "New Agent…").on_click(
+                        cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            this.new_agent_in(&name, None, window, cx)
+                        }),
+                    ),
+                ),
+                Offer::Star => {
+                    // Starred or not, as the list kept has it (P5-201).
+                    let starred =
+                        (self.listing.panel.workspaces.get(&name)).is_some_and(|w| w.starred);
+                    let icon = footer_icon::sized(
+                        Icon::Star { on: starred },
+                        fg(|t| t.agents_dim),
+                        ui.scale(footer_icon::SIZE - 1.0),
+                    );
+                    panel.child(
+                        popover::lead_row(theme, ui, "workspace-star", icon, false)
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .child(if starred { "Unstar" } else { "Star" }),
+                            )
+                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                this.close_floating(window, cx);
+                                this.toggle_star(&name, cx);
+                            })),
+                    )
                 }
-            })
+                Offer::Rename => {
+                    let pencil =
+                        footer_icon::icon(Icon::Pencil, fg(|t| t.agents_dim), ui.scale(1.0));
+                    panel.child(
+                        popover::lead_row(theme, ui, "workspace-rename", pencil, false)
+                            .child(div().flex_1().child("Rename"))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                this.start_rename(&name, window, cx)
+                            })),
+                    )
+                }
+                Offer::Add => panel.child(
+                    plain("workspace-add", Icon::Plus, "Add repositories…").on_click(cx.listener(
+                        move |this, _: &ClickEvent, window, cx| {
+                            this.edit_members(&name, window, cx)
+                        },
+                    )),
+                ),
+                Offer::Fold => {
+                    panel.child(plain("workspace-fold", Icon::FoldAll, "Fold").on_click(
+                        cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            this.close_floating(window, cx);
+                            this.fold_workspace(&name, cx);
+                        }),
+                    ))
+                }
+                Offer::Remove => panel
+                    .child(popover::rule(theme, ui))
+                    .child(self.remove_row(name, row, ui, cx)),
+            };
+        }
+        panel
+    }
+
+    /// `Remove workspace` at the foot of what [`Self::offered`] adds: the first click asks.
+    fn remove_row(
+        &self,
+        name: String,
+        row: Option<&GroupMenu>,
+        ui: &UiFont,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<Div> {
+        let fg = |pick: Pick| hsla(self.theme.fg(pick), 1.0);
+        let removing = match &self.floating {
+            Some(Floating::Workspace { removing, .. }) => *removing,
+            Some(Floating::Group(menu)) => menu.removing,
+            _ => false,
         };
+        let row = row.cloned();
+        let remove = cx.listener(move |this, _: &ClickEvent, window, cx| {
+            if removing {
+                this.remove_workspace(&name, window, cx);
+            } else {
+                let removing = true;
+                this.floating = Some(match row.clone() {
+                    Some(row) => Floating::Group(GroupMenu { removing, ..row }),
+                    None => Floating::Workspace {
+                        name: name.clone(),
+                        removing,
+                    },
+                });
+                cx.notify();
+            }
+        });
         let red = fg(|t| t.agents_red);
         let lead = |icon: AnyElement| {
             div()
@@ -2305,108 +2400,53 @@ impl Sidebar {
                 .justify_center()
                 .child(icon)
         };
-        let pencil = footer_icon::icon(Icon::Pencil, fg(|t| t.agents_dim), ui.scale(1.0));
-        // Starred or not, as the list kept has it (P5-201).
-        let starred = (self.listing.panel.workspaces.get(name)).is_some_and(|w| w.starred);
-        let star_icon = footer_icon::sized(
-            Icon::Star { on: starred },
-            fg(|t| t.agents_dim),
-            ui.scale(footer_icon::SIZE - 1.0),
-        );
-        let star = {
-            let name = name.to_owned();
-            cx.listener(move |this, _: &ClickEvent, window, cx| {
-                this.close_floating(window, cx);
-                this.toggle_star(&name, cx);
+        div()
+            .id("workspace-remove")
+            .flex()
+            .items_start()
+            .gap(ui.px(10.0))
+            .px(ui.px(9.0))
+            .py(ui.px(6.0))
+            .rounded(ui.px(6.0))
+            .cursor_pointer()
+            .map(|row| {
+                let tint = red.opacity(0.16);
+                if removing {
+                    row.bg(tint)
+                } else {
+                    row.hover(move |style| style.bg(tint))
+                }
             })
-        };
-        self.floated(popover::panel(theme, ui), "workspace-menu", cx)
-            .w(ui.px(WORKSPACE_MENU))
-            .mt(ui.px(4.0))
+            .on_click(remove)
             .child(
-                popover::row(
-                    theme,
-                    ui,
-                    "workspace-new-agent",
-                    Icon::NewAgent,
-                    "New Agent…",
-                    popover::Tone::Plain,
-                )
-                .on_click(new_agent),
+                lead(footer_icon::icon(Icon::Close, red, ui.scale(1.0)).into_any_element())
+                    .mt(ui.px(1.0)),
             )
-            .child(
-                popover::lead_row(theme, ui, "workspace-star", star_icon, false)
-                    .child(
-                        div()
-                            .flex_1()
-                            .child(if starred { "Unstar" } else { "Star" }),
-                    )
-                    .on_click(star),
-            )
-            .child(
-                popover::lead_row(theme, ui, "workspace-rename", pencil, false)
-                    .child(div().flex_1().child("Rename"))
-                    .on_click(rename),
-            )
-            .child(
-                popover::row(
-                    theme,
-                    ui,
-                    "workspace-add",
-                    Icon::Plus,
-                    "Add repositories…",
-                    popover::Tone::Plain,
-                )
-                .on_click(add),
-            )
-            .child(popover::rule(theme, ui))
             .child(
                 div()
-                    .id("workspace-remove")
+                    .flex_1()
+                    .min_w(px(0.0))
                     .flex()
-                    .items_start()
-                    .gap(ui.px(10.0))
-                    .px(ui.px(9.0))
-                    .py(ui.px(6.0))
-                    .rounded(ui.px(6.0))
-                    .cursor_pointer()
-                    .map(|row| {
-                        let tint = red.opacity(0.16);
-                        if removing {
-                            row.bg(tint)
-                        } else {
-                            row.hover(move |style| style.bg(tint))
-                        }
-                    })
-                    .on_click(remove)
+                    .flex_col()
+                    .gap(px(2.0))
                     .child(
-                        lead(footer_icon::icon(Icon::Close, red, ui.scale(1.0)).into_any_element())
-                            .mt(ui.px(1.0)),
+                        div()
+                            .when(removing, |label| label.text_color(red))
+                            .child(if removing {
+                                "Click again to remove"
+                            } else {
+                                "Remove workspace"
+                            }),
                     )
                     .child(
                         div()
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .flex()
-                            .flex_col()
-                            .gap(px(2.0))
-                            .child(div().when(removing, |label| label.text_color(red)).child(
-                                if removing {
-                                    "Click again to remove"
-                                } else {
-                                    "Remove workspace"
-                                },
-                            ))
+                            .whitespace_normal()
+                            .text_size(ui.px(COUNT))
+                            .line_height(relative(1.35))
+                            .text_color(fg(|t| t.agents_dimmer))
                             .child(
-                                div()
-                                    .whitespace_normal()
-                                    .text_size(ui.px(COUNT))
-                                    .line_height(relative(1.35))
-                                    .text_color(fg(|t| t.agents_dimmer))
-                                    .child(
-                                        "Agents keep running. Its repositories go back to the \
-                                         list.",
-                                    ),
+                                "Agents keep running. Its repositories go back to the \
+                                 list.",
                             ),
                     ),
             )
@@ -2440,12 +2480,17 @@ impl Sidebar {
             group: heading.group.clone(),
             title: heading.title.trim_end_matches('/').to_owned(),
             repos: heading.repos.clone(),
+            stands: heading.stands.is_some(),
+            removing: false,
         };
+        let stands = menu.stands;
         let key = group_key(menu.workspace.as_deref(), &menu.group);
         let open =
             matches!(&self.floating, Some(floating @ Floating::Group(_)) if floating.key() == key);
         let tip = Tip {
-            text: if menu.workspace.is_some() {
+            text: if stands {
+                "Options".into()
+            } else if menu.workspace.is_some() {
                 "Move or remove".into()
             } else {
                 "Add to workspace".into()
@@ -2493,11 +2538,13 @@ impl Sidebar {
                                 .opacity(0.0)
                                 .group_hover(hover.clone(), |style| style.opacity(1.0))
                         })
-                        .child(footer_icon::sized(
-                            Icon::NewWorkspace,
-                            accent,
-                            ui.scale(15.0),
-                        )),
+                        .child(if stands {
+                            footer_icon::icon(Icon::Dots, fg(|t| t.agents_dim), ui.scale(0.9))
+                                .into_any_element()
+                        } else {
+                            footer_icon::sized(Icon::NewWorkspace, accent, ui.scale(15.0))
+                                .into_any_element()
+                        }),
                 )
                 .into_any_element(),
             None => button
@@ -3072,5 +3119,24 @@ pub(super) fn tip_group(card: &Card) -> Option<String> {
     match &card.workspace {
         Some(workspace) => Some(format!("{workspace} › {}", group.unwrap_or_default())),
         None => group,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// P5-243: with no title of its own, all a workspace's title did is in its row's `⋯`.
+    #[test]
+    fn a_row_that_stands_for_its_workspace_offers_its_menu_and_fold() {
+        let menu = offers(false);
+        let row = offers(true);
+        assert!(menu.iter().all(|offer| row.contains(offer)), "{row:?}");
+        assert!(row.contains(&Offer::Fold));
+        // On a title, a click folds it.
+        assert!(!menu.contains(&Offer::Fold));
+        // Removing it is the last, by itself after a rule.
+        assert_eq!(row.last(), Some(&Offer::Remove));
+        assert_eq!(menu.last(), Some(&Offer::Remove));
     }
 }

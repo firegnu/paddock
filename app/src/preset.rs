@@ -81,13 +81,12 @@ pub const AGENTS_SANDBOX: Color = Color::Rgb(0x6c, 0xc4, 0xad);
 /// How a preset's sidebar column lies over the system's sidebar material (P5-19b): `wash`, how
 /// much of the sidebar's own colour is laid over the material; `lit`, how much of the text colour
 /// lights a selected card, tile or button there (a hovered one takes half of it, the strip's rules
-/// as much); `waiting`, how much amber a waiting card takes; `dim` and `dimmer`, how far the two
-/// quiet text colours step towards the text colour there, to read on the brighter ground (P5-19c).
+/// as much); `dim` and `dimmer`, how far the two quiet text colours step towards the text colour
+/// there, to read on the brighter ground (P5-19c).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Frost {
     pub wash: f32,
     pub lit: f32,
-    pub waiting: f32,
     pub dim: f32,
     pub dimmer: f32,
 }
@@ -228,7 +227,6 @@ impl Preset {
             Preset::Dune => Frost {
                 wash: 0.45,
                 lit: 0.10,
-                waiting: 0.11,
                 dim: 0.56,
                 dimmer: 0.48,
             },
@@ -238,14 +236,12 @@ impl Preset {
             Preset::Tide => Frost {
                 wash: 0.45,
                 lit: 0.12,
-                waiting: 0.12,
                 dim: 0.46,
                 dimmer: 0.40,
             },
             Preset::Lagoon => Frost {
                 wash: 0.45,
                 lit: 0.12,
-                waiting: 0.12,
                 dim: 0.42,
                 dimmer: 0.36,
             },
@@ -256,7 +252,6 @@ impl Preset {
             Preset::Catppuccin => Frost {
                 wash: 0.45,
                 lit: 0.12,
-                waiting: 0.12,
                 dim: 0.62,
                 dimmer: 0.48,
             },
@@ -267,28 +262,24 @@ impl Preset {
             Preset::Latte => Frost {
                 wash: 0.45,
                 lit: 0.10,
-                waiting: 0.14,
                 dim: 0.64,
                 dimmer: 0.53,
             },
             Preset::TokyoNight => Frost {
                 wash: 0.45,
                 lit: 0.12,
-                waiting: 0.12,
                 dim: 0.72,
                 dimmer: 0.60,
             },
             Preset::RosePine => Frost {
                 wash: 0.45,
                 lit: 0.12,
-                waiting: 0.12,
                 dim: 0.50,
                 dimmer: 0.46,
             },
             Preset::Kanagawa => Frost {
                 wash: 0.45,
                 lit: 0.12,
-                waiting: 0.12,
                 dim: 0.48,
                 dimmer: 0.44,
             },
@@ -298,21 +289,18 @@ impl Preset {
             Preset::TokyoNightDay => Frost {
                 wash: 0.45,
                 lit: 0.10,
-                waiting: 0.14,
                 dim: 0.66,
                 dimmer: 0.53,
             },
             Preset::RosePineDawn => Frost {
                 wash: 0.45,
                 lit: 0.10,
-                waiting: 0.14,
                 dim: 0.64,
                 dimmer: 0.53,
             },
             Preset::KanagawaLotus => Frost {
                 wash: 0.45,
                 lit: 0.10,
-                waiting: 0.14,
                 dim: 0.64,
                 dimmer: 0.53,
             },
@@ -320,7 +308,6 @@ impl Preset {
             Preset::DuneLight | Preset::TideLight | Preset::LagoonLight => Frost {
                 wash: 0.45,
                 lit: 0.10,
-                waiting: 0.14,
                 dim: 0.64,
                 dimmer: 0.53,
             },
@@ -329,14 +316,12 @@ impl Preset {
             Preset::Memphis => Frost {
                 wash: 0.45,
                 lit: 0.10,
-                waiting: 0.12,
                 dim: 0.62,
                 dimmer: 0.48,
             },
             Preset::MemphisLight => Frost {
                 wash: 0.45,
                 lit: 0.10,
-                waiting: 0.14,
                 dim: 0.64,
                 dimmer: 0.53,
             },

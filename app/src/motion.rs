@@ -135,29 +135,13 @@ const TILT_EASE: Bezier = RING_EASE;
 const DIP_MS: f32 = 320.0;
 /// How far Pause's bars go down, at fractions of its time.
 const DIP_FRAMES: [(f32, f32); 3] = [(0.0, 0.0), (0.4, 1.5), (1.0, 0.0)];
-/// The activity grid's cells popping in one after another along the diagonal from the top left
-/// (P5-32, the design's `cellIn`): each takes this long, growing from [`CELL_FROM`] of its size
-/// as it fades in, its neighbour this much later.
-pub const CELL_IN: Duration = ms(450.0);
-pub const CELL_STAGGER: Duration = ms(18.0);
-const CELL_FROM: f32 = 0.3;
-const CELL_EASE: Bezier = Bezier(0.2, 0.8, 0.2, 1.0);
-/// Today's cell breathing: one breath in and out.
+/// The sidebar's activity rising from flat ground the first time it shows (P5-32, P5-243).
+const RISE: Duration = ms(1000.0);
+const RISE_EASE: Bezier = Bezier(0.2, 0.8, 0.2, 1.0);
+/// Today's dot breathing: one breath in and out.
 pub const GLOW: Duration = ms(2400.0);
 /// The CSS `ease-in-out` curve.
 const EASE_IN_OUT: Bezier = Bezier(0.42, 0.0, 0.58, 1.0);
-/// A cell whose commits rose at a refresh swells this long and settles.
-pub const BUMP: Duration = ms(560.0);
-/// Its size at fractions of that time.
-const BUMP_FRAMES: [(f32, f32); 3] = [(0.0, 1.0), (0.35, 1.3), (1.0, 1.0)];
-/// The light sweeping the activity grid from the top left to the bottom right (P5-34, design C's
-/// `sweep`): one sweep this often, a cell lit this long as it passes, its neighbour along the
-/// diagonal this much later.
-pub const SWEEP_EVERY: Duration = ms(7000.0);
-pub const SWEEP_LIT: Duration = ms(700.0);
-pub const SWEEP_STAGGER: Duration = ms(45.0);
-/// How lit a cell is at fractions of its time: at its brightest at about 0.3 seconds.
-const SWEEP_FRAMES: [(f32, f32); 3] = [(0.0, 0.0), (0.4, 1.0), (1.0, 0.0)];
 
 const fn ms(ms: f32) -> Duration {
     Duration::from_millis(ms as u64)
@@ -462,54 +446,14 @@ pub fn dip(play: Option<Duration>) -> Pose {
     Pose::Dip(keyframes(t, &DIP_FRAMES, SLIDE_EASE))
 }
 
-/// An activity cell's size (a share of its whole) and opacity `since` its turn to pop in came;
-/// `None` before it, when it is not there yet.
-pub fn cell_in(since: Option<Duration>) -> (f32, f32) {
-    let Some(since) = since else {
-        return (CELL_FROM, 0.0);
-    };
-    let t = CELL_EASE.at(millis(since) / millis(CELL_IN));
-    (CELL_FROM + (1.0 - CELL_FROM) * t, t.clamp(0.0, 1.0))
+/// How far the sidebar's activity has risen, 0 to 1, `since` it began to.
+pub fn rise(since: Duration) -> f32 {
+    RISE_EASE.at(millis(since) / millis(RISE))
 }
 
 /// How far today's glow has swelled, 0 to 1 and back, `t` (0 to 1) through a breath.
 pub fn glow(t: f32) -> f32 {
     EASE_IN_OUT.at(1.0 - (2.0 * t.clamp(0.0, 1.0) - 1.0).abs())
-}
-
-/// The size of a cell whose commits rose, `since` they did: it swells and settles.
-pub fn bump(since: Duration) -> f32 {
-    keyframes(
-        (millis(since) / millis(BUMP)).min(1.0),
-        &BUMP_FRAMES,
-        EASE_OUT,
-    )
-}
-
-/// How lit an activity cell `step` diagonals from the top left is, 0 to 1 and back, `since` the
-/// sweeps began.
-pub fn sweep(since: Duration, step: usize) -> f32 {
-    let Some(since) = since.checked_sub(SWEEP_STAGGER * step as u32) else {
-        return 0.0;
-    };
-    let t = millis(since) % millis(SWEEP_EVERY) / millis(SWEEP_LIT);
-    if t >= 1.0 {
-        return 0.0;
-    }
-    keyframes(t, &SWEEP_FRAMES, EASE_IN_OUT)
-}
-
-/// How long until a grid of `steps` diagonals is next drawn, `since` the sweeps began: a `frame`
-/// while the light crosses it, then not until the next sweep starts.
-pub fn sweep_wake(since: Duration, steps: usize, frame: Duration) -> Duration {
-    let crossing = SWEEP_STAGGER * steps.saturating_sub(1) as u32 + SWEEP_LIT;
-    let into = Duration::from_nanos((since.as_nanos() % SWEEP_EVERY.as_nanos()) as u64);
-    // One frame past the end, so the last cell is drawn at rest.
-    if into < crossing + frame {
-        frame
-    } else {
-        SWEEP_EVERY - into
-    }
 }
 
 /// `from` blended `t` of the way to `to`, through red, green and blue as CSS does.
@@ -811,50 +755,16 @@ mod tests {
     }
 
     #[test]
-    fn activity_cells_pop_in_then_breathe_and_swell() {
-        // Not there before its turn; then growing from 0.3 as it fades in, whole at the end.
-        assert_eq!(cell_in(None), (0.3, 0.0));
-        assert_eq!(cell_in(Some(Duration::ZERO)), (0.3, 0.0));
-        let (size, opacity) = cell_in(Some(after(150.0)));
-        assert!(
-            size > 0.6 && size < 1.0 && opacity > 0.5,
-            "{size} {opacity}"
-        );
-        for done in [CELL_IN, after(2000.0)] {
-            let (size, opacity) = cell_in(Some(done));
-            assert!(close(size, 1.0) && close(opacity, 1.0), "{size} {opacity}");
-        }
+    fn the_activity_rises_and_today_breathes() {
+        assert_eq!(rise(Duration::ZERO), 0.0);
+        assert!(rise(after(300.0)) > 0.5);
+        assert_eq!(rise(RISE), 1.0);
+        assert_eq!(rise(after(5000.0)), 1.0);
         // Today's glow rests at the ends of a breath and is fullest halfway.
         assert_eq!(glow(0.0), 0.0);
         assert_eq!(glow(1.0), 0.0);
         assert!(close(glow(0.5), 1.0));
         assert!(close(glow(0.25), glow(0.75)));
-        // A cell that rose swells to 1.3 and settles back.
-        assert_eq!(bump(Duration::ZERO), 1.0);
-        assert!(close(bump(after(0.35 * 560.0)), 1.3));
-        assert_eq!(bump(BUMP), 1.0);
-        assert_eq!(bump(after(5000.0)), 1.0);
-    }
-
-    #[test]
-    fn the_sweep_crosses_the_grid_every_seven_seconds() {
-        // The first cell lights up, brightest at about 0.3 seconds, and is back at rest by 0.7.
-        assert_eq!(sweep(Duration::ZERO, 0), 0.0);
-        assert!(close(sweep(after(280.0), 0), 1.0));
-        assert_eq!(sweep(SWEEP_LIT, 0), 0.0);
-        assert_eq!(sweep(after(3000.0), 0), 0.0);
-        // A cell ten diagonals along lights up 0.45 seconds later, nothing before its turn.
-        assert_eq!(sweep(after(280.0), 10), 0.0);
-        assert!(close(sweep(after(730.0), 10), 1.0));
-        // And again seven seconds on.
-        assert!(close(sweep(after(7280.0), 0), 1.0));
-        assert!(close(sweep(after(7730.0), 10), 1.0));
-        // Drawn every frame while it crosses 30 diagonals, then not until the next sweep.
-        let frame = after(33.0);
-        assert_eq!(sweep_wake(Duration::ZERO, 30, frame), frame);
-        assert_eq!(sweep_wake(after(1900.0), 30, frame), frame);
-        assert_eq!(sweep_wake(after(3000.0), 30, frame), after(4000.0));
-        assert_eq!(sweep_wake(after(10_000.0), 30, frame), after(4000.0));
     }
 
     #[test]

@@ -45,6 +45,56 @@ pub fn look(status: Status) -> Look {
     }
 }
 
+/// Whether a status is something going on: a row takes its colour then, and none otherwise
+/// (P5-243).
+pub fn lively(status: Status) -> bool {
+    !matches!(status, Status::Idle | Status::Paused | Status::Unknown)
+}
+
+/// How bright a row's words and mark are (P5-243): the longer it has been idle the fainter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shade {
+    /// Something is going on, it is unread or the active pane's, or it stopped just now.
+    Bright,
+    /// Idle for [`SOFT_AFTER`].
+    Soft,
+    /// Idle for [`FAINT_AFTER`].
+    Faint,
+}
+
+/// How long an agent has been idle, in seconds, as its row turns a step fainter, and another.
+const SOFT_AFTER: f64 = 5.0 * 60.0;
+const FAINT_AFTER: f64 = 3600.0;
+
+/// How bright the row of an agent in `status` is, idle since `since` (Unix seconds): `selected`,
+/// the active pane's; `unread`, it finished a turn this window hasn't shown yet.
+fn shade(status: Status, since: Option<f64>, selected: bool, unread: bool, now: f64) -> Shade {
+    if status != Status::Idle || selected || unread {
+        return Shade::Bright;
+    }
+    match since.map_or(0.0, |since| now - since) {
+        idle if idle >= FAINT_AFTER => Shade::Faint,
+        idle if idle >= SOFT_AFTER => Shade::Soft,
+        _ => Shade::Bright,
+    }
+}
+
+/// How a small mark in a folded stack stands for `a` (P5-243): its status, and as bright as its
+/// row is.
+pub fn marked(
+    panel: &Panel,
+    a: &Agent,
+    selected: Option<&str>,
+    here: &[String],
+    now: f64,
+) -> (Status, Shade) {
+    let status = panel.shown(a, now);
+    let selected = selected == Some(a.name.as_str());
+    let unread = !here.contains(&a.name) && panel.unread.contains(&a.name);
+    let shade = shade(status, origin(a, status), selected, unread, now);
+    (status, shade)
+}
+
 /// The voice hub as the ear shows it (P5-209): enough to show it in a pane, its status in
 /// words and colour, how long it has been so, and whether the ear wears its dot.
 #[derive(Clone, Debug)]
@@ -685,19 +735,21 @@ pub struct Card {
     /// It lies under its group's controller, set in by a line (P5-227).
     pub under: bool,
     pub status: Status,
-    /// Labelled `role=controller` (P5-182): a crown on the card's avatar corner, and the first
-    /// place in its group.
+    /// Labelled `role=controller` (P5-182): a crown after the name, and the first place in its
+    /// group.
     pub controller: bool,
     pub look: Look,
     /// Shown in the active pane: highlighted, and a click opens its details instead.
     pub selected: bool,
     /// The details show below the place line.
     pub expanded: bool,
+    /// How bright its words and its kind's mark are.
+    pub shade: Shade,
     /// Open in one of this window's panes: an accent ring after the name.
     pub here: bool,
     /// Finished a turn this window hasn't shown yet: an accent dot after the name.
     pub unread: bool,
-    /// The kind, in the avatar.
+    /// The kind, for the mark.
     pub brand: Option<Brand>,
     /// The `effort` label.
     pub effort: Option<String>,
@@ -795,6 +847,9 @@ pub struct Heading {
     /// in none, the repositories its agents work in, to add whole. None for a group that goes by
     /// its agents' prefix alone.
     pub repos: Vec<PathBuf>,
+    /// It is all there is of its workspace, which has its name and writes no title of its own
+    /// ([`Tray::one`]): whether that is starred.
+    pub stands: Option<bool>,
 }
 
 /// A workspace's title (P5-89): its name, how many agents it has, and their statuses for the bar
@@ -816,6 +871,9 @@ pub struct Tray {
     pub opened: bool,
     /// Starred: a small star after its name (P5-201).
     pub starred: bool,
+    /// Open, and all it holds is one repository of its own name, with agents (P5-243): its title
+    /// is not written, and the repository's line stands for it ([`Heading::stands`]).
+    pub one: bool,
 }
 
 /// A workspace with no agent on the Idle shelf (P5-134, P5-164, P5-201): its name, the names of
@@ -1019,8 +1077,11 @@ fn listed(
     };
     let showing = |agents: &[&Agent]| agents.iter().any(|a| selected == Some(a.name.as_str()));
     // A group of `workspace`, or of none: its heading, unless its first agent's row stands for
-    // it, and its cards but those folded away.
-    let section = |lines: &mut Vec<Line>, agents: &[&Agent], workspace: Option<&Workspace>| {
+    // it, and its cards but those folded away. `stands`: see [`Heading::stands`].
+    let section = |lines: &mut Vec<Line>,
+                   agents: &[&Agent],
+                   workspace: Option<&Workspace>,
+                   stands: Option<bool>| {
         let project = panel.group(agents[0]);
         let place = workspace.map(|workspace| workspace.name.as_str());
         let title = if project.is_empty() {
@@ -1067,6 +1128,7 @@ fn listed(
             stack: stacked(headed, selected),
             workspace: place.map(str::to_owned),
             repos,
+            stands,
         };
         let drawn = |a: &Agent| {
             let mut card = card(panel, a, group(&a.name), selected, here, home, now);
@@ -1116,6 +1178,15 @@ fn listed(
         }
         // Opened, it is open whatever is kept of it.
         let folded = !opened && panel.folded.workspace(name);
+        // One repository, its name, with agents: that is all of it, and says the name (P5-243).
+        let one = match &workspace.repos[..] {
+            [repo] if !folded && !opened => {
+                let repo = kanban_repos::name(repo);
+                repo.to_lowercase() == name.to_lowercase()
+                    && agents.iter().all(|a| panel.group(a) == repo)
+            }
+            _ => false,
+        };
         lines.push(Line::Workspace(Tray {
             name: name.to_owned(),
             count,
@@ -1125,6 +1196,7 @@ fn listed(
             stack: stacked(agents, selected),
             opened,
             starred: workspace.starred,
+            one,
         }));
         if folded && folds {
             continue;
@@ -1147,7 +1219,8 @@ fn listed(
             repo,
         };
         for agents in agents.chunk_by(same_group) {
-            section(&mut lines, agents, Some(workspace));
+            let stands = one.then_some(workspace.starred);
+            section(&mut lines, agents, Some(workspace), stands);
         }
         // Two or more beside agents: in one line, opened out on a click (P5-134).
         if !agents.is_empty() && vacant.len() > 1 {
@@ -1165,7 +1238,7 @@ fn listed(
         lines.extend(vacant.into_iter().map(empty));
     }
     for agents in rest.chunk_by(same_group) {
-        section(&mut lines, agents, None);
+        section(&mut lines, agents, None, None);
     }
     let idle = idle(panel);
     if !idle.is_empty() {
@@ -1203,10 +1276,10 @@ fn card(
         None => Place::new("—".into(), None),
     };
     let is_here = here.contains(&a.name);
-    let time_color: Option<Pick> = match status {
-        Status::Working | Status::Waiting | Status::Error | Status::Failed => Some(look.color),
-        _ => None,
-    };
+    let is_selected = selected == Some(a.name.as_str());
+    // Open in a pane here, it is in view: not unread.
+    let unread = !is_here && panel.unread.contains(&a.name);
+    let time_color = lively(status).then_some(look.color);
     let tip = a.cwd.as_deref().map(|cwd| {
         let dir = tilde(cwd, home);
         match branch(git) {
@@ -1237,11 +1310,11 @@ fn card(
         group: panel.group(a).to_owned(),
         status,
         controller: a.role() == Some(crate::corral::Role::Controller),
-        selected: selected == Some(a.name.as_str()),
+        selected: is_selected,
         expanded: panel.expanded.contains(&a.name),
         here: is_here,
-        // Open in a pane here, it is in view: not unread.
-        unread: !is_here && panel.unread.contains(&a.name),
+        unread,
+        shade: shade(status, origin, is_selected, unread, now),
         brand: a.kind.as_deref().map(brand),
         title: short.clone(),
         who: effort.clone(),
@@ -1824,6 +1897,38 @@ mod tests {
                 ("b".into(), None, None, None),
             ]
         );
+    }
+
+    #[test]
+    fn a_row_fades_in_three_steps_the_longer_it_is_idle_but_what_wants_eyes_stays_bright() {
+        let now = 100_000.0;
+        let idle = |ago: f64| shade(Status::Idle, Some(now - ago), false, false, now);
+        // Under five minutes, under an hour, and from then on.
+        assert_eq!(idle(0.0), Shade::Bright);
+        assert_eq!(idle(299.0), Shade::Bright);
+        assert_eq!(idle(300.0), Shade::Soft);
+        assert_eq!(idle(3599.0), Shade::Soft);
+        assert_eq!(idle(3600.0), Shade::Faint);
+        assert_eq!(idle(90_000.0), Shade::Faint);
+        // However long: something going on, unread, or in the active pane.
+        let long = Some(now - 90_000.0);
+        for status in [
+            Status::Working,
+            Status::Waiting,
+            Status::Error,
+            Status::Failed,
+            Status::Stalled,
+            Status::Starting,
+        ] {
+            assert_eq!(shade(status, long, false, false, now), Shade::Bright);
+            assert!(lively(status), "{status:?}");
+        }
+        assert_eq!(shade(Status::Idle, long, true, false, now), Shade::Bright);
+        assert_eq!(shade(Status::Idle, long, false, true, now), Shade::Bright);
+        // Nothing going on takes no colour.
+        for status in [Status::Idle, Status::Paused, Status::Unknown] {
+            assert!(!lively(status), "{status:?}");
+        }
     }
 
     #[test]

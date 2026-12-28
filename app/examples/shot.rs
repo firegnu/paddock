@@ -401,7 +401,7 @@ const TASKS: [(&str, &str, &str); 5] = [
 ];
 
 /// The further agents `--workspaces` adds: name, kind, directory, state, how long, and the rest.
-const MORE: [(&str, &str, &str, &str, f64, &str); 6] = [
+const MORE: [(&str, &str, &str, &str, f64, &str); 8] = [
     (
         "lantern/main",
         "claude",
@@ -417,6 +417,22 @@ const MORE: [(&str, &str, &str, &str, f64, &str); 6] = [
         "idle",
         1500.0,
         r#","labels":{"role":"controller","effort":"high"}"#,
+    ),
+    (
+        "reef/main",
+        "claude",
+        "reef",
+        "idle",
+        600.0,
+        r#","labels":{"role":"controller","effort":"high"}"#,
+    ),
+    (
+        "reef/dev",
+        "codex",
+        "reef",
+        "idle",
+        7200.0,
+        r#","labels":{"effort":"medium"}"#,
     ),
     (
         "gull/docs",
@@ -614,11 +630,12 @@ exec /usr/bin/git "$@"
 
     /// More repositories, and the workspaces they are in, for `--workspaces`: one with a
     /// controller and two it started beside one agent alone, and a repository without any, by name
-    /// before both; one with two of those; and several with no agent, some starred.
+    /// before both; one with two of those; one named as its one repository (P5-243); and several
+    /// with no agent, some starred.
     fn workspaces(&self) -> Result<()> {
         let at = |name: &str| self.home.join(name);
         fs::create_dir(at("notes"))?;
-        for repo in ["lantern", "tide", "gull", "moss"] {
+        for repo in ["lantern", "tide", "gull", "moss", "reef"] {
             fs::create_dir(at(repo))?;
             self.git_in(&at(repo), &["init", "-q", "-b", "main"])?;
         }
@@ -643,7 +660,7 @@ exec /usr/bin/git "$@"
             .stdin(fs::File::open(&import)?)
             .status()?;
         ensure!(done.success(), "git fast-import: {done}");
-        for repo in ["lantern", "tide", "gull", "moss"] {
+        for repo in ["lantern", "tide", "gull", "moss", "reef"] {
             self.git_in(&at(repo), &["commit", "-q", "--allow-empty", "-m", "Start"])?;
         }
         let workspace = |name: &str, repos: &[&str], starred: bool, ago: u64| {
@@ -655,6 +672,7 @@ exec /usr/bin/git "$@"
         let all = serde_json::json!([
             workspace("Field-Kit", &["almanac", "lantern", "paddock"], true, 60),
             workspace("Harbor", &["buoy", "tide", "winch"], false, 60),
+            workspace("Reef", &["reef"], true, 60),
             workspace("demo-menubar", &["menubar"], true, 90_000),
             workspace("demo-runner", &["runner"], true, 90_000),
             workspace("side-tools", &["clip", "ruler"], true, 90_000),
