@@ -78,7 +78,8 @@ impl State {
             State::Quiet => |t| t.agent_stalled,
             State::Working => |t| t.agents_blue,
             State::Reply => |t| t.agents_purple,
-            State::Idle => |t| t.agents_green,
+            // Colours are for what goes on (P5-247).
+            State::Idle => |t| t.agents_dim,
         }
     }
 }

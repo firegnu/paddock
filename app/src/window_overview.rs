@@ -12,7 +12,9 @@ use crate::{
     overview::{self, Ask, Away, Done, Files, Page, Past, Row, SPAN, State, Wanted, Who},
     overview_motion::{self, CALM, Clock, Pace, QUICK, Seen, TAILS, Way},
     overview_picture::{self, Painting, Picture, Scene},
-    quota, reduce_motion, voice_ui,
+    quota, reduce_motion,
+    sidebar::{ROW_LIGHT, ROW_SELECTED, light},
+    voice_ui,
     voice_wave::{self, Shade, Signals, Strip, Wave},
 };
 use gpui::{
@@ -421,7 +423,9 @@ impl<'a> Plan<'a> {
             let top = plan.height;
             let mut sent = match &block.lead {
                 None => {
-                    plan.put(REPOSITORY, 0.0, What::Repository(&block.name));
+                    if !block.name.is_empty() {
+                        plan.put(REPOSITORY, 0.0, What::Repository(&block.name));
+                    }
                     None
                 }
                 Some(lead) => {
@@ -890,6 +894,12 @@ impl PaddockWindow {
         self.switch(seat, window, cx);
         let metadata = self.sidebar.read(cx).metadata(&who.name);
         self.show_agent(&who.name, metadata, window, cx);
+    }
+
+    /// Whether `who` is the active pane's agent, behind the page.
+    fn in_front(&self, who: &Who) -> bool {
+        self.workspace.active_agent() == Some(who.name.as_str())
+            && self.remote().map(|link| &link.name) == who.machine.as_ref()
     }
 
     /// The agents behind the page are not looked at: a reply that comes to the active pane's
@@ -2513,14 +2523,33 @@ impl PaddockWindow {
         };
         let brand = row.kind.as_deref().map(card::brand);
         let face = (brand.as_ref(), row.who.name.as_str());
-        let face = crate::sidebar::face(&self.theme, ui, face, side);
+        let lively = !matches!(row.state, State::Idle | State::Reply);
+        let face = crate::sidebar::face(&self.theme, ui, face, side, lively);
+        // Where the user came from: the sidebar's light, out before the timeline (P5-247).
+        let in_front = self.in_front(&row.who);
+        let lights = in_front.then(|| {
+            [(ROW_SELECTED[0], words_end(plan.width)), (ROW_LIGHT, start)].map(|(share, end)| {
+                light(accent.opacity(share))
+                    .w(ui.px(end - SIDE))
+                    .rounded_l(ui.px(12.0))
+            })
+        });
         let crown = name.map(|_| {
-            crate::sidebar::crown_disc(&self.theme, ui, lit_solid)
+            // On the light, about a quarter of the way into its brighter part.
+            let under = if in_front {
+                let light = |share: f32| accent.opacity(share);
+                lit_solid
+                    .blend(light(ROW_SELECTED[0]))
+                    .blend(light(ROW_LIGHT * 0.75))
+            } else {
+                lit_solid
+            };
+            crate::sidebar::crown_disc(&self.theme, ui, under)
                 .left(ui.px(-7.0))
                 .top(ui.px(-8.0))
         });
         let avatar = words_at(left - SIDE, line.middle - above)
-            .child(face.when(idle, |face| face.opacity(0.8)))
+            .child(face)
             .children(crown);
         // Over the end of the words, which fade under them.
         let ways = lit.then(|| {
@@ -2582,6 +2611,7 @@ impl PaddockWindow {
             .when(lit || changed > 0.0, |line| line.bg(lit_ground))
             .on_hover(self.overview_hover(row.who.clone(), cx))
             .on_click(self.overview_go(row.who.clone(), cx))
+            .children(lights.into_iter().flatten())
             .child(avatar)
             .child(
                 words_at(start - SIDE, line.middle - half)
@@ -2807,6 +2837,19 @@ mod tests {
             for now in ["Bash", long] {
                 assert_eq!(heights(state, now), with([68.0, 68.0, 40.0]));
             }
+        }
+    }
+
+    /// An agent whose name has no repository in it stands without a title over it (P5-247).
+    #[test]
+    fn a_group_without_a_name_has_no_empty_line_over_it() {
+        let mut page = page(1, 1);
+        page.blocks[0].lead = None;
+        for (name, lines) in [("gull", 2), ("", 1)] {
+            page.blocks[0].name = name.into();
+            let plan = Plan::new(&page, &ROOMS[0], 1440.0);
+            assert_eq!(plan.lines.len(), lines, "{name:?}");
+            assert!(matches!(plan.lines[lines - 1].what, What::Agent(..)));
         }
     }
 

@@ -206,8 +206,8 @@ const ROW_STAR: f32 = 10.0;
 /// accent's on the active pane's agent's, at its left end and its right; and the light behind its
 /// mark, which is out where the words begin, so that they read (P5-246).
 const ROW_HOVERED: f32 = 0.06;
-const ROW_SELECTED: [f32; 2] = [0.18, 0.05];
-const ROW_LIGHT: f32 = 0.38;
+pub(crate) const ROW_SELECTED: [f32; 2] = [0.18, 0.05];
+pub(crate) const ROW_LIGHT: f32 = 0.38;
 /// The room the time takes at a row's right end at most, and for each of its letters; the buttons
 /// there under the pointer are [`ARROW_BOX`] each, this far apart.
 const TIME_ROOM: f32 = 28.0;
@@ -3977,19 +3977,9 @@ impl RenderOnce for AgentCard {
             .map(|words| tip(words.into()));
 
         let light = card.selected.then(|| {
-            let accent = fg(|t| t.agents_accent);
-            div()
-                .absolute()
-                .left_0()
-                .top_0()
-                .h_full()
+            light(fg(|t| t.agents_accent).opacity(ROW_LIGHT))
                 .w(px(size.left + ui.scale(size.mark) + size.gap))
                 .rounded_l(px(ROW_RADIUS))
-                .bg(linear_gradient(
-                    90.0,
-                    linear_color_stop(accent.opacity(ROW_LIGHT), 0.0),
-                    linear_color_stop(accent.opacity(0.0), 1.0),
-                ))
         });
         let row = div()
             .id(ElementId::Name(SharedString::from(card.name.clone())))
@@ -4026,18 +4016,34 @@ impl RenderOnce for AgentCard {
     }
 }
 
+/// A light of `color` from the left end of the row it is laid in, out by its right (P5-246).
+pub(crate) fn light(color: Hsla) -> Div {
+    div()
+        .absolute()
+        .left_0()
+        .top_0()
+        .h_full()
+        .bg(linear_gradient(
+            90.0,
+            linear_color_stop(color, 0.0),
+            linear_color_stop(color.opacity(0.0), 1.0),
+        ))
+}
+
 /// The square of an avatar, `side` points: the kind's mark on its tint, with everything in the
-/// card's proportions. The Overview's lines have it smaller (P5-216).
+/// card's proportions; without its colours and fainter with nothing going on, as in the rows
+/// (P5-247). The Overview's lines have it smaller (P5-216).
 pub(crate) fn face(
     theme: &Theme,
     ui: &UiFont,
     (brand, name): (Option<&Brand>, &str),
     side: f32,
+    lively: bool,
 ) -> Div {
     let part = side / AVATAR;
-    let color = kind_color(theme, brand);
+    let color = kind_color(theme, brand.filter(|_| lively));
     let sizes = (side, AVATAR_RADIUS * part, AVATAR_PICTURE * part);
-    let (mark, tile) = original_mark(ui, brand, color, sizes).unwrap_or_else(|| {
+    let (mark, tile) = original_mark(ui, brand, (color, !lively), sizes).unwrap_or_else(|| {
         let sizes = (AVATAR_ICON * part, CARD_NAME_SIZE * part);
         (kind_mark(ui, (brand, name), color, sizes), false)
     });
@@ -4050,6 +4056,7 @@ pub(crate) fn face(
         .justify_center()
         .rounded(ui.px(AVATAR_RADIUS * part))
         .when(!tile, |face| face.bg(color.opacity(AVATAR_TINT)))
+        .when(!lively, |face| face.opacity(ORIGINAL_SHADES[0]))
         .child(mark)
 }
 
@@ -4069,17 +4076,18 @@ pub(crate) fn crown_disc(theme: &Theme, ui: &UiFont, ground: Hsla) -> Div {
 
 /// The kind's original from this machine in a square `(side, radius, picture)`, as an avatar
 /// draws it, and whether it fills the square: one that brings its own ground does, one without
-/// (pi's logo) is drawn `picture` tall for the square's tint to frame it. `None` without an
-/// original.
+/// (pi's logo) is drawn `picture` tall for the square's tint to frame it. Without its colours if
+/// `grey`. `None` without an original.
 fn original_mark(
     ui: &UiFont,
     brand: Option<&Brand>,
-    color: Hsla,
+    (color, grey): (Hsla, bool),
     (side, radius, picture): (f32, f32, f32),
 ) -> Option<(AnyElement, bool)> {
     let icon = brand
         .and_then(|brand| kind_icon::of(&brand.kind))
-        .filter(|icon| icon.original())?;
+        .filter(|icon| icon.original())?
+        .greyed(grey);
     Some(if icon.tile() {
         (icon.render_tile(ui.px(side), ui.px(radius)), true)
     } else {
