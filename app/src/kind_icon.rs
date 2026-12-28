@@ -35,6 +35,8 @@ const TILE_ASPECT: std::ops::RangeInclusive<f32> = 0.9..=1.1;
 pub struct KindIcon {
     look: Look,
     pub width: f32,
+    /// An original without its colours.
+    grey: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -110,6 +112,7 @@ pub fn of(kind: &str) -> Option<KindIcon> {
         Some(picture) => Some(KindIcon {
             look: Look::Picture(picture),
             width: picture.aspect,
+            grey: false,
         }),
         None => Some(silhouette(index)),
     }
@@ -131,6 +134,7 @@ fn silhouette(index: usize) -> KindIcon {
     KindIcon {
         look: Look::Mask(data),
         width,
+        grey: false,
     }
 }
 
@@ -329,6 +333,11 @@ impl KindIcon {
         self.draw(height, color, Pixels::ZERO, degrees)
     }
 
+    /// The icon, an original without its colours if `grey`; a silhouette is the same.
+    pub fn greyed(self, grey: bool) -> Self {
+        Self { grey, ..self }
+    }
+
     /// Whether this is one of this machine's originals rather than a silhouette.
     pub fn original(self) -> bool {
         matches!(self.look, Look::Picture(_))
@@ -405,7 +414,7 @@ impl KindIcon {
                         None => (Corners::all(radius), bounds),
                     };
                     if let Some(image) = raster(picture, pixels, turn, cx) {
-                        let _ = window.paint_image(room, room, corners, image, 0, false);
+                        let _ = window.paint_image(room, room, corners, image, 0, self.grey);
                     }
                 },
             )

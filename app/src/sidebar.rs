@@ -186,14 +186,15 @@ const UNDER_NAME: f32 = 13.0;
 const TITLE_SHADES: [f32; 3] = [1.0, 0.89, 0.78];
 const MARK_SHADES: [f32; 3] = [0.5, 0.5, 0.32];
 const MARK_LETTER: f32 = 0.75;
-/// This machine's original for a mark (P5-244): how much of it shows, by the same; one that brings
-/// its own ground's corners, as a share of its side; and the ring in its status's colour round it
-/// while something is going on, the room before it and its width.
-const ORIGINAL_SHADES: [f32; 3] = [1.0, 1.0, 0.5];
+/// This machine's original for a mark (P5-244): how much of it shows with nothing going on, by the
+/// same (P5-245); one that brings its own ground's corners, as a share of its side; and the ring in
+/// its status's colour round it while something is going on, the room before it and its width.
+const ORIGINAL_SHADES: [f32; 3] = [0.7, 0.7, 0.42];
 const ORIGINAL_RADIUS: f32 = 0.26;
 const RING_GAP: f32 = 1.5;
 const RING: f32 = 1.5;
-/// How faint a working agent's mark, or the ring round it, goes as it breathes, and how often that is drawn.
+/// How faint a working agent's mark, or the ring round it, goes as it breathes, and how often that
+/// is drawn.
 const BREATH_FAINT: f32 = 0.35;
 const BREATH_FPS: f32 = 15.0;
 /// After a title: a controller's crown, and the star of the workspace the row stands for.
@@ -4087,16 +4088,26 @@ fn kind_mark(
     }
 }
 
+/// How an original is drawn in a row: whether without its colours, and how much of it shows. It
+/// has them only while something is going on (P5-245).
+fn original_look(status: Status, shade: Shade) -> (bool, f32) {
+    if card::lively(status) {
+        (false, 1.0)
+    } else {
+        (true, ORIGINAL_SHADES[shade as usize])
+    }
+}
+
 /// Whether a mark has a ring in its status's colour round it (P5-244): an original keeps its own
 /// colours, so the ring says that something is going on; a silhouette or a letter says it itself.
 fn ringed(original: bool, status: Status) -> bool {
     original && card::lively(status)
 }
 
-/// A row's kind's mark, `side` points: this machine's original in its own colours, with a ring
-/// round it while something is going on (P5-244); without one the silhouette in one colour, or
-/// the name's letter for a kind without that either, in its status's colour while something is
-/// going on, else a share of the text's (P5-243). The ring, or what has none, breathes while its
+/// A row's kind's mark, `side` points: this machine's original, in its own colours with a ring
+/// round it while something is going on (P5-244), else grey (P5-245); without one the silhouette in
+/// one colour, or the name's letter for a kind without that either, in its status's colour while
+/// something is going on, else a share of the text's (P5-243). The ring, or what has none, breathes while its
 /// agent works. A folded stack has them smaller.
 fn mark(
     theme: &Theme,
@@ -4114,15 +4125,14 @@ fn mark(
     let original = icon.filter(|icon| icon.original());
     let drawn = match icon {
         Some(icon) if original.is_some() => {
+            let (grey, share) = original_look(status, shade);
+            let icon = icon.greyed(grey);
             let drawn = if icon.tile() {
                 icon.render_tile(ui.px(side), ui.px(side * ORIGINAL_RADIUS))
             } else {
                 icon.render(ui.px(side), color)
             };
-            div()
-                .opacity(ORIGINAL_SHADES[shade as usize])
-                .child(drawn)
-                .into_any_element()
+            div().opacity(share).child(drawn).into_any_element()
         }
         Some(icon) => icon.render(ui.px(side), color),
         None => {
@@ -4976,6 +4986,28 @@ pub(crate) fn now() -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// P5-245: the agents at work stand out: only theirs, and those that need you, have colours.
+    #[test]
+    fn an_original_with_nothing_going_on_is_grey_and_fainter() {
+        use Status::*;
+        for status in [Working, Waiting, Error, Failed, Stalled, Starting, Exited] {
+            assert_eq!(
+                original_look(status, Shade::Bright),
+                (false, 1.0),
+                "{status:?}"
+            );
+        }
+        for status in [Idle, Paused, Unknown] {
+            let [bright, soft, faint] = [Shade::Bright, Shade::Soft, Shade::Faint]
+                .map(|shade| original_look(status, shade));
+            assert!(bright.0 && soft.0 && faint.0, "{status:?}");
+            assert!(
+                bright.1 < 1.0 && soft.1 <= bright.1 && faint.1 < soft.1,
+                "{status:?}"
+            );
+        }
+    }
 
     /// P5-244: an original keeps its colours, so a ring says something is going on; a silhouette
     /// takes the status's colour itself.
