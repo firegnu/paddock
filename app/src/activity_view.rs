@@ -49,29 +49,35 @@ impl EventEmitter<Folded> for ActivityView {}
 
 // Sizes, in points at the base interface size; pairs are high and low.
 /// Its height, down to the footer.
-const HEIGHT: [f32; 2] = [178.0, 54.0];
-/// Each ridge, the furthest first: where its ground lies, and how far over that the highest one
-/// rises. The nearest one's stays above the footer's button and below the words.
+const HEIGHT: [f32; 2] = [221.0, 65.0];
+/// Each ridge, the furthest first: where its ground lies, above the footer's button, and how far
+/// over that a day as high as the nearest one's highest rises.
 const RIDGES: [[(f32, f32); 2]; 3] = [
-    [(136.0, 110.0), (38.0, 30.0)],
-    [(157.0, 100.0), (44.0, 28.0)],
-    [(174.0, 76.0), (50.0, 24.0)],
+    [(179.0, 110.0), (49.0, 30.0)],
+    [(200.0, 100.0), (55.0, 28.0)],
+    [(217.0, 76.0), (61.0, 24.0)],
 ];
+/// The most of that each ridge comes to: the further ones, over days much alike, are brought down
+/// to it. So however the commits fall, all stay under the words, a hovered day's four lines too.
+const MOST: [f32; 3] = [0.79, 0.85, 1.0];
 /// How many days before and after a day its ridge's height there is over, the furthest first.
 const REACH: [usize; 3] = [16, 8, 4];
 /// Each ridge's line as a share of the accent, and its slope's from its top to the foot.
 const LINES: [f32; 3] = [0.22, 0.34, 0.8];
 const SLOPES: [(f32, f32); 3] = [(0.16, 0.0), (0.24, 0.02), (0.42, 0.05)];
 /// The words: where they start, in line with the rows' marks (not scaled, as those); how far from
-/// the top; and down to where the pointer is over them rather than over a day.
+/// the top; and down to where the pointer is over them rather than over a day, all lines there may
+/// be of them.
 const WORDS_X: f32 = crate::sidebar::MARK_LEFT;
 const WORDS_Y: [f32; 2] = [8.0, 4.0];
-const SKY: [f32; 2] = [58.0, 21.0];
+const SKY: [f32; 2] = [88.0, 21.0];
 const TOTAL_SIZE: f32 = 27.0;
 const SUM_SIZE: f32 = 11.5;
-/// A line's height for its text's size, as the sidebar sets it, and the total's.
+/// A line's height for its text's size, as the sidebar sets it, and the total's; and the gap
+/// between two.
 const LINE: f32 = 1.3;
 const TOTAL_LINE: f32 = 1.1;
+const WORDS_GAP: f32 = 1.0;
 /// Where a hovered day's line starts, under its words.
 const DAY_LINE_Y: [f32; 2] = [94.0, 21.0];
 const DAY_LINE: f32 = 0.4;
@@ -145,12 +151,16 @@ impl Land {
             .collect();
         let mut ridges = REACH.map(|reach| smooth(&days, reach));
         let top = ridges[2].iter().copied().fold(0.0, f32::max);
-        for height in ridges.iter_mut().flatten() {
-            *height = if top > 0.0 {
-                (*height / top).min(1.0)
+        for (ridge, most) in ridges.iter_mut().zip(MOST) {
+            let own = ridge.iter().copied().fold(0.0, f32::max);
+            let share = if top > 0.0 {
+                (most / own).min(1.0 / top)
             } else {
                 0.0
             };
+            for height in ridge {
+                *height *= share;
+            }
         }
         Self {
             counts,
@@ -721,7 +731,7 @@ impl Render for ActivityView {
 
 /// A ridge's slope, filled down to `foot`, and the line along its top, with `origin` its corner:
 /// a point every other day, today's the last, the curve through each as steep as from the one
-/// before it to the one after.
+/// before it to the one after, but never over the highest the ridge may come.
 fn outline(
     heights: &[f32],
     ridge: usize,
@@ -737,13 +747,16 @@ fn outline(
         at(x, heights[day])
     }));
     points.push(at(lie.width, heights[last]));
+    let top = at(0.0, MOST[ridge]).y;
+    let under = |by: Point<Pixels>| point(by.x, by.y.max(top));
     let along = |path: &mut PathBuilder| {
         path.move_to(points[0]);
         for next in 1..points.len() {
             let (from, to) = (points[next - 1], points[next]);
             let before = points[next.saturating_sub(2)];
             let after = points[(next + 1).min(points.len() - 1)];
-            path.cubic_bezier_to(to, from + (to - before) / 6.0, to - (after - from) / 6.0);
+            let (leaves, comes) = (from + (to - before) / 6.0, to - (after - from) / 6.0);
+            path.cubic_bezier_to(to, under(leaves), under(comes));
         }
     };
     let mut slope = PathBuilder::fill();
@@ -820,7 +833,7 @@ fn words_block(ui: &UiFont, c: Colors) -> Stateful<Div> {
         .pr(px(2.0 * WORDS_X))
         .flex()
         .flex_col()
-        .gap(px(1.0))
+        .gap(ui.px(WORDS_GAP))
         .text_size(ui.px(SUM_SIZE))
         .text_color(c.dimmer)
         .hover(move |words| words.text_color(c.dim))
@@ -857,6 +870,7 @@ fn plural(n: u32, word: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{activity::Tally, fonts::BASE_SIZE};
 
     #[test]
     fn numbers_read_as_written() {
@@ -909,6 +923,86 @@ mod tests {
             for day in 0..days {
                 let x = (day as f32 + 0.5) / days as f32 * width;
                 assert_eq!(day_at(x, width, days), day);
+            }
+        }
+    }
+
+    /// Where the highest of the three lines comes, over `commits` a day, in base points.
+    fn highest(commits: &dyn Fn(i64) -> u32, (width, scale, low): (f32, f32, f32)) -> f32 {
+        let ui = UiFont {
+            size: BASE_SIZE * scale,
+            ..UiFont::default()
+        };
+        let (today, weeks) = (20_000, weeks(width, &ui));
+        let first = activity::first_day(today, weeks);
+        let days = (first..=today).map(|day| {
+            let tally = Tally {
+                by_repo: vec![commits(today - day)],
+                wrapped: 0,
+            };
+            (day, tally)
+        });
+        let counts = Counts {
+            today,
+            first,
+            repos: vec!["a".into()],
+            days: days.collect(),
+        };
+        let land = Land::of(Some(Rc::new(counts)), weeks);
+        let lie = Lie {
+            width,
+            scale,
+            low,
+            rise: 1.0,
+        };
+        let foot = px(400.0 * scale);
+        let tops = (0..RIDGES.len()).map(|ridge| {
+            let drawn = outline(
+                &land.ridges[ridge],
+                ridge,
+                lie,
+                point(px(0.0), px(0.0)),
+                foot,
+            );
+            let (slope, line) = drawn.unwrap();
+            f32::from(slope.bounds.origin.y.min(line.bounds.origin.y)) / scale
+        });
+        tops.fold(f32::MAX, f32::min)
+    }
+
+    #[test]
+    fn no_ridge_comes_near_the_words_however_the_commits_fall() {
+        // Busy weeks and quiet ones; every day alike; one day alone, the first, today or between;
+        // a rush after nothing, and before it; every other week.
+        let rough = |ago: i64| {
+            let busy = [1, 1, 2, 2, 4, 7, 9, 8, 6, 3, 4, 6, 5, 8, 10, 11, 9, 10, 8];
+            let luck = (ago as u64 * 2_654_435_761 % 97) % 11;
+            busy[((130 - ago).max(0) / 7).min(18) as usize] * (3 + luck as u32) / 7
+        };
+        let falls: [&dyn Fn(i64) -> u32; 9] = [
+            &rough,
+            &|_| 3,
+            &|ago| u32::from(ago == 0),
+            &|ago| u32::from(ago == 40),
+            &|ago| u32::from(ago == 84),
+            &|ago| if ago < 30 { 40 } else { 0 },
+            &|ago| if ago > 50 { 40 } else { 1 },
+            &|ago| if ago / 7 % 2 == 0 { 12 } else { 0 },
+            &|ago| if ago % 9 < 6 { 9 } else { 0 },
+        ];
+        // The large number and the three lines a hovered day may have under it; low, one line.
+        let line = WORDS_GAP + SUM_SIZE * LINE;
+        let high = WORDS_Y[0] + TOTAL_SIZE * TOTAL_LINE + 3.0 * line;
+        let low = WORDS_Y[1] + SUM_SIZE * LINE;
+        for (at, commits) in falls.into_iter().enumerate() {
+            for width in [220.0, 334.0, 380.0, 560.0] {
+                for scale in [1.0, 17.0 / BASE_SIZE] {
+                    for (shape, words) in [(0.0, high), (1.0, low)] {
+                        let top = highest(commits, (width, scale, shape));
+                        let place = format!("{at}: {width} wide, {scale}, low {shape}");
+                        assert!(top >= words + 5.0, "{place}: {top} under {words}");
+                    }
+                }
             }
         }
     }

@@ -643,9 +643,13 @@ exec /usr/bin/git "$@"
         // Commits over the last months, for Activity: read in at once, as hundreds of `git
         // commit` are slow, and set off git's housekeeping, which gets in the way of the next.
         let now = UNIX_EPOCH.elapsed()?.as_secs();
+        // Busy weeks and quiet ones, and a day's luck: the ridges as high as they come (P5-243).
+        let busy = [1, 1, 2, 2, 4, 7, 9, 8, 6, 3, 4, 6, 5, 8, 10, 11, 9, 10, 8];
         let mut history = String::new();
-        for day in (0..130).rev() {
-            for _ in 0..(day * 7 + day / 3) % 5 {
+        for day in (0..130u64).rev() {
+            let week = (130 - day) / 7;
+            let luck = (day * 2_654_435_761 % 97) % 11;
+            for _ in 0..busy[week.min(18) as usize] * (3 + luck) / 7 {
                 let who = format!("Sample <sample@example.com> {} +0000", now - day * 86_400);
                 history += &format!(
                     "commit refs/heads/main\nauthor {who}\ncommitter {who}\ndata 4\nWork\n"
