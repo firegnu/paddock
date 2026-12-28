@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>P5-241 模型和强度：乙，再精细一些</title>
+<meta name="viewport" content="width=device-width">
+<style>
+/* 颜色和尺寸照 P5-236-聊天界面美化/softer.html；位置是 model.html 的乙 */
+:root{--page:#060a0a;--bg:#1a2524;--float:#24302e;--text:#c9d6d2;--bright:#eef4f2;--dim:#9db0aa;--dimmer:#7b918b;--accent:#7fd4bf;--onacc:#0b1716;--t:219,231,227;--a:127,212,191;--y:224,189,112;--sh:0,0,0;--wait:#e0bd70}
+[data-t=light]{--page:#dfe4dd;--bg:#fff;--float:#fff;--text:#3b4945;--bright:#16211e;--dim:#55665f;--dimmer:#74857f;--accent:#1f7f6b;--onacc:#fff;--t:40,60,55;--a:31,127,107;--y:176,122,16;--sh:40,60,50;--wait:#96660a}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;padding:18px 24px 40px;background:var(--page);color:var(--text);font:15px/1.7 Geist,-apple-system,"PingFang SC",sans-serif;-webkit-font-smoothing:antialiased}
+h1{font-size:16px;margin:0;color:var(--bright)}p{margin:0}svg{display:block}
+.top{display:flex;gap:14px;align-items:center;margin-bottom:14px;font-size:13px;color:var(--dim)}
+.top button{font:inherit;color:var(--bright);background:rgba(var(--t),.1);border:0;border-radius:8px;padding:4px 12px;cursor:pointer}
+.g{display:grid;grid-template-columns:92px repeat(3,minmax(0,1fr));gap:14px 18px;align-items:center;min-width:1300px}
+.g>div>b{display:block;font-size:14px;color:var(--bright)}.g>div>span,.g>span{font-size:13px;line-height:1.5;color:var(--dim)}
+.g>span{color:var(--bright);font-weight:600}
+.pane{background:var(--bg);border-radius:13px;padding:14px 16px 12px;justify-self:start;width:100%}.pane.narrow{width:330px}
+.said{padding:0 19px 13px;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.comp{border-radius:24px;background:var(--float);display:flex;align-items:flex-end;gap:10px;padding:7px 7px 7px 19px;box-shadow:0 0 0 1px rgba(var(--t),.09),0 10px 26px -14px rgba(var(--sh),.5)}
+.in{flex:1;line-height:24px;padding:5px 0;color:var(--bright);white-space:pre-line}.in.e{color:var(--dimmer)}
+.go{width:34px;height:34px;flex:none;border-radius:34px;display:grid;place-items:center;color:var(--dimmer);background:rgba(var(--t),.06)}
+.go.on{background:var(--accent);color:var(--onacc)}
+.ask{border-radius:22px;background:var(--float);padding:13px 19px 12px;box-shadow:0 0 0 1px rgba(var(--y),.25),0 10px 26px -14px rgba(var(--sh),.5)}
+.ask small{font-size:12px;color:var(--wait)}.ask p{color:var(--bright)}
+.ask em{display:block;width:max-content;font-style:normal;font-size:12.5px;line-height:28px;padding:0 14px;border-radius:28px;background:rgba(var(--y),.15);color:var(--bright);margin:6px 0 0 auto}
+/* 那一行 */
+.meta{margin-top:9px;height:16px;font-size:11.5px;line-height:16px;color:var(--dimmer);white-space:nowrap}
+.m{display:flex;align-items:baseline;gap:6px}
+.m b{font-weight:500;color:var(--dim);overflow:hidden;text-overflow:ellipsis}.m s{text-decoration:none;flex:none}
+.pl{overflow:hidden;text-overflow:ellipsis;opacity:0;transition:opacity .18s}
+.pane:hover .pl,.near .pl{opacity:1}
+/* 一、三：两端 */
+.ends .meta{display:flex;justify-content:space-between;gap:18px;padding:0 19px}
+.ends .m{flex:0 1 auto}.ends .pl{flex:0 1000 auto;display:flex;gap:9px;align-items:center}
+.ends .pl u{overflow:hidden;text-overflow:ellipsis}.pl u{text-decoration:none}
+.dot{width:3px;height:3px;border-radius:3px;background:rgba(var(--t),.28);flex:none}
+/* 二：居中 */
+.mid .meta{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);gap:16px;padding:0 19px}
+.mid .pl:first-child{text-align:right}
+/* 三：刻度 */
+.bars{display:inline-flex;align-items:flex-end;gap:2px;height:9px;flex:none}
+.bars i{width:2.5px;border-radius:1px;background:rgba(var(--t),.2)}.bars i.on{background:var(--dim)}
+.tick .m s{opacity:0;transition:opacity .18s}.tick:hover .m s,.tick.near .m s{opacity:1}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<div class="top"><h1>模型和强度：放在输入框下面</h1><button id="t">深色 / 浅色</button><span>内容是编的。把鼠标移到任意一格上，能看到目录和分支怎么出现。</span></div>
+<div class="g" id="g"></div>
+<script>
+const root=document.documentElement;root.dataset.t=new URLSearchParams(location.search).get('t')||'dark';
+document.getElementById('t').onclick=()=>root.dataset.t=root.dataset.t=='dark'?'light':'dark';
+const up='<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M6 11l6-6 6 6"/></svg>';
+const level={low:1,medium:2,high:3,xhigh:4,max:5};
+const bars=e=>`<span class="bars">${[3,4.5,6,7.5,9].map((h,i)=>`<i class="${i<level[e]?'on':''}" style="height:${h}px"></i>`).join('')}</span>`;
+const model=([n,e],tick)=>`<span class="m"><b>${n}</b>${e?(tick?bars(e):'')+`<s>${e}</s>`:''}</span>`;
+const kinds=[
+ ['ends','一、两端','模型在左，对齐打的字；目录、分支在右边浮现'],
+ ['mid','二、居中','模型在正中不动；目录在左、分支在右浮现'],
+ ['ends tick','三、两端，强度画成刻度','平时只有五格刻度，移过去才写字']];
+const opus=['Opus 5.6','high'];
+const rows=[
+ ['空闲',{x:opus}],
+ ['鼠标移过来',{x:opus,near:1}],
+ ['打了几行字',{x:['gpt-6.3-astra','xhigh'],near:1,text:'改成一页一页写，顺序不能变。\n另外补一个测试，最后一页也要测到。'}],
+ ['在问你',{x:opus,ask:1}],
+ ['agy',{x:['gemini-4-neon-high']}],
+ ['窄窗格、长名字',{x:['qwen4-coder-480b-a35b-instruct','medium'],near:1,narrow:1}]];
+const pane=(k,o)=>{
+ const m=model(o.x,k.includes('tick')),mid=k=='mid';
+ const meta=mid?`<span class="pl">~/demo</span>${m}<span class="pl">main</span>`:`${m}<span class="pl"><u>~/demo</u><i class="dot"></i><u>main</u></span>`;
+ const box=o.ask?`<div class="ask"><small>Claude is asking</small><p>进度条要显示在哪里？</p><em>Answer in Terminal</em></div>`
+ :`<div class="comp"><div class="in ${o.text?'':'e'}">${o.text||'Message demo'}</div><span class="go ${o.text?'on':''}">${up}</span></div>`;
+ return `<div class="pane ${k} ${o.near?'near':''} ${o.narrow?'narrow':''}"><div class="said">改好了，现在一次只留 1000 行在内存里。</div>${box}<div class="meta">${meta}</div></div>`};
+document.getElementById('g').innerHTML='<span></span>'+kinds.map(k=>`<div><b>${k[1]}</b><span>${k[2]}</span></div>`).join('')+rows.map(([a,o])=>`<span>${a}</span>${kinds.map(k=>pane(k[0],o)).join('')}`).join('');
+</script>
+</body>
+</html>
