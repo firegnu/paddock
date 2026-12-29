@@ -47,6 +47,17 @@ pub enum LookEvent {
     Retry,
 }
 
+/// How far the user's answer is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stage {
+    Open,
+    Writing,
+    /// Written down, and being handed to the controller.
+    Given,
+    /// The controller could not take it yet; it goes by itself (P5-249).
+    Queued,
+}
+
 /// What is ringed and written and not sent.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Draft {
@@ -86,7 +97,7 @@ pub struct LookView {
     trouble: Option<String>,
     /// The answer could not be written: why.
     refused: Option<String>,
-    writing: bool,
+    stage: Stage,
     picture: usize,
     marks: Vec<Mark>,
     whole: Entity<TextInput>,
@@ -183,7 +194,7 @@ impl LookView {
             place,
             trouble,
             refused: None,
-            writing: false,
+            stage: Stage::Open,
             picture: draft.picture.min(pictures.saturating_sub(1)),
             marks: Vec::new(),
             whole,
@@ -237,9 +248,29 @@ impl LookView {
 
     /// The answer was not taken, for `why`; what is ringed and written stays.
     pub fn refuse(&mut self, why: String, cx: &mut Context<Self>) {
-        self.writing = false;
+        self.stage = Stage::Open;
         self.refused = Some(why);
         cx.notify();
+    }
+
+    /// The answer is written down: nothing more is taken here.
+    pub fn give(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.stage = Stage::Given;
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    /// The answer is written down, whether the controller has it or not.
+    pub fn given(&self) -> bool {
+        matches!(self.stage, Stage::Given | Stage::Queued)
+    }
+
+    /// The controller could not take the answer yet, which the window now says.
+    pub fn queue(&mut self, cx: &mut Context<Self>) {
+        if self.stage != Stage::Queued {
+            self.stage = Stage::Queued;
+            cx.notify();
+        }
     }
 
     fn mark(&mut self, picture: usize, ring: Ring, text: String, cx: &mut Context<Self>) {
@@ -266,7 +297,7 @@ impl LookView {
 
     /// Something can be ringed, written and answered.
     fn open(&self) -> bool {
-        self.item.look.is_ok() && self.trouble.is_none() && !self.writing
+        self.item.look.is_ok() && self.trouble.is_none() && self.stage == Stage::Open
     }
 
     /// Something is ringed or written.
@@ -314,7 +345,7 @@ impl LookView {
 
     pub fn send_back(&mut self, cx: &mut Context<Self>) {
         if self.can_send_back(cx) {
-            self.writing = true;
+            self.stage = Stage::Writing;
             cx.emit(LookEvent::Back(self.notes(cx)));
             cx.notify();
         }
@@ -322,7 +353,7 @@ impl LookView {
 
     pub fn approve(&mut self, cx: &mut Context<Self>) {
         if self.can_approve(cx) {
-            self.writing = true;
+            self.stage = Stage::Writing;
             cx.emit(LookEvent::Good);
             cx.notify();
         }
@@ -777,8 +808,14 @@ impl LookView {
 
     /// The fields: one for each ring, or one for the whole.
     fn fields(&self, ui: &UiFont, cx: &mut Context<Self>) -> Stateful<Div> {
+        // Given, the words stand there to be read only.
+        let queued = self.stage == Stage::Queued;
         let field = |input: &Entity<TextInput>| {
             let focus = input.focus_handle(cx);
+            if queued {
+                let words = input.read(cx).text().to_owned();
+                return div().flex_1().min_w(px(0.0)).truncate().child(words);
+            }
             div()
                 .flex_1()
                 .h(ui.px(FIELD))
@@ -805,12 +842,12 @@ impl LookView {
                 row()
                     .child(self.badge((at + 1).to_string(), rgb(RING).into(), ink, ui))
                     .child(field(&mark.input))
-                    .child(
+                    .children((!queued).then(|| {
                         self.icon_button(("look-unmark", at), Icon::Close, ui)
                             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                                 this.unmark(at, window, cx)
-                            })),
-                    )
+                            }))
+                    }))
             })
             .collect();
         // It stays while it has words, whatever is ringed after.
@@ -832,7 +869,10 @@ impl LookView {
     /// What stands beside the buttons, and whether it is the matter.
     fn foot(&self) -> (String, bool) {
         let unread = self.shown.values().any(Result::is_err);
-        if let Some(why) = self.refused.as_ref().or(self.trouble.as_ref()) {
+        if self.stage == Stage::Queued {
+            // Where the buttons were, it says how the answer is.
+            (String::new(), false)
+        } else if let Some(why) = self.refused.as_ref().or(self.trouble.as_ref()) {
             (why.clone(), true)
         } else if self.item.look.is_err() {
             ("The controller has to write it again.".into(), true)
@@ -993,7 +1033,24 @@ impl Render for LookView {
             }
         };
         let (words, matter) = self.foot();
-        let buttons = if self.trouble.is_some() {
+        let buttons = if self.stage == Stage::Queued {
+            let check =
+                footer_icon::sized(Icon::Check, self.fg(|t| t.agents_accent), ui.scale(15.0));
+            vec![
+                div()
+                    .id("look-queued")
+                    .debug_selector(|| "look-queued".into())
+                    .flex_shrink_0()
+                    .h(ui.px(FIELD))
+                    .flex()
+                    .items_center()
+                    .gap(ui.px(7.0))
+                    .text_size(ui.px(13.5))
+                    .text_color(self.fg(|t| t.bright))
+                    .child(check)
+                    .child("Saved. Your controller gets it as soon as it's free."),
+            ]
+        } else if self.trouble.is_some() {
             vec![
                 self.button("look-retry", "Retry", (true, true), &ui)
                     .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(LookEvent::Retry))),

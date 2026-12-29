@@ -8034,6 +8034,7 @@ impl Render for PaddockWindow {
             agents: self.local_sidebar().read(cx).seen(),
             corral: self.template.corral.clone(),
             looks: self.looks.ids(),
+            queued_answers: self.looks.queued(),
         };
         let cairn = cairn_view::Frame {
             cwd: follow.as_ref().map(|f| f.cwd.clone()),

@@ -6,7 +6,7 @@ use super::*;
 use crate::{
     corral::Client,
     kanban, kanban_loop, kanban_repos,
-    look::{self, Answer, Going, Item, Sends, Verdict},
+    look::{self, Answer, Going, Item, Send, Sends, Verdict},
     look_view::{Draft as LookDraft, LookEvent},
     overview::Pictures,
 };
@@ -59,6 +59,20 @@ impl Looks {
         self.items
             .iter()
             .filter(|item| !item.answered() || self.stuck.contains_key(&item.folder))
+    }
+
+    /// The repository and task of each answer its controller could not take yet, which goes by
+    /// itself: nothing for the user to do (P5-249).
+    pub(super) fn queued(&self) -> Vec<(PathBuf, String)> {
+        let queued = |item: &&Item| {
+            item.answered()
+                && !self.stuck.contains_key(&item.folder)
+                && self.sends.of(&item.folder).is_some_and(Send::queued)
+        };
+        let items = self.items.iter().filter(queued);
+        items
+            .map(|item| (item.repo.clone(), item.id.clone()))
+            .collect()
     }
 
     /// The same for the Overview and the menu bar.
@@ -130,6 +144,7 @@ impl PaddockWindow {
                 .any(|item| item.folder == *folder && item.round() == Some(*round))
         });
         self.tell_controllers(cx);
+        self.settle_look(cx);
         if self.looks.pictures() != before {
             self.tell_menubar(cx);
             cx.notify();
@@ -186,11 +201,27 @@ impl PaddockWindow {
                     .sends
                     .went(&send.folder, delivery, Instant::now(), retry);
                 this.tell_controllers(cx);
+                this.settle_look(cx);
                 this.tell_menubar(cx);
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    /// Shuts the open pictures once the controller has the answer to them, or cannot be told, which
+    /// their row then says; until then they say that it waits (P5-249).
+    fn settle_look(&mut self, cx: &mut Context<Self>) {
+        let Some(view) = self.look.as_ref().filter(|view| view.read(cx).given()) else {
+            return;
+        };
+        let folder = &view.read(cx).item().folder;
+        let stuck = self.looks.stuck.contains_key(folder);
+        match self.looks.sends.of(folder).filter(|_| !stuck) {
+            None => view.update(cx, |_, cx| cx.emit(LookEvent::Close)),
+            Some(send) if send.queued() => view.update(cx, |view, cx| view.queue(cx)),
+            Some(_) => {}
+        }
     }
 
     /// How many tasks wait for the user to look at their pictures.
@@ -289,11 +320,10 @@ impl PaddockWindow {
                 if let Some(own) = items.find(|own| own.folder == item.folder) {
                     own.answer = Some(answer);
                 }
+                view.update(cx, |view, cx| view.give(window, cx));
                 this.tell_controllers(cx);
+                this.settle_look(cx);
                 this.tell_menubar(cx);
-                if this.popup == Some(Popup::Look) && this.look.as_ref() == Some(&view) {
-                    this.close_popup(window, cx);
-                }
                 cx.notify();
             });
         })
@@ -480,15 +510,21 @@ esac
         open(cx);
         assert_eq!(answers(cx), (true, false));
 
-        // Sent back while the controller is busy, it goes later, by itself and once.
+        // Sent back while the controller is busy, it goes later, by itself and once; the window
+        // stays and says so (P5-249).
         fs::write(dir.join("busy"), "").unwrap();
         click(cx, "look-back");
-        until(&root, cx, "answered", |root, _| root.popup.is_none());
-        assert!(root.read_with(cx, |root, _| root.looks.ids().is_empty()));
-        assert!(folder.join("back-1-1.png").exists());
         until(&root, cx, "turned away", |root, _| {
             dir.join("turned-away").exists() && !root.looks.sending
         });
+        assert_eq!(root.read_with(cx, |root, _| root.popup), Some(Popup::Look));
+        assert_eq!(answers(cx), (false, false));
+        assert!(cx.debug_bounds("look-queued").is_some());
+        root.read_with(cx, |root, _| {
+            assert_eq!(root.looks.queued(), [(dir.join("p"), "P1-1".into())]);
+            assert!(root.looks.ids().is_empty());
+        });
+        assert!(folder.join("back-1-1.png").exists());
         assert!(!dir.join("sent").exists());
         root.update(cx, |root, _| {
             root.looks.retry = Duration::from_millis(1);
@@ -496,8 +532,9 @@ esac
         });
         fs::remove_file(dir.join("busy")).unwrap();
         until(&root, cx, "sent", |root, _| {
-            root.looks.sends.all().is_empty()
+            root.looks.sends.all().is_empty() && root.popup.is_none()
         });
+        assert!(root.read_with(cx, |root, _| root.looks.queued().is_empty()));
         let back = format!(
             "p/main P1-1 看过图，要改（第 1 轮）：1. Sidebar：The bell is too small。圈好的图在 {}。— paddock look\n",
             folder.display()
@@ -513,12 +550,37 @@ esac
         assert_eq!(line, "Changed as you asked. Look again?");
         open(cx);
         assert_eq!(answers(cx), (false, true));
+        // Shut while the answer waits, it still goes.
+        fs::remove_file(dir.join("turned-away")).unwrap();
+        fs::write(dir.join("busy"), "").unwrap();
         click(cx, "look-good");
+        until(&root, cx, "turned away again", |root, _| {
+            dir.join("turned-away").exists() && !root.looks.sending
+        });
+        cx.simulate_keystrokes("escape");
+        root.read_with(cx, |root, _| {
+            assert_eq!(root.popup, None);
+            assert_eq!(root.looks.queued().len(), 1);
+        });
+        fs::remove_file(dir.join("busy")).unwrap();
         until(&root, cx, "told", |root, _| {
             root.popup.is_none() && root.looks.sends.all().is_empty()
         });
         assert!(root.read_with(cx, |root, _| root.looks.ids().is_empty()));
         let good = "p/main P1-1 看过图，可以：照你的规矩合并、收尾。— paddock look\n";
-        assert_eq!(fs::read_to_string(dir.join("sent")).unwrap(), back + good);
+        let sent = back + good;
+        assert_eq!(fs::read_to_string(dir.join("sent")).unwrap(), sent);
+
+        // With the controller free the pictures shut by themselves.
+        put_out(&folder, 3);
+        until(&root, cx, "found once more", |root, _| {
+            !root.looks.ids().is_empty()
+        });
+        open(cx);
+        click(cx, "look-good");
+        until(&root, cx, "told at once", |root, _| {
+            root.popup.is_none() && root.looks.sends.all().is_empty()
+        });
+        assert_eq!(fs::read_to_string(dir.join("sent")).unwrap(), sent + good);
     }
 }
