@@ -1,18 +1,24 @@
-//! The picture on an Overview without agents (DESIGN §13 P5-242), by the approved mock-up
-//! (`docs/设计稿/P5-242-总览空页面/empty.html`): a paddock among hills by day, with the sun where
-//! it is at that hour, and by night the trails of the stars over it, as long as nobody has worked,
-//! with a bright one for each run of the last day. What never moves is worked out once for a size
-//! of the page ([`Model`]), and all else from the moment it is painted at ([`Moment`]).
+//! The picture on an Overview without agents (DESIGN §13 P5-242 and P5-256), by the approved
+//! mock-ups (`docs/设计稿/P5-242-总览空页面/empty.html`, `docs/设计稿/P5-256-总览空页面更丰富/empty.html`):
+//! a paddock among hills by day, with the sun where it is at that hour and a horse for each run of
+//! the last day, and by night the trails of the stars over it, as long as nobody has worked, with a
+//! bright one for each of those runs. What never moves is worked out once for a size of the page
+//! ([`Model`]), and all else from the moment it is painted at ([`Moment`]).
 //!
 //! The land is lines, each in front of those farther off. GPUI paints all paths that follow one
 //! another in one go, but every layer of it again, so nothing is painted that something nearer
-//! hides: each line knows how high the nearer ones reach.
+//! hides: each line knows how high the nearer ones reach. A horse is painted once all that is
+//! farther off is, and what is nearer is painted over it.
 use crate::{motion::mix, overview::Quiet};
 use gpui::{
     Background, BorderStyle, Bounds, Hsla, Path, PathVertex, Pixels, Point, Rgba, Window, fill,
     linear_color_stop, linear_gradient, point, px, quad, size,
 };
 use std::{collections::BTreeMap, f32::consts::PI, rc::Rc};
+
+mod herd;
+mod sky;
+use herd::{Herd, Mare, Range};
 
 /// How large the sun is, from its middle, of the page's height.
 const SUN: f32 = 0.047;
@@ -32,6 +38,13 @@ const TURN: f64 = 0.011;
 const STILL: f64 = 8.0;
 /// How far apart the points of the land's lines are.
 const STEP: f32 = 8.0;
+/// How far apart those of the pond's are.
+const RIPPLE: f32 = 7.0;
+/// How far off a line may be, in the land's measure, for a horse that runs to move it.
+const WAKE: f32 = 0.5;
+/// How much of its coming is done when the first of the horses is to be seen, and when all of them
+/// are.
+const HERD: (f32, f32) = (0.45, 0.9);
 /// How far the straight pieces of a trail are off the circle it is on at the most: one of a run,
 /// another, and one that shows less than so much.
 const OFF: f32 = 0.03;
@@ -132,8 +145,54 @@ fn rough(mut x: f64, mut y: f64, n: usize) -> f32 {
     sum
 }
 
-/// The land as it lies, in its own measure: how high it is `x` across and `z` off. `low` for the
-/// one under the stars.
+/// Where the pond is, across and away, and how far it goes to either side of there.
+fn pond(low: bool) -> [f32; 4] {
+    if low {
+        [-2.35, 3.1, 1.25, 1.0]
+    } else {
+        [-1.55, 3.05, 1.02, 0.98]
+    }
+}
+
+/// From where to where there is water so far away.
+fn shore(low: bool, z: f32) -> Option<(f32, f32)> {
+    let [x, mid, wide, deep] = pond(low);
+    let v = (z - mid) / deep;
+    (v.abs() < 1.0).then(|| {
+        let half = (1.0 - v * v).sqrt() * wide;
+        let x = x + 0.16 * (v * 2.6 + 0.6).sin();
+        let left = x - half * (1.0 + 0.10 * (v * 5.0).sin());
+        (left, x + half * (1.0 + 0.08 * (v * 4.0 + 1.0).cos()))
+    })
+}
+
+/// The land as it lies, in its own measure; `low` for the one under the stars.
+#[derive(Clone, Copy)]
+struct Ground {
+    low: bool,
+    /// How high the pond lies.
+    pond: f32,
+}
+
+impl Ground {
+    fn new(low: bool) -> Ground {
+        let [x, z, ..] = pond(low);
+        let pond = height(low, x, z);
+        Ground { low, pond }
+    }
+
+    /// How high it is `x` across and `z` off: level round the pond.
+    fn height(&self, x: f32, z: f32) -> f32 {
+        let [mid, off, wide, deep] = pond(self.low);
+        let far = ((x - mid) / wide).hypot((z - off) / deep);
+        if far > 1.9 {
+            return height(self.low, x, z);
+        }
+        lerp(height(self.low, x, z), self.pond, smooth(1.9, 1.12, far))
+    }
+}
+
+/// The land before there was a pond.
 fn height(low: bool, x: f32, z: f32) -> f32 {
     let (wide, deep) = (f64::from(x), f64::from(z));
     let far = smooth(5.6, 13.0, z);
@@ -162,6 +221,16 @@ struct Spot {
     x: f32,
     /// Whether anything of the line is to be seen here or next to here.
     seen: bool,
+    /// Whether there is water here.
+    wet: bool,
+}
+
+/// The pond where one of the land's lines goes through it: how far down it is, and the points of
+/// its own line there, across the page and in the land's measure, each with how far down the nearer
+/// lines leave it to be seen.
+struct Water {
+    y: f32,
+    spots: Vec<(f32, f32, f32)>,
 }
 
 struct Row {
@@ -173,6 +242,14 @@ struct Row {
     most: f32,
     top: f32,
     spots: Vec<Spot>,
+    water: Option<Water>,
+}
+
+/// A post of the fence, or a rail: its corners, how much of it shows, and how far off it is.
+struct Rail {
+    corners: [(f32, f32); 4],
+    shown: f32,
+    z: f32,
 }
 
 struct Land {
@@ -183,9 +260,17 @@ struct Land {
     meadow: usize,
     /// How far down the sky goes, at each of `xs`.
     sky: Vec<f32>,
-    /// The fence: the corners of its posts and rails, and how much of each shows.
-    fence: Vec<([(f32, f32); 4], f32)>,
+    /// How far down the sky goes where it is hills alone that end it.
+    crest: Vec<f32>,
+    /// The posts and rails of the fence, the farthest first.
+    fence: Vec<Rail>,
     size: f32,
+    ground: Ground,
+    /// Where level ground one off would be, and how large the land is there.
+    level: f32,
+    large: f32,
+    /// Where the herd goes.
+    range: Range,
 }
 
 impl Land {
@@ -198,6 +283,7 @@ impl Land {
         let level = h * if low { 0.785 } else { 0.5 };
         let middle = w * if low { 0.6 } else { 0.56 };
         let down = |z: f32, up: f32| level + (1.0 - up) * large / z;
+        let ground = Ground::new(low);
         let (flat, hill) = if low { (26, 26) } else { (58, 46) };
         let hills = (0..hill).map(|i| {
             let t = (i as f32 / hill as f32).powf(0.92);
@@ -213,18 +299,20 @@ impl Land {
         let xs: Vec<f32> = (0..columns).map(|i| i as f32 * STEP - 8.0).collect();
         let last = (zs.len() - 1) as f32;
         let mut sky = vec![h + 9.0; columns];
+        let mut crest = vec![h; columns];
         let mut rows: Vec<Row> = Vec::new();
         // How high the nearer lines reach is known from the nearest on.
         for (i, &z) in zs.iter().enumerate().rev() {
             let up: Vec<f32> = xs.iter().map(|x| (x - middle) * z / large).collect();
-            let highs: Vec<f32> = up.iter().map(|&x| height(low, x, z)).collect();
+            let highs: Vec<f32> = up.iter().map(|&x| ground.height(x, z)).collect();
             let ys: Vec<f32> = highs.iter().map(|&high| down(z, high)).collect();
             let shows = |j: usize| ys[j] < sky[j];
+            let wet = shore(low, z);
             let spots: Vec<Spot> = (0..columns)
                 .map(|j| {
                     let seen = shows(j) || j > 0 && shows(j - 1) || j + 1 < columns && shows(j + 1);
                     let (before, after) = (j.saturating_sub(1), (j + 1).min(columns - 1));
-                    let steep = |d: f32| height(low, up[j], z + d);
+                    let steep = |d: f32| ground.height(up[j], z + d);
                     Spot {
                         y: ys[j],
                         under: sky[j],
@@ -236,11 +324,30 @@ impl Land {
                         },
                         x: up[j],
                         seen,
+                        wet: wet.is_some_and(|(from, to)| up[j] > from && up[j] < to),
                     }
                 })
                 .collect();
+            let water = wet.map(|(from, to)| {
+                let at = |x: f32| middle + x * large / z;
+                let (from, to) = (at(from), at(to));
+                let count = ((to - from) / RIPPLE).ceil().max(1.0);
+                let spots = (0..=count as usize).map(|i| lerp(from, to, i as f32 / count));
+                let spots = spots.filter(|x| (-RIPPLE..w + RIPPLE).contains(x));
+                Water {
+                    y: down(z, ground.pond),
+                    spots: spots
+                        .map(|x| (x, (x - middle) * z / large, along(&sky, x)))
+                        .collect(),
+                }
+            });
             for (sky, y) in sky.iter_mut().zip(&ys) {
                 *sky = sky.min(*y);
+            }
+            if z > 5.6 {
+                for (crest, y) in crest.iter_mut().zip(&ys) {
+                    *crest = crest.min(*y);
+                }
             }
             let hill = smooth(5.9, 9.0, z);
             // The nearest fade out, for the words at the foot to be read.
@@ -252,6 +359,7 @@ impl Land {
                 most: lerp(1.0, 0.1, foot) * lerp(1.0, 0.78, hill),
                 top: ys.iter().copied().fold(f32::MAX, f32::min),
                 spots,
+                water,
             });
         }
         rows.reverse();
@@ -260,13 +368,38 @@ impl Land {
             rows,
             meadow: hill,
             sky,
+            crest,
             fence: Vec::new(),
             size: (large / 845.0).clamp(0.55, 1.1),
+            ground,
+            level,
+            large,
+            range: Range {
+                low,
+                w,
+                middle,
+                large,
+                paddock: match low {
+                    true => [0.15, 4.0, 3.0, 1.5],
+                    false => [1.05, 5.0, 2.35, 1.5],
+                },
+                posts: Vec::new(),
+            },
         };
-        land.fence = land.fenced(low, |x, z, up| {
-            (middle + x * large / z, down(z, height(low, x, z) + up))
-        });
+        land.enclose();
         land
+    }
+
+    /// Where a point of the land is on the page, or one `up` over it.
+    fn at(&self, x: f32, z: f32, up: f32) -> (f32, f32) {
+        let unit = self.large / z;
+        let y = self.level + (1.0 - self.ground.height(x, z) - up) * unit;
+        (self.range.middle + x * unit, y)
+    }
+
+    /// How far down the hills begin at `x`.
+    fn crest(&self, x: f32) -> f32 {
+        along(&self.crest, x)
     }
 
     /// How far down one sees at the point `j` of the lines, past those from `nth` on.
@@ -285,18 +418,10 @@ impl Land {
         lerp(self.reach(nearer, j), self.reach(nearer, j + 1), t)
     }
 
-    /// The fence round the paddock with its gate open; `at` is where a point of the land is on
-    /// the page.
-    fn fenced(
-        &self,
-        low: bool,
-        at: impl Fn(f32, f32, f32) -> (f32, f32),
-    ) -> Vec<([(f32, f32); 4], f32)> {
-        let (count, (x, z, wide, deep)) = if low {
-            (64, (0.15, 4.0, 3.0, 1.5))
-        } else {
-            (58, (1.05, 5.0, 2.35, 1.5))
-        };
+    /// Puts up the fence round the paddock, with its gate open.
+    fn enclose(&mut self) {
+        let [x, z, wide, deep] = self.range.paddock;
+        let count: usize = if self.range.low { 64 } else { 58 };
         let gate = (count as f32 * 0.545).round() as usize;
         let mut posts: Vec<(f32, f32)> = (0..count)
             .map(|i| {
@@ -305,6 +430,8 @@ impl Land {
                 (x + a.cos() * wide * bent, z + a.sin() * deep * bent)
             })
             .collect();
+        self.range.posts = posts.clone();
+        let at = |x: f32, z: f32, up: f32| self.at(x, z, up);
         let rails = (0..count).map(|i| match i == gate {
             false => (i, (i + 1) % count),
             // The gate stands open, to its own post.
@@ -316,7 +443,7 @@ impl Land {
         for (from, to) in rails {
             let (a, b) = (posts[from], posts[to]);
             let near = near((a.1 + b.1) / 2.0);
-            let half = lerp(0.8, 1.7, near) * self.size / 2.0;
+            let (half, z) = (lerp(0.8, 1.7, near) * self.size / 2.0, a.1.min(b.1));
             for up in [0.075, 0.145] {
                 let (a, b) = (at(a.0, a.1, up), at(b.0, b.1, up));
                 let corners = [
@@ -325,7 +452,8 @@ impl Land {
                     (b.0, b.1 - half),
                     (b.0, b.1 + half),
                 ];
-                fence.push((corners, lerp(0.42, 0.8, near)));
+                let shown = lerp(0.42, 0.8, near);
+                fence.push(Rail { corners, shown, z });
             }
         }
         for &(x, z) in &posts {
@@ -336,11 +464,20 @@ impl Land {
                 let half = lerp(1.2, 2.9, near) * self.size / 2.0;
                 let (left, right) = (foot.0 - half, foot.0 + half);
                 let corners = [(left, head.1), (left, end), (right, head.1), (right, end)];
-                fence.push((corners, lerp(0.6, 0.95, near)));
+                let shown = lerp(0.6, 0.95, near);
+                fence.push(Rail { corners, shown, z });
             }
         }
-        fence
+        fence.sort_by(|a, b| b.z.total_cmp(&a.z));
+        self.fence = fence;
     }
+}
+
+/// What `line` is at `x`, by what it is at each of the points of the land's lines.
+fn along(line: &[f32], x: f32) -> f32 {
+    let at = ((x + 8.0) / STEP).clamp(0.0, (line.len() - 2) as f32);
+    let (j, t) = (at as usize, at.fract());
+    lerp(line[j], line[j + 1], t)
 }
 
 /// A star that leaves a trail: how far it is from the middle of the sky and where round it, how
@@ -432,9 +569,7 @@ impl Model {
 
     /// How far down the sky goes at `x`.
     fn sky(&self, x: f32) -> f32 {
-        let at = ((x - self.land.xs[0]) / STEP).clamp(0.0, (self.land.xs.len() - 2) as f32);
-        let (j, t) = (at as usize, at.fract());
-        lerp(self.land.sky[j], self.land.sky[j + 1], t)
+        along(&self.land.sky, x)
     }
 
     /// How much of a line at `(x, y)` shows, for the words above on the left to be read.
@@ -497,6 +632,7 @@ pub struct Picture {
     left: Option<f64>,
     model: Option<Rc<Model>>,
     stars: Vec<Star>,
+    herd: Herd,
     /// How long the trails are: from, to and since when.
     trail: Option<(f32, f32, f64)>,
 }
@@ -518,7 +654,7 @@ pub struct Moment {
     pub t: f64,
     pub open: f32,
     pub hour: f32,
-    /// Whether it stands still.
+    /// Whether nothing in it moves: held at a moment, it still shows it as it goes on.
     pub still: bool,
 }
 
@@ -527,6 +663,8 @@ pub struct Painting {
     model: Rc<Model>,
     /// The stars, and how much of each has come.
     stars: Vec<(Star, f32)>,
+    /// The horses, the farthest first.
+    herd: Vec<Mare>,
     trail: f32,
     moment: Moment,
     shades: Shades,
@@ -540,6 +678,7 @@ impl Picture {
             left: None,
             model: None,
             stars: Vec::new(),
+            herd: Herd::default(),
             trail: None,
         }
     }
@@ -584,7 +723,7 @@ impl Picture {
             t,
             open: open as f32,
             hour: hour as f32,
-            still,
+            still: still && at.is_none(),
         }
     }
 
@@ -603,6 +742,14 @@ impl Picture {
         if fresh {
             self.model = Some(Rc::new(Model::new(self.scene, w, h)));
         }
+        // Before any of them is to be seen, it is as if all had been known from the first.
+        let hidden = now - self.began < self.scene.long() * f64::from(HERD.0);
+        let herd = quiet.herd().into_iter();
+        let herd = herd.map(|run| match run {
+            Some(run) => (Some(run.id.clone()), Some(color(run.kind.as_deref()))),
+            None => (None, None),
+        });
+        self.herd.tell(herd.collect(), now, still || hidden);
         let (Some(model), Scene::Stars) = (&self.model, self.scene) else {
             return;
         };
@@ -654,8 +801,10 @@ impl Picture {
             out((since as f32).min(moment.open))
         };
         let stars = self.stars.iter().map(|star| (star.clone(), grown(star)));
+        let model = self.model.clone()?;
         Some(Painting {
-            model: self.model.clone()?,
+            herd: self.herd.at(&model, moment.t, moment.still, now),
+            model,
             stars: stars.collect(),
             trail: self.trail(now),
             moment,
@@ -810,6 +959,13 @@ fn fade(angle: f32, from: Hsla, to: Hsla) -> Background {
 /// The arcs that are painted together: those of one colour that show about as much.
 type Arcs = BTreeMap<(usize, u8), Shape>;
 
+/// Ground of one colour: which of the land's lines it lies between, and where its highest is.
+struct Patch {
+    rows: (usize, usize),
+    top: f32,
+    color: Background,
+}
+
 /// How many steps there are from nothing to all of a colour.
 const LEVELS: f32 = 40.0;
 
@@ -834,20 +990,26 @@ impl Painting {
         match self.model.scene {
             Scene::Field => {
                 let (ink, low) = self.shades.daylight(self.moment.hour);
+                self.dome(pen, low, window);
                 let sun = self.sun(pen, ink, low, window);
                 self.layer(pen, window);
                 self.halo(pen, ink, sun, window);
+                self.rays(pen, ink, sun, window);
                 self.clouds(pen, ink, window);
+                self.birds(pen, ink, window);
                 self.meteor(pen, ink, self.moment.t, window);
-                self.land(pen, ink, sun.0, (open, 1.0), window);
+                self.land(pen, ink, sun, (open, 1.0), window);
             }
             Scene::Stars => {
                 let ink = self.shades.ink();
                 self.layer(pen, window);
+                let page = pen.bounds(self.whole());
+                window.paint_layer(page, |window| self.aurora(pen, window));
                 self.stars(pen, ink, window);
                 self.meteor(pen, ink, self.moment.t + 3.0, window);
                 let open = smooth(0.0, 0.75, open);
-                self.land(pen, ink, self.model.pole.0, (open, 0.85), window);
+                self.land(pen, ink, self.model.pole, (open, 0.85), window);
+                self.fireflies(pen, window);
             }
         }
     }
@@ -1029,27 +1191,62 @@ impl Painting {
         pen.paint(shape, (b.0 - 2.0, b.1 - 2.0, 4.0, 4.0), all, window);
     }
 
-    /// The land from the farthest line to the nearest, lit from `sun` across: how much of it has
-    /// come, and how strong its lines are.
-    fn land(&self, pen: Pen, ink: Hsla, sun: f32, (open, strong): (f32, f32), window: &mut Window) {
-        let Model { w, h, ref land, .. } = *self.model;
-        let light = self.shades.light;
-        let ground = self.shades.land();
+    /// The land from the farthest line to the nearest, lit from the `sun`: how much of it has come,
+    /// and how strong its lines are. What stands on it is painted when all behind it is.
+    fn land(
+        &self,
+        pen: Pen,
+        ink: Hsla,
+        sun: (f32, f32),
+        (open, strong): (f32, f32),
+        window: &mut Window,
+    ) {
+        let land = &self.model.land;
         let shows: Vec<f32> = (land.rows.iter())
             .map(|row| out(open * 1.9 - (1.0 - row.nth) * 0.9))
             .collect();
-        let whole = (-8.0, 0.0, w + 24.0, h + 9.0);
-        // First the ground, a few lines at a time down to the next nearer ones, with a little mist
-        // at the foot of the hills; the meadow goes in one piece once all of it is there.
+        let grounds = self.grounds(ink, &shows);
+        // By night they are fainter, as the land is.
+        let herd = smooth(HERD.0, HERD.1, open) * if strong < 1.0 { 0.8 } else { 1.0 };
+        let (mut row, mut rail) = (0, 0);
+        for mare in self.herd.iter().map(Some).chain([None]) {
+            // All that is farther off than it; past the last of them, all there is.
+            let to = mare.map_or(land.rows.len(), |mare| {
+                land.rows.partition_point(|row| row.z > mare.z)
+            });
+            let rails = mare.map_or(land.fence.len(), |mare| {
+                land.fence.partition_point(|rail| rail.z >= mare.z)
+            });
+            for ground in &grounds {
+                self.ground(pen, ground, (row, to), window);
+            }
+            for (row, &shown) in land.rows.iter().zip(&shows).take(to).skip(row) {
+                self.engrave(pen, ink, sun.0, (row, shown * strong), window);
+                self.water(pen, ink, sun.0, (row, shown), window);
+            }
+            self.fence(pen, ink, (rail, rails), open * strong, window);
+            if let Some(mare) = mare {
+                self.horse(pen, mare, ink, (sun, herd), window);
+            }
+            (row, rail) = (to, rails);
+        }
+    }
+
+    /// The ground, a few lines at a time down to the next nearer ones, with a little mist at the
+    /// foot of the hills; the meadow goes in one piece once all of it is there. `shows` is how
+    /// much of each line has come.
+    fn grounds(&self, ink: Hsla, shows: &[f32]) -> Vec<Patch> {
         const TOGETHER: usize = 4;
-        let least = if light { 0.015 } else { 0.02 };
+        let Model { h, ref land, .. } = *self.model;
+        let ground = self.shades.land();
+        let least = if self.shades.light { 0.015 } else { 0.02 };
         // While they come, what is behind a line shows through all that are farther off as well.
         let covers = shows.iter().scan(1.0, |through, shown| {
             *through *= 1.0 - shown;
             Some(1.0 - *through)
         });
         let covers: Vec<f32> = covers.collect();
-        let mut next = 0;
+        let (mut patches, mut next) = (Vec::new(), 0);
         while next < land.rows.len() {
             let (first, shown) = (next, covers[next]);
             next = match first < land.meadow {
@@ -1059,14 +1256,6 @@ impl Painting {
             };
             if shown <= 0.0 {
                 continue;
-            }
-            let mut shape = Shape::new();
-            for (j, x) in land.xs.windows(2).enumerate() {
-                let (a, b) = (land.reach(first, j), land.reach(next, j));
-                let (c, d) = (land.reach(first, j + 1), land.reach(next, j + 1));
-                if a < b || c < d {
-                    pen.side(&mut shape, [(x[0], a), (x[0], b), (x[1], c), (x[1], d)]);
-                }
             }
             let rows = &land.rows[first..next];
             let top = rows.iter().map(|row| row.top).fold(h, f32::min);
@@ -1080,48 +1269,155 @@ impl Painting {
                 ),
                 false => color.into(),
             };
-            pen.paint(shape, (whole.0, top, whole.2, tall), color, window);
+            patches.push(Patch {
+                rows: (first, next),
+                top,
+                color,
+            });
         }
-        // Then the lines, which show most under the sun.
+        patches
+    }
+
+    /// The part of `patch` that lies between two of the lines.
+    fn ground(&self, pen: Pen, patch: &Patch, (from, to): (usize, usize), window: &mut Window) {
+        let Model { w, h, ref land, .. } = *self.model;
+        let (from, to) = (from.max(patch.rows.0), to.min(patch.rows.1));
+        if from >= to {
+            return;
+        }
+        let mut shape = Shape::new();
+        for (j, x) in land.xs.windows(2).enumerate() {
+            let (a, b) = (land.reach(from, j), land.reach(to, j));
+            let (c, d) = (land.reach(from, j + 1), land.reach(to, j + 1));
+            if a < b || c < d {
+                pen.side(&mut shape, [(x[0], a), (x[0], b), (x[1], c), (x[1], d)]);
+            }
+        }
+        let within = (-8.0, patch.top, w + 24.0, h + 9.0 - patch.top);
+        pen.paint(shape, within, patch.color, window);
+    }
+
+    /// The line `row`, `shown` so much: it shows most under the `sun`, and is colder away from it.
+    fn engrave(
+        &self,
+        pen: Pen,
+        ink: Hsla,
+        sun: f32,
+        (row, shown): (&Row, f32),
+        window: &mut Window,
+    ) {
+        if shown <= 0.0 {
+            return;
+        }
+        let Model { h, ref land, .. } = *self.model;
         let columns = land.xs.len();
+        let light = self.shades.light;
         let under = ((sun + 8.0) / STEP / 2.0).round() as usize * 2;
         let under = under.clamp(2, columns - 3);
-        for (row, &shown) in land.rows.iter().zip(&shows) {
-            if shown <= 0.0 {
-                continue;
+        let cold = match light {
+            true => rgb(70, 110, 140),
+            false => rgb(104, 150, 178),
+        };
+        let shown = shown * row.most * if light { 0.56 } else { 0.6 };
+        let edge = shown * (0.24 + 0.14 * row.hill) * 1.25;
+        let [before, after] = self.line(pen, row, sun, under);
+        let (first, middle, last) = (land.xs[0], land.xs[under], land.xs[columns - 1]);
+        let (edge, shown) = (mix(ink, cold, 0.62).opacity(edge), ink.opacity(shown));
+        let within = |from: f32, to: f32| (from, 0.0, to - from, h + 9.0);
+        let color = fade(90.0, edge, shown);
+        pen.paint(before, within(first, middle), color, window);
+        let color = fade(90.0, shown, edge);
+        pen.paint(after, within(middle, last), color, window);
+    }
+
+    /// The pond's line where the land's line `row` goes through it: level, broken by ripples, and
+    /// brightest under the `sun`.
+    fn water(&self, pen: Pen, ink: Hsla, sun: f32, (row, shown): (&Row, f32), window: &mut Window) {
+        let Model { w, h, ref land, .. } = *self.model;
+        let Some(water) = row.water.as_ref().filter(|_| shown > 0.0) else {
+            return;
+        };
+        let (Some(first), Some(last)) = (water.spots.first(), water.spots.last()) else {
+            return;
+        };
+        let (light, t, z) = (self.shades.light, self.moment.t, f64::from(row.z));
+        let foot = (water.y - land.level) / (h - land.level);
+        let shown = shown * lerp(1.0, 0.25, smooth(0.66, 1.0, foot));
+        let spot = |&(x, wide, under): &(f32, f32, f32)| {
+            let ends = smooth(first.0, first.0 + 26.0, x) * smooth(last.0, last.0 - 26.0, x);
+            let glare = (-((x - sun) / (w * 0.075)).powi(2)).exp();
+            let broken = noise(f64::from(wide) * 4.2 + z * 9.0, t * 0.75 - z * 2.6);
+            let swell = (wide * 7.0 + wave(t, 1.4) + row.z * 5.0).sin();
+            let thin = 0.45 + 0.5 * ends * smooth(-0.2, 0.6, broken);
+            let bright = ends * glare * 3.4 * smooth(-0.25, 0.45, broken);
+            let y = water.y + 1.1 * swell;
+            [thin, bright].map(|thick| {
+                let half = thick / 2.0;
+                [(x, (y - half).min(under)), (x, (y + half).min(under))]
+            })
+        };
+        let mut shapes = [Shape::new(), Shape::new()];
+        let mut before = spot(first);
+        for next in &water.spots[1..] {
+            let next = spot(next);
+            for (nth, shape) in shapes.iter_mut().enumerate() {
+                let ([a, b], [c, d]) = (before[nth], next[nth]);
+                if b.1 - a.1 > 0.05 || d.1 - c.1 > 0.05 {
+                    pen.side(shape, [a, b, c, d]);
+                }
             }
-            let shown = shown * strong * row.most * if light { 0.56 } else { 0.6 };
-            let edge = shown * (0.24 + 0.14 * row.hill);
-            let [before, after] = self.line(pen, row, sun, under);
-            let (first, middle, last) = (land.xs[0], land.xs[under], land.xs[columns - 1]);
-            let (edge, shown) = (ink.opacity(edge), ink.opacity(shown));
-            let within = |from: f32, to: f32| (from, 0.0, to - from, h + 9.0);
-            let color = fade(90.0, edge, shown);
-            pen.paint(before, within(first, middle), color, window);
-            let color = fade(90.0, shown, edge);
-            pen.paint(after, within(middle, last), color, window);
+            before = next;
         }
+        let (tint, most) = match light {
+            true => (rgb(60, 130, 156), 0.6),
+            false => (rgb(140, 204, 226), 0.62),
+        };
+        let glint = mix(ink, gpui::white(), if light { 0.0 } else { 0.25 });
+        let within = (first.0, water.y - 6.0, (last.0 - first.0).max(1.0), 12.0);
+        let [thin, bright] = shapes;
+        let color = mix(ink, tint, 0.6).opacity(shown * most);
+        pen.paint(thin, within, color, window);
+        pen.paint(bright, within, glint.opacity(shown * 0.9), window);
+    }
+
+    /// The posts and rails between two of them, the farthest first.
+    fn fence(
+        &self,
+        pen: Pen,
+        ink: Hsla,
+        (from, to): (usize, usize),
+        shown: f32,
+        window: &mut Window,
+    ) {
         let mut fence: BTreeMap<u8, Shape> = BTreeMap::new();
-        for (corners, shown) in &land.fence {
-            let level = (shown * open * strong * LEVELS).round() as u8;
-            pen.side(fence.entry(level).or_default(), *corners);
+        for rail in &self.model.land.fence[from..to] {
+            let level = (rail.shown * shown * LEVELS).round() as u8;
+            pen.side(fence.entry(level).or_default(), rail.corners);
         }
         for (level, shape) in fence {
-            pen.paint(shape, whole, ink.opacity(f32::from(level) / LEVELS), window);
+            let color = ink.opacity(f32::from(level) / LEVELS);
+            pen.paint(shape, self.whole(), color, window);
         }
     }
 
     /// The line `row` left of the sun, at the point `under`, and right of it: thicker where the
-    /// land leans to the sun, and moved by gusts of wind that go over it.
+    /// land leans to the sun, and moved by gusts of wind that go over it and by horses that run
+    /// through it.
     fn line(&self, pen: Pen, row: &Row, sun: f32, under: usize) -> [Shape; 2] {
         let Model { w, ref land, .. } = *self.model;
         let t = self.moment.t;
         let lean = lerp(1.5, 0.62, row.hill);
         let (sways, blows) = (wave(t, 1.05), 1.0 - row.hill * 0.75);
         let deep = f64::from(row.z);
+        let runs = |mare: &&Mare| mare.gait > 0.3 && !mare.ridge && (mare.z - row.z).abs() < WAKE;
+        let runs: Vec<&Mare> = self.herd.iter().filter(runs).collect();
         // How far down its middle is, and half of how thick it is.
         let at = |j: usize| {
             let (spot, x) = (&row.spots[j], land.xs[j]);
+            // The line ends at the water.
+            if spot.wet {
+                return (spot.y, 0.0);
+            }
             let wide = f64::from(spot.x);
             let to_sun = ((sun - x) / (w * 0.12)).clamp(-1.0, 1.0);
             let face = (0.4 + spot.across * to_sun * lean + spot.away * 0.3).clamp(0.0, 1.0);
@@ -1133,7 +1429,17 @@ impl Painting {
                 false => 0.0,
             };
             let thick = lerp(0.38, 1.4, face) * lerp(1.0, 0.8, row.hill) + gust * 1.55;
-            let moved = (gust * 3.2 + shake * 2.6) * land.size;
+            let wake = runs.iter().map(|mare| {
+                let behind = (mare.wide - spot.x) * mare.way.signum();
+                if !(-0.1..1.7).contains(&behind) {
+                    return 0.0;
+                }
+                let near = 1.0 - (mare.z - row.z).abs() / WAKE;
+                let swing = (behind * 11.0 - wave(t, 13.0)).sin() * (-behind * 1.7).exp();
+                near * swing * mare.gait * mare.come
+            });
+            let wake: f32 = wake.sum();
+            let moved = (gust * 3.2 + shake * 2.6 + wake * 4.0) * land.size;
             (spot.y + moved, thick / 2.0)
         };
         let mut shapes = [Shape::new(), Shape::new()];
@@ -1149,7 +1455,7 @@ impl Painting {
             let (a, b) = (&row.spots[j - every], spot);
             // How far it is over the nearer lines: it ends where it goes behind them.
             let (over, over_next) = (a.under - a.y, b.under - b.y);
-            if over <= 0.0 && over_next <= 0.0 {
+            if over <= 0.0 && over_next <= 0.0 || a.wet && b.wet {
                 continue;
             }
             let side = |t: f32| {
@@ -1457,5 +1763,162 @@ mod tests {
         let (trail, star) = at(7.0, &mut picture);
         assert!((trail.to_degrees() - 120.0).abs() < 0.1 && star == 1.0);
         assert_eq!(picture.moment(7.0, 23.0, false, None).t, 7.0);
+    }
+
+    /// The picture by day `now` on a page of `size`, with what `quiet` tells.
+    fn by_day(
+        picture: &mut Picture,
+        quiet: &Quiet,
+        size: (f32, f32),
+        now: f64,
+        still: bool,
+    ) -> Painting {
+        let shades = Shades {
+            light: false,
+            ground: gpui::black(),
+            text: gpui::white(),
+            bright: gpui::white(),
+            accent: gpui::white(),
+        };
+        picture.tell(quiet, size, |_| gpui::white(), now, still);
+        let moment = picture.moment(now, 9.0, still, None);
+        picture.painting(moment, shades, now).unwrap()
+    }
+
+    fn find(herd: &[Mare], nth: usize) -> Option<&Mare> {
+        herd.iter().find(|mare| mare.nth == nth)
+    }
+
+    #[test]
+    fn the_herd_goes_round_without_a_leap_in_sight() {
+        for (w, h) in [
+            (1440.0, 880.0),
+            (2050.0, 1280.0),
+            (700.0, 900.0),
+            (3000.0, 700.0),
+        ] {
+            let quiet = runs(7);
+            let mut picture = Picture::new(Scene::Field, 0.0);
+            let mut last = by_day(&mut picture, &quiet, (w, h), 0.0, false).herd;
+            assert_eq!(last.len(), 7, "{w} by {h}");
+            let home = last.clone();
+            // Which of them were seen leaping, close by, and on the ridge.
+            let mut did = [[false; 3]; 7];
+            let mut rested = 0;
+            for frame in 1..60 * 150 {
+                let t = f64::from(frame) / 60.0;
+                let herd = by_day(&mut picture, &quiet, (w, h), t, false).herd;
+                for (nth, did) in did.iter_mut().enumerate() {
+                    let seen = |mare: &&Mare| {
+                        let far = 1.3 * mare.k;
+                        mare.come > 0.0 && mare.x > -far && mare.x < w + far
+                    };
+                    let (was, is) = (find(&last, nth), find(&herd, nth));
+                    let shown = was.filter(seen).or(is.filter(seen));
+                    let (was, is) = match (was, is) {
+                        (Some(was), Some(is)) => (was, is),
+                        _ => {
+                            assert_eq!(shown, None, "{nth} at {t} on {w} by {h}");
+                            continue;
+                        }
+                    };
+                    if shown.is_none() {
+                        continue;
+                    }
+                    let most = (0.1 * is.k).max(w * 0.0014);
+                    let moved = (is.x - was.x).abs() < most
+                        && (is.y - was.y).abs() < 2.0 * most
+                        && (is.rise - was.rise).abs() < most
+                        && (is.k - was.k).abs() < 0.01
+                        && (is.neck - was.neck).abs() < 0.12
+                        && (is.head - was.head).abs() < 0.12
+                        && (is.gait - was.gait).abs() < 0.12;
+                    assert!(moved, "{w} by {h} at {t}: {was:?} {is:?}");
+                    did[0] |= is.rise > 0.3 * is.k;
+                    did[1] |= !is.ridge && is.k > 1.2 * find(&home, nth).unwrap().k;
+                    did[2] |= is.ridge;
+                }
+                let back = |mare: &Mare| {
+                    let home = find(&home, mare.nth).unwrap();
+                    mare.gait == 0.0 && (mare.x - home.x).abs() < home.k
+                };
+                rested += usize::from(t > 20.0 && herd.len() == 7 && herd.iter().all(back));
+                last = herd;
+            }
+            assert_eq!(did, [[true; 3]; 7], "{w} by {h}");
+            // It has been home twice by then, for a good while.
+            assert!(rested > 60 * 10, "{w} by {h}: {rested}");
+        }
+    }
+
+    #[test]
+    fn a_horse_that_is_read_late_fades_in_and_leaves_the_others_where_they_are() {
+        const PAGE: (f32, f32) = (1440.0, 880.0);
+        for now in [4.0, 9.0, 21.0, 31.0] {
+            let mut picture = Picture::new(Scene::Field, 0.0);
+            let mut at =
+                |quiet: &Quiet, now: f64| by_day(&mut picture, quiet, PAGE, now, false).herd;
+            at(&runs(3), 0.0);
+            let before = at(&runs(3), now);
+            let after = at(&runs(4), now);
+            assert_eq!(before.len(), 3);
+            for mare in &before {
+                assert_eq!(find(&after, mare.nth), Some(mare), "at {now}");
+            }
+            // The new one, where it is to be seen at all, comes little by little.
+            let new = |herd: &[Mare]| {
+                let new = herd.iter().find(|m| find(&before, m.nth).is_none());
+                new.map(|mare| mare.come)
+            };
+            assert!(new(&after).is_none_or(|come| come == 0.0));
+            let some = new(&at(&runs(4), now + 0.8));
+            assert!(some.is_none_or(|come| come > 0.0 && come < 1.0));
+            // One that is no longer told of goes the same way.
+            let left = at(&runs(3), 40.0);
+            assert_eq!(
+                left.iter().filter(|mare| mare.come == 1.0).count(),
+                left.len()
+            );
+            let left = at(&runs(3), 60.0);
+            assert_eq!(left.len(), 3);
+        }
+        // With nobody known there is one, and once the history is read the others take its place.
+        let mut picture = Picture::new(Scene::Field, 0.0);
+        let mut at = |quiet: &Quiet, now: f64| by_day(&mut picture, quiet, PAGE, now, false).herd;
+        at(&Quiet::default(), 0.0);
+        assert_eq!(at(&Quiet::default(), 5.0).len(), 1);
+        let (first, some) = (at(&runs(2), 5.0), at(&runs(2), 5.8));
+        assert_eq!(
+            (first.len(), some.len(), at(&runs(2), 9.0).len()),
+            (3, 3, 2)
+        );
+        assert!(some.iter().all(|mare| mare.come > 0.0 && mare.come < 1.0));
+    }
+
+    #[test]
+    fn with_reduce_motion_the_herd_stays_in_the_paddock() {
+        let quiet = runs(7);
+        let mut picture = Picture::new(Scene::Field, 0.0);
+        let mut first = None;
+        for now in 0..200 {
+            let painting = by_day(&mut picture, &quiet, (1440.0, 880.0), f64::from(now), true);
+            let herd = painting.herd;
+            assert_eq!(herd.len(), 7);
+            let corners = || {
+                painting
+                    .model
+                    .land
+                    .fence
+                    .iter()
+                    .flat_map(|rail| rail.corners)
+            };
+            let left = corners().map(|at| at.0).fold(f32::MAX, f32::min);
+            let right = corners().map(|at| at.0).fold(f32::MIN, f32::max);
+            for mare in &herd {
+                assert!(mare.x > left && mare.x < right, "{mare:?}");
+                assert_eq!((mare.gait, mare.rise, mare.come), (0.0, 0.0, 1.0));
+            }
+            assert_eq!(first.get_or_insert(herd.clone()), &herd);
+        }
     }
 }

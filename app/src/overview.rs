@@ -24,6 +24,8 @@ pub const SPAN: f64 = 6.0 * 3600.0;
 pub const DAY: f64 = 24.0 * 3600.0;
 /// The most runs that are bright stars in it, and how long one worked at the least, in seconds.
 const STARS: usize = 12;
+/// The most of them that are horses in it.
+const HERD: usize = 7;
 const LEAST_WORK: f64 = 60.0;
 /// How long an agent stops at the least for a gap in its line, in seconds.
 const PAUSE: f64 = 5.0 * 60.0;
@@ -341,6 +343,26 @@ pub struct Quiet {
     pub stars: Vec<Worked>,
 }
 
+/// The `most` of `runs` that worked longest, the first begun first.
+fn pick(mut runs: Vec<&Worked>, most: usize) -> Vec<&Worked> {
+    runs.sort_by(|a, b| b.long.total_cmp(&a.long).then_with(|| a.id.cmp(&b.id)));
+    runs.truncate(most);
+    runs.sort_by(|a, b| a.began.total_cmp(&b.began).then_with(|| a.id.cmp(&b.id)));
+    runs
+}
+
+impl Quiet {
+    /// The runs that are horses in it (P5-256), the first begun first; without any, one that is
+    /// nobody's.
+    pub fn herd(&self) -> Vec<Option<&Worked>> {
+        let herd = pick(self.stars.iter().collect(), HERD);
+        match herd.is_empty() {
+            true => vec![None],
+            false => herd.into_iter().map(Some).collect(),
+        }
+    }
+}
+
 /// The last day by what each machine's agents did, each with whether its voice hub is kept off the
 /// page, which then does not count here either.
 pub fn quiet<'a>(pasts: impl Iterator<Item = (&'a Past, bool)>, now: f64) -> Quiet {
@@ -355,12 +377,9 @@ pub fn quiet<'a>(pasts: impl Iterator<Item = (&'a Past, bool)>, now: f64) -> Qui
             }
         }
     }
-    stars.sort_by(|a, b| b.long.total_cmp(&a.long).then_with(|| a.id.cmp(&b.id)));
-    stars.truncate(STARS);
-    stars.sort_by(|a, b| a.began.total_cmp(&b.began).then_with(|| a.id.cmp(&b.id)));
     Quiet {
         ago,
-        stars: stars.into_iter().cloned().collect(),
+        stars: pick(stars, STARS).into_iter().cloned().collect(),
     }
 }
 

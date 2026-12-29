@@ -1149,6 +1149,41 @@ fn a_run_that_worked_a_minute_in_the_last_day_is_a_star() {
     assert_eq!(stars(&day), last);
 }
 
+/// The horses of P5-256: the same runs as the stars, seven at the most, and one all the same when
+/// nobody has worked or nobody knows.
+#[test]
+fn the_seven_that_worked_longest_in_the_last_day_are_the_herd() {
+    let run = |n: usize, minutes: f64| {
+        let at = 20.0 * HOUR - n as f64 * 3600.0;
+        worker(&format!("r{n}"), &[(at, at - 60.0 * minutes)], json!({}))
+    };
+    let herd = |day: &overview::Quiet| -> Vec<Option<String>> {
+        let ids = day.herd().into_iter();
+        ids.map(|run| run.map(|run| run.id.clone())).collect()
+    };
+    let named = |ids: &[&str]| -> Vec<_> { ids.iter().map(|id| Some((*id).to_owned())).collect() };
+    let long = [9.0, 30.0, 2.0, 40.0, 0.5, 8.0, 50.0, 7.0, 45.0, 6.0];
+    let day = quiet(
+        long.iter()
+            .enumerate()
+            .map(|(n, long)| run(n, *long))
+            .collect(),
+    );
+    assert_eq!(
+        herd(&day),
+        named(&["r0", "r1", "r3", "r5", "r6", "r7", "r8"])
+    );
+    let few = quiet(json!([run(1, 5.0), run(2, 0.9), run(3, 1.0)]));
+    assert_eq!(herd(&few), named(&["r1", "r3"]));
+    let test = worker(
+        "t",
+        &[(9.0 * HOUR, HOUR)],
+        json!({"labels": {"role": "test"}}),
+    );
+    assert_eq!(herd(&quiet(json!([test]))), [None]);
+    assert_eq!(herd(&overview::Quiet::default()), [None]);
+}
+
 #[test]
 fn it_is_quiet_since_the_last_one_on_any_machine_stopped_working() {
     let none = json!({});
