@@ -29,6 +29,9 @@ use std::os::unix::fs::PermissionsExt;
 #[path = "control_cli.rs"]
 mod cli;
 pub use cli::run;
+#[path = "control_task.rs"]
+mod task;
+pub use task::{Changes, TaskCommand};
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -94,6 +97,10 @@ pub enum CloseTarget {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "command", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Operation {
+    Task {
+        repo: PathBuf,
+        task: TaskCommand,
+    },
     AgentShell {
         name: String,
     },
@@ -555,6 +562,9 @@ impl Records {
 }
 impl Operation {
     fn is_mutation(&self) -> bool {
+        if let Self::Task { task, .. } = self {
+            return task.writes();
+        }
         matches!(
             self,
             Self::Open { .. } | Self::Close { .. } | Self::Browse { .. } | Self::AgentShell { .. }
@@ -667,6 +677,14 @@ impl Server {
                             }
                             if matches!(message.operation, Operation::Instances) {
                                 let _ = write_json(&mut stream, &json!({"ok":true,"instance":instance,"pid":std::process::id()}));
+                                continue;
+                            }
+                            // On macOS the accepted socket inherits O_NONBLOCK. A long
+                            // task body can fill its buffer mid-reply. Use write_json's
+                            // bounded blocking write for task responses.
+                            if matches!(message.operation, Operation::Task { .. })
+                                && stream.set_nonblocking(false).is_err()
+                            {
                                 continue;
                             }
                             if message.operation.is_mutation() && message.request_id.is_none() {

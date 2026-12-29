@@ -2,7 +2,7 @@
 //! for, the task files are kept in paddock's state directory, never in the repository, and its
 //! controller does each itself by that repository's own rules. Nothing about them is read from
 //! Git: a task handed to the controller is in progress, one it says is done (`DONE <id>`) is to
-//! review, and only the user makes it done. A layer over the board: [`Private::board`] makes the
+//! review, and the user can mark it done directly or through the controller. [`Private::board`] makes the
 //! same [`Board`] `kanban_view.rs` and `kanban_loop.rs` already work from. Git is only asked, with
 //! a read-only command, which repository a directory is in.
 use crate::{
@@ -19,6 +19,9 @@ use std::{
     path::{Path, PathBuf},
     sync::atomic::AtomicBool,
 };
+
+#[path = "kanban_commands.rs"]
+mod commands;
 
 /// Who a repository's tasks are for, as the user chose.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -49,6 +52,8 @@ struct Step {
     /// The plan file the controller named, as it wrote it.
     #[serde(default)]
     plan: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    dropped: Option<String>,
 }
 
 /// One repository's, as kept.
@@ -373,6 +378,10 @@ impl Private {
         self.repos.get(repo)?.steps.get(id).map(|step| step.stage)
     }
 
+    pub(crate) fn queued(&self, repo: &Path, id: &str) -> bool {
+        self.stage(repo, id).is_none()
+    }
+
     /// The plan the controller named for `id`, as it wrote it.
     pub fn plan(&self, repo: &Path, id: &str) -> Option<&str> {
         self.repos.get(repo)?.steps.get(id)?.plan.as_deref()
@@ -386,8 +395,29 @@ impl Private {
                 sent: at,
                 since: at,
                 plan: None,
+                dropped: None,
             };
             kept.steps.insert(id.to_owned(), step);
+            self.save();
+        }
+    }
+
+    /// The user dropped a queued task. Keep its file and its reason, without a commit.
+    pub fn drop_task(&mut self, repo: &Path, id: &str, reason: &str, now: f64) {
+        if let Some(kept) = self.repos.get_mut(repo)
+            && kept.tasks == Choice::Private
+            && !kept.steps.contains_key(id)
+        {
+            kept.steps.insert(
+                id.to_owned(),
+                Step {
+                    stage: Stage::Done,
+                    sent: now,
+                    since: now,
+                    plan: None,
+                    dropped: Some(reason.trim().to_owned()),
+                },
+            );
             self.save();
         }
     }
@@ -511,6 +541,8 @@ impl Private {
                 problems.extend(gone.map(kanban::Problem::NoTask));
             }
             let since = its.map(|step| step.since);
+            let dropped = its.and_then(|step| step.dropped.clone());
+            let reason = task.asks.clone().filter(|_| dropped.is_none());
             let asks = |agent: &Seen| matches!(agent.status, Status::Waiting | Status::Failed);
             columns[column as usize].push(Card {
                 id: task.id.clone(),
@@ -518,16 +550,18 @@ impl Private {
                 file: task.file.clone(),
                 column,
                 age: since.map_or_else(String::new, |at| card::short_time(Some(now - at))),
-                needs_you: column == Column::ToReview || agent.as_ref().is_some_and(asks),
+                needs_you: reason.is_some()
+                    || column == Column::ToReview
+                    || agent.as_ref().is_some_and(asks),
                 agent,
                 controller: None,
                 state,
                 branch: None,
                 lines: None,
                 draft: false,
-                asks: None,
+                asks: reason,
                 waits,
-                dropped: None,
+                dropped,
                 priority: (column == Column::Queued).then_some(task.priority),
                 problems,
                 time: since.unwrap_or(0.0) as i64,
@@ -618,7 +652,8 @@ pub fn start_words(id: &str, title: &str, text: &str) -> String {
     };
     format!(
         "开始做 {id}（{title}）。照这个仓库自己的规矩做，你自己做，不用派人。\
-         做完时，回复的最后写这两行：\n\
+         做完时可以在本机运行 paddock ctl task review {id}（有计划文件就加 --plan <路径>），\
+         也可以在回复的最后写这两行：\n\
          Plan: <计划文件的路径>（没有就不写这行）\n\
          DONE {id}\n\n\
          {details}{}",
@@ -629,7 +664,16 @@ pub fn start_words(id: &str, title: &str, text: &str) -> String {
 /// How the line that says when a task was made ends.
 const MADE: &str = "，用户在看板上新建。";
 /// How the lines paddock writes for the dialog's fields begin.
-const FIELDS: [&str; 6] = ["依赖：", "依赖:", "执行：", "执行:", "优先：", "优先:"];
+const FIELDS: [&str; 8] = [
+    "依赖：",
+    "依赖:",
+    "执行：",
+    "执行:",
+    "优先：",
+    "优先:",
+    "待用户：",
+    "待用户:",
+];
 
 /// Where a private task's details begin in its file's `text`: after its title and the lines
 /// paddock writes under it, whether or not they start with a section of their own.
@@ -643,6 +687,11 @@ fn details_at(text: &str) -> usize {
             break;
         }
         at += raw.len();
+        // A blank line after the creation date ends the header. Even a body beginning
+        // with e.g. 待用户： is just text.
+        if n >= 2 && line.is_empty() {
+            break;
+        }
     }
     at
 }
@@ -683,13 +732,47 @@ fn made(text: &str) -> &str {
 /// What paddock writes at the head of the file of a task of `fields`: a new one's on `date`, or
 /// of the one `opened`, whose day stays.
 pub fn head(opened: Option<&str>, fields: &Fields, date: &str) -> String {
-    kanban::new_head(fields, opened.map_or(date, made))
+    let mut head = kanban::new_head(fields, opened.map_or(date, made));
+    if let Some(text) = opened
+        && let Some((_, line)) = kanban::asks_line(&text[..details_at(text)])
+    {
+        head.push_str(line);
+        head.push('\n');
+    }
+    head
 }
 
 /// The ids of the private tasks in `folder`.
 pub fn ids(folder: &Path) -> Vec<String> {
     let names = names(folder).unwrap_or_default();
     names.iter().filter_map(|name| task_id(name)).collect()
+}
+
+/// Keep the existing series and its zero padding. With no series, take the
+/// initials of the repository name, or two letters of a single word.
+pub fn next_id<'a>(name: &str, ids: impl Iterator<Item = &'a str>) -> String {
+    let numbers = ids.filter_map(|id| {
+        let at = id
+            .find('-')
+            .map_or_else(|| id.find(|c: char| c.is_ascii_digit()), |i| Some(i + 1))?;
+        let (prefix, rest) = id.split_at(at);
+        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+        Some((rest[..digits].parse::<u64>().ok()?, digits, prefix))
+    });
+    if let Some((number, width, prefix)) = numbers.max() {
+        return format!("{prefix}{:0width$}", u128::from(number) + 1);
+    }
+    let mut words = name
+        .split(|c: char| !c.is_ascii_alphabetic())
+        .filter(|s| !s.is_empty());
+    let first = words.next().unwrap_or("T");
+    let mut prefix: String = words.filter_map(|word| word.chars().next()).collect();
+    if prefix.is_empty() {
+        prefix = first.chars().take(2).collect();
+    } else {
+        prefix.insert(0, first.as_bytes()[0] as char);
+    }
+    format!("{}-1", prefix.to_ascii_uppercase())
 }
 
 /// Writes a new private task into `folder`, as [`kanban::draft_text`] has it on `date`, named by
@@ -724,12 +807,49 @@ pub fn save(folder: &Path, file: &str, opened: &str, fields: &Fields) -> Result<
     if fields.title.trim().is_empty() {
         return Err(NotChanged::NoTitle);
     }
+    let mut text = kanban::draft_text(fields, made(opened));
+    if let Some((_, line)) = kanban::asks_line(&opened[..details_at(opened)]) {
+        text.insert_str(
+            kanban::new_head(fields, made(opened)).len(),
+            &format!("{line}\n"),
+        );
+    }
+    replace(folder, file, opened, &text)
+}
+
+fn replace(folder: &Path, file: &str, opened: &str, text: &str) -> Result<(), NotChanged> {
     let path = folder.join(file);
     let failed = |error: std::io::Error| NotChanged::Write(error.to_string());
     if std::fs::read_to_string(&path).map_err(failed)? != opened {
         return Err(NotChanged::Stale(file.to_owned()));
     }
-    std::fs::write(&path, kanban::draft_text(fields, made(opened))).map_err(failed)
+    std::fs::write(&path, text).map_err(failed)
+}
+
+/// Only change the waiting line, and only if the reason still matches the card.
+pub fn set_ask(
+    folder: &Path,
+    file: &str,
+    expected: Option<&str>,
+    reason: Option<&str>,
+) -> anyhow::Result<()> {
+    let opened = std::fs::read_to_string(folder.join(file))?;
+    let head = &opened[..details_at(&opened)];
+    anyhow::ensure!(
+        kanban::draft(file, head).asks.as_deref() == expected,
+        "task changed"
+    );
+    let at = head.trim_end_matches(['\n', '\r']).len();
+    let mut text = opened.clone();
+    if let Some((range, _)) = kanban::asks_line(head) {
+        let line = reason
+            .map(|s| format!("待用户：{}\n", s.trim()))
+            .unwrap_or_default();
+        text.replace_range(range, &line);
+    } else if let Some(reason) = reason {
+        text.insert_str(at, &format!("\n待用户：{}", reason.trim()));
+    }
+    replace(folder, file, &opened, &text).map_err(|why| anyhow::anyhow!("{why}"))
 }
 
 /// Sets the priority of the private task `file` in `folder`.

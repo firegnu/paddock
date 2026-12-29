@@ -1142,6 +1142,16 @@ impl KanbanView {
             _ => String::new(),
         };
         self.close_reason(window, cx);
+        if self.private_tasks().is_some() {
+            self.drops.remove(file);
+            if !self.loop_sending.contains(&repo)
+                && let Some(id) = kanban_private::task_id(file)
+            {
+                self.private.drop_task(&repo, &id, &why, now());
+                self.refresh_private(&repo, cx);
+            }
+            return;
+        }
         let file = file.to_owned();
         self.drops.insert(file.clone(), Clearing::Running);
         let name = file.clone();
@@ -1235,6 +1245,19 @@ impl KanbanView {
         let Some(repo) = self.board.as_ref().map(|board| board.repo.clone()) else {
             return;
         };
+        if let Some(tasks) = self.private_tasks() {
+            match kanban_private::set_ask(&tasks.folder, file, Some(asks), None) {
+                Ok(()) => {
+                    self.clears.remove(file);
+                }
+                Err(why) => {
+                    self.clears
+                        .insert(file.to_owned(), Clearing::Refused(why.to_string()));
+                }
+            }
+            self.refresh_private(&repo, cx);
+            return;
+        }
         self.clears.insert(file.to_owned(), Clearing::Running);
         let (name, asks) = (file.to_owned(), asks.to_owned());
         let task = cx.background_spawn(async move {
@@ -1376,6 +1399,55 @@ impl KanbanView {
         let path = self.private.folder(repo).unwrap_or_default().join(file);
         let text = std::fs::read_to_string(path).map_err(|error| error.to_string())?;
         Ok(kanban_private::start_words(id, title, &text))
+    }
+
+    /// A local controller's task request, on the same board as the user's actions.
+    pub(crate) fn task_command(
+        &mut self,
+        repo: &Path,
+        task: &crate::control::TaskCommand,
+        cx: &mut Context<Self>,
+    ) -> serde_json::Value {
+        if task.writes() && self.loop_sending.contains(repo) {
+            return crate::control_ui::busy("sending a task");
+        }
+        if task.writes()
+            && self.private_tasks().is_some_and(|tasks| tasks.repo == repo)
+            && (self.confirming()
+                || self
+                    .acts()
+                    .iter()
+                    .any(|acts| acts.values().any(|state| *state == Clearing::Running)))
+        {
+            return crate::control_ui::busy("updating a card");
+        }
+        let answer = self
+            .private
+            .command(repo, task, &self.loops.get(repo), &self.agents, now());
+        if task.writes() && answer["ok"] == true {
+            self.refresh_private(repo, cx);
+        }
+        answer
+    }
+
+    fn refresh_private(&mut self, repo: &Path, cx: &mut Context<Self>) {
+        // A pending Loop read may predate an ask or a changed dependency.
+        if let Some(read) = self.loop_reads.get_mut(repo)
+            && let Some((stop, _)) = read.pending.take()
+        {
+            stop.store(true, Ordering::Relaxed);
+        }
+        self.kick(repo);
+        if self.board.is_none() {
+            self.read_again();
+        }
+        if self.private_tasks().is_some_and(|tasks| tasks.repo == repo)
+            && let Some(tasks) = self.private.current(repo)
+        {
+            self.read = Some(Found::Private(tasks));
+            self.rebuild();
+        }
+        cx.notify();
     }
 
     /// Read the repository again at once: the task dialog wrote to it.
@@ -4479,6 +4551,9 @@ impl KanbanView {
     /// review, Done and its agent. The first two only while the mouse is on it.
     fn steps(&self, card: &Card, ui: &UiFont, cx: &mut Context<Self>) -> Option<Div> {
         self.private_tasks()?;
+        if self.drops.contains_key(&card.file) || self.clears.contains_key(&card.file) {
+            return None;
+        }
         let c = self.colors;
         let lit = move |style: gpui::StyleRefinement| style.bg(c.text.opacity(0.09));
         let hovered = self.hovered(card);
@@ -4492,7 +4567,7 @@ impl KanbanView {
                 {
                     return None;
                 }
-                if let Some(waits) = &card.waits {
+                if let Some(waits) = card.waits.as_ref().or(card.asks.as_ref()) {
                     let off = |id: &'static str, words: &'static str| {
                         let tip = Tip::new(format!("Waits for {waits}"), &self.theme, ui);
                         self.ghost(id, words, ui)
@@ -4581,6 +4656,11 @@ impl KanbanView {
         if self.hovered.as_deref() != Some(card.file.as_str()) {
             return None;
         }
+        let private = self.private_tasks().is_some();
+        if private && (self.drops.contains_key(&card.file) || self.clears.contains_key(&card.file))
+        {
+            return None;
+        }
         let c = self.colors;
         let theme = self.theme.clone();
         let drawn =
@@ -4599,7 +4679,6 @@ impl KanbanView {
                 .tooltip(move |_, cx| cx.new(|_| tip.clone()).into())
                 .child(drawn(icon))
         };
-        let private = self.private_tasks().is_some();
         let path = self.folder().map(|folder| folder.join(&card.file));
         let mut bar = div().flex().gap(ui.px(BAR_GAP)).child(
             button("kanban-open", Icon::Document, "Open task file").on_click(move |_, _, cx| {
@@ -4765,7 +4844,8 @@ impl KanbanView {
             );
         }
         if self.offers_drop(card) {
-            if !card.draft
+            if !private
+                && !card.draft
                 && !matches!(
                     self.moves.get(&card.file),
                     Some(Clearing::Running | Clearing::Done)
@@ -4834,7 +4914,9 @@ impl KanbanView {
             Some(Clearing::Running | Clearing::Done)
         );
         !busy
-            && self.private_tasks().is_none()
+            && self
+                .private_tasks()
+                .is_none_or(|tasks| !self.loop_sending.contains(&tasks.repo))
             && self
                 .board
                 .as_ref()
@@ -4897,7 +4979,12 @@ impl KanbanView {
                         .child(words)
                 };
                 row.child(words(
-                    "Clear \u{201c}Needs you\u{201d}? Commits to main.".into(),
+                    if self.private_tasks().is_some() {
+                        "Clear \u{201c}Needs you\u{201d}?"
+                    } else {
+                        "Clear \u{201c}Needs you\u{201d}? Commits to main."
+                    }
+                    .into(),
                     c.text,
                 ))
                 .child(div().flex_1())
@@ -5336,6 +5423,8 @@ const WAITS_ROWS: usize = 8;
 /// (P5-253) is the same without who does it, and is kept in a folder of paddock's own.
 pub struct TaskDialog {
     repo: PathBuf,
+    board: Entity<KanbanView>,
+    suggested: Option<String>,
     /// The folder of a private task.
     private: Option<PathBuf>,
     theme: Rc<Theme>,
@@ -5427,19 +5516,19 @@ impl TaskDialog {
 
     /// For the main worktree `repo`: a new task, offered the next free id, its title taking the
     /// keys; or the task file `edit` names (and whether it is a draft), its body taking the keys.
-    /// Private tasks are in the folder `private`: the first there is offered no id, which takes
-    /// the keys.
+    /// Private tasks are in the folder `private`. A new task starts at its title.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         repo: PathBuf,
         private: Option<PathBuf>,
         edit: Option<(String, bool)>,
-        tasks: Vec<TaskChoice>,
+        board: Entity<KanbanView>,
         theme: Rc<Theme>,
         mono: Font,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let tasks = board.read(cx).tasks();
         let colors = input_colors(&theme);
         let (folder, editable, body) = match &private {
             Some(folder) => (
@@ -5474,12 +5563,15 @@ impl TaskDialog {
             (Some(opened), _) => kanban_private::task_id(&opened.file),
             (None, Some(folder)) => {
                 let ids = kanban_private::ids(folder);
-                kanban::next_id(ids.iter().map(String::as_str))
+                Some(kanban_private::next_id(
+                    &kanban_repos::name(&repo),
+                    ids.iter().map(String::as_str),
+                ))
             }
             (None, None) => None,
         }
         .unwrap_or_default();
-        let nameless = private.is_some() && id.is_empty();
+        let suggested = (private.is_some() && opened.is_none()).then(|| id.clone());
         let id = cx.new(|cx| TextInput::new(id, "ID", colors, cx));
         let title = cx.new(|cx| TextInput::new(fields.title, "Short title", colors, cx));
         let body = cx.new(|cx| TextInput::new(fields.body, "Markdown", colors, cx).wrapping(true));
@@ -5492,13 +5584,7 @@ impl TaskDialog {
                 })
             })
             .collect();
-        let first = if opened.is_some() {
-            &body
-        } else if nameless {
-            &id
-        } else {
-            &title
-        };
+        let first = if opened.is_some() { &body } else { &title };
         window.focus(&first.focus_handle(cx), cx);
         if opened.is_none() && private.is_none() {
             // The next free id, from main, the worktree and every branch; unless one is typed
@@ -5525,6 +5611,8 @@ impl TaskDialog {
         let (year, month, day) = activity::date(activity::today());
         TaskDialog {
             repo,
+            board,
+            suggested,
             private,
             theme,
             mono,
@@ -5594,21 +5682,59 @@ impl TaskDialog {
         Some(head.trim_end().to_owned())
     }
 
-    /// ⌘↩: the draft created, or the task file saved, in the background; closed once written.
+    /// Private writes run on the same UI thread as ctl. Check both the stage and
+    /// the opened text. A still-automatic ID might have been taken meanwhile.
+    fn write_private(
+        &self,
+        folder: &Path,
+        fields: &kanban::Fields,
+        cx: &App,
+    ) -> Result<(), String> {
+        let board = self.board.read(cx);
+        let id = self.id.read(cx).text();
+        if board.private.choice(&self.repo) != Some(Choice::Private) {
+            return Err("This repository no longer uses private tasks".into());
+        }
+        if let Some(opened) = &self.opened {
+            if !board.private.queued(&self.repo, id) || board.loop_sending.contains(&self.repo) {
+                return Err("This task is no longer available to edit".into());
+            }
+            let text = opened.text.as_deref().ok_or("Cannot read this task")?;
+            return kanban_private::save(folder, &opened.file, text, fields)
+                .map_err(|why| why.to_string());
+        }
+        let mut chosen = id.to_owned();
+        if self.suggested.as_deref() == Some(id) {
+            let ids = kanban_private::ids(folder);
+            if ids.contains(&chosen) {
+                chosen = kanban_private::next_id(
+                    &kanban_repos::name(&self.repo),
+                    ids.iter().map(String::as_str),
+                );
+            }
+        }
+        kanban_private::create(folder, &chosen, fields, &self.date).map(drop)
+    }
+
+    /// ⌘↩: the draft created, or the task file saved; closed once written.
     fn write(&mut self, cx: &mut Context<Self>) {
         if self.writing {
             return;
         }
         let fields = self.fields(cx);
         let repo = self.repo.clone();
-        let private = self.private.clone();
+        if let Some(folder) = &self.private {
+            match self.write_private(folder, &fields, cx) {
+                Ok(()) => cx.emit(TaskDialogEvent::Written),
+                Err(why) => self.refused = Some(why),
+            }
+            cx.notify();
+            return;
+        }
         let task = match &self.opened {
             None => {
                 let (id, date) = (self.id.read(cx).text().to_owned(), self.date.clone());
                 cx.background_spawn(async move {
-                    if let Some(folder) = private {
-                        return kanban_private::create(&folder, &id, &fields, &date).map(drop);
-                    }
                     let cancel = AtomicBool::new(false);
                     kanban::create_draft("git", &repo, &id, &fields, &date, &cancel)
                         .map(drop)
@@ -5622,9 +5748,7 @@ impl TaskDialog {
             }) => {
                 let (text, file, draft) = (text.clone(), file.clone(), *draft);
                 cx.background_spawn(async move {
-                    let saved = if let Some(folder) = private {
-                        kanban_private::save(&folder, &file, &text, &fields)
-                    } else if draft {
+                    let saved = if draft {
                         kanban::save_draft(&repo, &file, &text, &fields)
                     } else {
                         let cancel = AtomicBool::new(false);

@@ -59,6 +59,10 @@ pub struct Model<'a> {
 /// What to do for a request.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Plan {
+    Task {
+        repo: std::path::PathBuf,
+        task: control::TaskCommand,
+    },
     ReplaceShell {
         pane: PaneId,
         name: String,
@@ -404,6 +408,21 @@ pub fn plan<'r>(
     records: impl Iterator<Item = &'r Value>,
     used: &mut HashSet<String>,
 ) -> Plan {
+    // Tasks leave the window and its focus alone. An open task dialog checks its
+    // original text when it saves, including against an edit from the controller.
+    if let Operation::Task { repo, task } = &message.operation {
+        return match task_directory(model, &message.caller, repo) {
+            Ok(dir) if dir == *repo => Plan::Task {
+                repo: dir,
+                task: task.clone(),
+            },
+            Ok(_) => Plan::Reply(failed(
+                "wrong_repository",
+                "run this in the caller's repository",
+            )),
+            Err(why) => Plan::Reply(failed("caller_unresolved", why)),
+        };
+    }
     // Before anything else: busy changes nothing and records nothing.
     if let Some(what) = model.busy {
         return Plan::Reply(busy(what));
@@ -412,6 +431,39 @@ pub fn plan<'r>(
         Ok(plan) => plan,
         Err(value) => Plan::Reply(value),
     }
+}
+
+/// A controller need not be in a pane (the Loop can reach it all the same).
+/// Never take the repository named by the CLI on trust, or fall back to the active pane.
+fn task_directory(
+    model: &Model,
+    caller: &Caller,
+    repo: &std::path::Path,
+) -> Result<std::path::PathBuf, String> {
+    let cwd = if caller.name.is_some() || caller.corral_instance.is_some() {
+        let name = caller.name.as_deref().ok_or("missing CORRAL_NAME")?;
+        let instance = caller
+            .corral_instance
+            .as_deref()
+            .ok_or("missing CORRAL_INSTANCE")?;
+        model
+            .listed
+            .iter()
+            .find(|agent| {
+                agent.name == name && agent.instance.as_deref() == Some(instance) && !agent.error
+            })
+            .and_then(|agent| agent.cwd.clone())
+    } else {
+        source_cwd(model, caller_pane(model, caller)?)
+    }
+    .ok_or("no directory for this caller")?;
+    // Most controllers start in the main worktree. Only resolve a different
+    // directory (a subdirectory, symlink or linked worktree) through Git.
+    if repo.is_absolute() && std::path::Path::new(&cwd) == repo {
+        return Ok(cwd.into());
+    }
+    crate::activity::main_repository("git", &cwd, &std::sync::atomic::AtomicBool::new(false))
+        .ok_or_else(|| "caller's directory is not in a repository".into())
 }
 
 fn decide<'r>(
@@ -652,9 +704,10 @@ fn decide<'r>(
                 focus: *focus,
             })
         }
-        Operation::Inspect | Operation::Instances | Operation::Request { .. } => {
-            Err(failed("invalid_request", "not a change"))
-        }
+        Operation::Inspect
+        | Operation::Instances
+        | Operation::Request { .. }
+        | Operation::Task { .. } => Err(failed("invalid_request", "not a change")),
     }
 }
 

@@ -1,6 +1,6 @@
 //! Skill publication bound to opened directories. A path replacement must never
 //! turn an owned-file update into an overwrite or deletion of somebody else's file.
-use super::{BODY, MARKER};
+use super::MARKER;
 use anyhow::{Context, Result, ensure};
 use std::{
     ffi::{CStr, CString},
@@ -31,6 +31,7 @@ impl Identity {
         }
     }
 }
+#[derive(Default)]
 pub(super) struct Snapshot(Vec<(PathBuf, Option<Identity>)>);
 impl Snapshot {
     pub(super) fn capture(home: &Path, target: &Path) -> Result<Self> {
@@ -163,12 +164,27 @@ impl Directory {
 pub(super) fn apply(
     home: &Path,
     target: &Path,
-    snapshot: &Snapshot,
-    remove: bool,
+    mut snapshot: Snapshot,
+    created: &mut Snapshot,
+    body: Option<&str>,
     before_publish: &mut impl FnMut(&Path) -> Result<()>,
 ) -> Result<()> {
+    // Two skills can share ancestors missing at confirmation. Accept only the
+    // exact directories we created and opened while publishing the first.
+    for (path, expected) in &mut snapshot.0 {
+        if expected.is_none() {
+            *expected = created.expected(path).cloned();
+        }
+    }
     snapshot.check()?;
-    let directory = Directory::open(home, target.parent().unwrap(), snapshot)?;
+    let directory = Directory::open(home, target.parent().unwrap(), &snapshot)?;
+    for (path, file) in &directory.0 {
+        if snapshot.expected(path).is_none() {
+            created
+                .0
+                .push((path.clone(), Some(Identity::of(&file.metadata()?))));
+        }
+    }
     let expected = snapshot.0[0].1.as_ref();
     let name = c"SKILL.md";
     let check_owned = |name: &CStr| -> Result<()> {
@@ -187,13 +203,13 @@ pub(super) fn apply(
         check_owned(name)?;
     }
     let temp = CString::new(format!(".paddock-skill-{}", crate::control::random_id()?))?;
-    if !remove {
+    if let Some(body) = body {
         let mut file = open_at(
             directory.fd(),
             &temp,
             libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL,
         )?;
-        file.write_all(BODY.as_bytes())?;
+        file.write_all(body.as_bytes())?;
         file.sync_all()?;
     }
     let result = (|| {
@@ -216,7 +232,7 @@ pub(super) fn apply(
         let commit = (|| {
             directory.check()?;
             check_owned(&saved)?;
-            if !remove {
+            if body.is_some() {
                 directory.rename_exclusive(&temp, name)?;
             }
             Ok(())
@@ -234,7 +250,7 @@ pub(super) fn apply(
         directory.unlink(&saved)?;
         directory.check()
     })();
-    if !remove {
+    if body.is_some() {
         let _ = directory.unlink(&temp);
     }
     result
