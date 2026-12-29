@@ -140,6 +140,13 @@ const RISE: Duration = ms(1000.0);
 const RISE_EASE: Bezier = Bezier(0.2, 0.8, 0.2, 1.0);
 /// Today's dot breathing: one breath in and out.
 pub const GLOW: Duration = ms(2400.0);
+/// The four hoofs of a working agent (P5-250), once through a gallop's beat: three in quick
+/// order, the last a little after, then all are off the ground a while. When each lands, how long
+/// its landing takes and how long it lifts again, as shares of it.
+pub const GALLOP: Duration = ms(960.0);
+const HOOFS: [f32; 4] = [0.0, 0.2, 0.27, 0.47];
+const HOOF_LANDS: f32 = 0.08;
+const HOOF_LIFTS: f32 = 0.42;
 /// The CSS `ease-in-out` curve.
 const EASE_IN_OUT: Bezier = Bezier(0.42, 0.0, 0.58, 1.0);
 
@@ -456,6 +463,17 @@ pub fn glow(t: f32) -> f32 {
     EASE_IN_OUT.at(1.0 - (2.0 * t.clamp(0.0, 1.0) - 1.0).abs())
 }
 
+/// How far down a working agent's `nth` hoof is, 0 to 1 as it lands and back, `t` (0 to 1) through
+/// a gallop's beat.
+pub fn hoof(nth: usize, t: f32) -> f32 {
+    let since = (t - HOOFS[nth]).rem_euclid(1.0);
+    if since < HOOF_LANDS {
+        since / HOOF_LANDS
+    } else {
+        (1.0 - (since - HOOF_LANDS) / HOOF_LIFTS).max(0.0)
+    }
+}
+
 /// `from` blended `t` of the way to `to`, through red, green and blue as CSS does.
 pub fn mix(from: Hsla, to: Hsla, t: f32) -> Hsla {
     let (from, to) = (Rgba::from(from), Rgba::from(to));
@@ -765,6 +783,24 @@ mod tests {
         assert_eq!(glow(1.0), 0.0);
         assert!(close(glow(0.5), 1.0));
         assert!(close(glow(0.25), glow(0.75)));
+    }
+
+    /// P5-250: three hoofs land in quick order, the last after them, then none does.
+    #[test]
+    fn a_gallop_lands_four_hoofs_and_leaves_the_ground() {
+        let landed = |t: f32| -> Vec<usize> {
+            let down = |nth: &usize| hoof(*nth, t) > 0.9;
+            (0..4).filter(down).collect()
+        };
+        assert_eq!(landed(0.08), [0]);
+        assert_eq!(landed(0.28), [1]);
+        assert_eq!(landed(0.35), [2]);
+        assert_eq!(landed(0.55), [3]);
+        assert!(landed(0.8).is_empty() && landed(0.99).is_empty());
+        for (nth, lands) in HOOFS.into_iter().enumerate() {
+            assert!(close(hoof(nth, lands + HOOF_LANDS), 1.0), "{nth}");
+            assert!(close(hoof(nth, 0.0), hoof(nth, 1.0)), "{nth}");
+        }
     }
 
     #[test]
