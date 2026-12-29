@@ -26,11 +26,11 @@ use crate::{
 };
 use anyhow::Result;
 use gpui::{
-    Animation, AnimationExt, AnyElement, App, Background, BoxShadow, ClickEvent, ClipboardItem,
-    Context, Div, ElementId, Entity, EventEmitter, Font, FontFeatures, FontWeight, HighlightStyle,
-    Hsla, MouseButton, MouseDownEvent, Pixels, Render, RenderOnce, Rgba, ScrollHandle,
-    SharedString, StyledText, TextRun, Window, canvas, div, ease_in_out, linear_color_stop,
-    linear_gradient, point, prelude::*, px, relative,
+    Animation, AnimationExt, AnyElement, App, Bounds, BoxShadow, ClickEvent, ClipboardItem,
+    Context, Corners, Div, ElementId, Entity, EventEmitter, Font, FontFeatures, FontWeight,
+    HighlightStyle, Hsla, MouseButton, MouseDownEvent, Pixels, Render, RenderOnce, Rgba,
+    ScrollHandle, SharedString, StyledText, TextRun, Window, canvas, div, ease_in_out, fill,
+    linear_color_stop, linear_gradient, point, prelude::*, px, relative, size,
 };
 use std::{
     collections::HashMap,
@@ -203,11 +203,14 @@ const ROW_CROWN: f32 = 11.0;
 const ROW_CROWN_SHADE: f32 = 0.8;
 const ROW_STAR: f32 = 10.0;
 /// A row's grounds as shares of their colours (P5-227): the text's under the pointer, the
-/// accent's on the active pane's agent's, at its left end and its right; and the light behind its
-/// mark, which is out where the words begin, so that they read (P5-246).
+/// accent's on the active pane's agent's; and the light on that from its top edge, falls each of a
+/// share there and out so far down: together they ease out, and an open card's details lie below
+/// (P5-248).
 const ROW_HOVERED: f32 = 0.06;
-pub(crate) const ROW_SELECTED: [f32; 2] = [0.18, 0.05];
-pub(crate) const ROW_LIGHT: f32 = 0.38;
+pub(crate) const ROW_SELECTED: f32 = 0.09;
+const ROW_LIGHT: [(f32, f32); 2] = [(0.1, 48.0), (0.1, 96.0)];
+/// As much of it on a light theme, for the words to read.
+const ROW_LIGHT_FAINTER: f32 = 0.55;
 /// The room the time takes at a row's right end at most, and for each of its letters; the buttons
 /// there under the pointer are [`ARROW_BOX`] each, this far apart.
 const TIME_ROOM: f32 = 28.0;
@@ -3263,8 +3266,7 @@ struct Grounds {
     /// are ringed in it), hovered, and the active pane's agent's.
     row: Hsla,
     row_hovered: Hsla,
-    /// The active pane's agent's, at its left end and its right.
-    row_selected: [Hsla; 2],
+    row_selected: Hsla,
 }
 
 impl Grounds {
@@ -3314,8 +3316,7 @@ impl Grounds {
             tray
         };
         let row_hovered = on_tray(text.opacity(ROW_HOVERED));
-        let row_selected =
-            ROW_SELECTED.map(|share| on_tray(fg(|t| t.agents_accent).opacity(share)));
+        let row_selected = on_tray(fg(|t| t.agents_accent).opacity(ROW_SELECTED));
         let (selected, rule) = if frosted {
             let lit = text.opacity(theme.frost().lit);
             (lit, lit)
@@ -3585,15 +3586,10 @@ impl RenderOnce for AgentCard {
         };
         let waiting = card.status == Status::Waiting;
         let paused = card.status == Status::Paused;
-        let ground: Background = if card.selected {
-            let [left, right] = grounds.row_selected;
-            linear_gradient(
-                90.0,
-                linear_color_stop(left, 0.0),
-                linear_color_stop(right, 1.0),
-            )
+        let ground = if card.selected {
+            grounds.row_selected
         } else {
-            grounds.row.into()
+            grounds.row
         };
         let hovered = grounds.row_hovered;
         let text = fg(|t| t.agents_text);
@@ -3976,11 +3972,7 @@ impl RenderOnce for AgentCard {
             .filter(|_| !card.expanded)
             .map(|words| tip(words.into()));
 
-        let light = card.selected.then(|| {
-            light(fg(|t| t.agents_accent).opacity(ROW_LIGHT))
-                .w(px(size.left + ui.scale(size.mark) + size.gap))
-                .rounded_l(px(ROW_RADIUS))
-        });
+        let light = card.selected.then(|| light(&theme, &ui));
         let row = div()
             .id(ElementId::Name(SharedString::from(card.name.clone())))
             .relative()
@@ -4016,18 +4008,55 @@ impl RenderOnce for AgentCard {
     }
 }
 
-/// A light of `color` from the left end of the row it is laid in, out by its right (P5-246).
-pub(crate) fn light(color: Hsla) -> Div {
-    div()
-        .absolute()
-        .left_0()
-        .top_0()
-        .h_full()
-        .bg(linear_gradient(
-            90.0,
-            linear_color_stop(color, 0.0),
-            linear_color_stop(color.opacity(0.0), 1.0),
-        ))
+/// The light's colour in `theme`.
+pub(crate) fn light_color(theme: &Theme) -> Hsla {
+    let share = if theme.is_light() {
+        ROW_LIGHT_FAINTER
+    } else {
+        1.0
+    };
+    hsla(theme.fg(|t| t.agents_accent), share)
+}
+
+/// How much of its colour the light has `down` from the top edge.
+pub(crate) fn light_at(down: f32) -> f32 {
+    ROW_LIGHT
+        .iter()
+        .map(|(share, end)| share * (1.0 - down / end).max(0.0))
+        .sum()
+}
+
+/// The light on the active pane's agent's row, from its top edge, out as far down however tall the
+/// row is (P5-248).
+fn light(theme: &Theme, ui: &UiFont) -> impl IntoElement + use<> {
+    let color = light_color(theme);
+    let falls = ROW_LIGHT.map(|(share, end)| (color.opacity(share), ui.px(end)));
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            for (color, end) in falls {
+                // Cut at the row's end, where its lower corners are.
+                let height = end.min(bounds.size.height);
+                let below = px(if height < end { ROW_RADIUS } else { 0.0 });
+                let fall = linear_gradient(
+                    180.0,
+                    linear_color_stop(color, 0.0),
+                    linear_color_stop(color.opacity(1.0 - height / end), 1.0),
+                );
+                let lit = Bounds::new(bounds.origin, size(bounds.size.width, height));
+                window.paint_quad(fill(lit, fall).corner_radii(Corners {
+                    top_left: px(ROW_RADIUS),
+                    top_right: px(ROW_RADIUS),
+                    bottom_left: below,
+                    bottom_right: below,
+                }));
+            }
+        },
+    )
+    .absolute()
+    .left_0()
+    .top_0()
+    .size_full()
 }
 
 /// The square of an avatar, `side` points: the kind's mark on its tint, with everything in the
@@ -5099,17 +5128,21 @@ mod tests {
             let (whole, frosted) = (Grounds::of(&theme, false), Grounds::of(&theme, true));
             assert_eq!(whole.row, whole.tray, "{name}");
             assert_ne!(whole.row_hovered, whole.row, "{name}");
-            // The light is at its left end, well off a row under the pointer (P5-246).
+            // With the light at its top edge, well off a row under the pointer; out before an
+            // open card's end (P5-248).
             let off = |c: Hsla| (sum(c) - sum(whole.tray)).abs();
-            let [left, right] = whole.row_selected;
-            assert!(off(left) > off(whole.row_hovered), "{name}");
-            assert!(off(left) > off(right) * 3.0, "{name}");
+            let top = over(
+                light_color(&theme).opacity(light_at(0.0)),
+                whole.row_selected,
+            );
+            assert!(off(top) > off(whole.row_hovered) * 1.5, "{name}");
+            assert_eq!(light_at(96.0), 0.0);
             if theme.is_light() {
                 assert!(sum(whole.tray) > sum(base), "{name}");
                 for ground in [frosted.tray, frosted.row, frosted.row_hovered] {
                     assert_eq!(ground.a, 1.0, "{name}");
                 }
-                assert!(frosted.row_selected.iter().all(|c| c.a == 1.0), "{name}");
+                assert_eq!(frosted.row_selected.a, 1.0, "{name}");
             } else {
                 assert!(sum(whole.tray) < sum(base), "{name}");
                 assert!(frosted.tray.a < 1.0, "{name}");
@@ -5780,19 +5813,27 @@ esac"#,
             // under a selected card, as the user's screenshot shows it; on a light one
             // (P5-175), the column, the material's light look as a screenshot shows it washed
             // with the sidebar's colour, and the rows' whole grounds on it.
+            // The light on the active pane's agent's row where its words begin (P5-248).
+            let shine = light_color(&frosted);
+            let lit_row = |row: Hsla| over(shine.opacity(light_at(ROW_Y + 3.0)), row);
             let grounds = if given.is_light() {
                 let base = hsla(given.bg(|t| t.agents_bg), 1.0);
                 let material = gpui::rgb(0xe6e6e6).into();
                 let column = over(base.opacity(given.frost().wash), material);
                 let faces = Grounds::of(&frosted, true);
-                [column, faces.row, faces.row_hovered, faces.row_selected[0]]
-                    .map(rgb)
-                    .to_vec()
+                [
+                    column,
+                    faces.row,
+                    faces.row_hovered,
+                    lit_row(faces.row_selected),
+                ]
+                .map(rgb)
+                .to_vec()
             } else {
-                // And the bright end of the active pane's agent's row, on a tray as another of
-                // the user's screenshots shows it (P5-246).
+                // And the active pane's agent's row, on a tray as another of the user's
+                // screenshots shows it (P5-246).
                 let tray = Hsla::from(gpui::rgb(0x181c1c));
-                let lit = over(Grounds::of(&frosted, true).row_selected[0], tray);
+                let lit = lit_row(over(Grounds::of(&frosted, true).row_selected, tray));
                 vec![(0x45, 0x49, 0x4a), rgb(lit)]
             };
             for ground in grounds {

@@ -13,7 +13,7 @@ use crate::{
     overview_motion::{self, CALM, Clock, Pace, QUICK, Seen, TAILS, Way},
     overview_picture::{self, Painting, Picture, Scene},
     quota, reduce_motion,
-    sidebar::{ROW_LIGHT, ROW_SELECTED, light},
+    sidebar::{ROW_SELECTED, light_at, light_color},
     voice_ui,
     voice_wave::{self, Shade, Signals, Strip, Wave},
 };
@@ -654,6 +654,49 @@ fn round(origin: Point<Pixels>, (x, y, radius): (f32, f32, f32), color: Hsla, s:
         s,
     );
     fill(bounds, color).corner_radii(px(radius * s))
+}
+
+/// The sidebar's light on a line of `width`, from `top` to `bottom` in one fall, going out to the
+/// right (P5-248): strips, as a gradient goes one way only. One layer of them, as GPUI's gradients
+/// are grainy and more add up.
+fn row_light([top, bottom]: [Hsla; 2], width: f32, ui: &UiFont) -> impl IntoElement + use<> {
+    const STEP: f32 = 4.0;
+    let from = (width * 0.4 / STEP).round() * STEP;
+    let (step, radius) = (ui.px(STEP), ui.px(12.0));
+    let (from, steps) = (ui.px(from), ((width - from) / STEP) as usize);
+    gpui::canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let mut strip = |left: Pixels, right: Pixels, shown: f32, radius: Pixels| {
+                let fall = gpui::linear_gradient(
+                    180.0,
+                    gpui::linear_color_stop(top.opacity(shown), 0.0),
+                    gpui::linear_color_stop(bottom.opacity(shown), 1.0),
+                );
+                let strip = Bounds::from_corners(
+                    point(bounds.left() + left, bounds.top()),
+                    point(bounds.left() + right, bounds.bottom()),
+                );
+                window.paint_quad(fill(strip, fall).corner_radii(gpui::Corners {
+                    top_left: radius,
+                    bottom_left: radius,
+                    ..Default::default()
+                }));
+            };
+            strip(px(0.0), from, 1.0, radius);
+            for nth in 0..steps {
+                let left = from + step * nth as f32;
+                let share = 1.0 - (nth as f32 + 0.5) / steps as f32;
+                // Eased, so that neither end shows.
+                let shown = share * share * (3.0 - 2.0 * share);
+                strip(left, left + step, shown, px(0.0));
+            }
+        },
+    )
+    .absolute()
+    .left_0()
+    .top_0()
+    .size_full()
 }
 
 fn paint_light(
@@ -2525,22 +2568,20 @@ impl PaddockWindow {
         let face = (brand.as_ref(), row.who.name.as_str());
         let lively = !matches!(row.state, State::Idle | State::Reply);
         let face = crate::sidebar::face(&self.theme, ui, face, side, lively);
-        // Where the user came from: the sidebar's light, out before the timeline (P5-247).
+        // Where the user came from: the sidebar's light, out before the timeline (P5-247, P5-248).
         let in_front = self.in_front(&row.who);
-        let lights = in_front.then(|| {
-            [(ROW_SELECTED[0], words_end(plan.width)), (ROW_LIGHT, start)].map(|(share, end)| {
-                light(accent.opacity(share))
-                    .w(ui.px(end - SIDE))
-                    .rounded_l(ui.px(12.0))
-            })
-        });
+        let shine = light_color(&self.theme).a;
+        let lit_at =
+            |down| accent.opacity(ROW_SELECTED + (1.0 - ROW_SELECTED) * shine * light_at(down));
+        let lights = [lit_at(0.0), lit_at(line.height - 2.0)];
+        let light = in_front.then(|| row_light(lights, words_end(plan.width) - SIDE, ui));
         let crown = name.map(|_| {
-            // On the light, about a quarter of the way into its brighter part.
+            // On the light, as far down as the avatar's top edge.
             let under = if in_front {
-                let light = |share: f32| accent.opacity(share);
-                lit_solid
-                    .blend(light(ROW_SELECTED[0]))
-                    .blend(light(ROW_LIGHT * 0.75))
+                let [top, bottom] = lights;
+                let down = (line.middle - above) / (line.height - 2.0);
+                let light = accent.opacity(top.a + (bottom.a - top.a) * down);
+                ground.blend(self.band()).blend(lit_ground).blend(light)
             } else {
                 lit_solid
             };
@@ -2611,7 +2652,7 @@ impl PaddockWindow {
             .when(lit || changed > 0.0, |line| line.bg(lit_ground))
             .on_hover(self.overview_hover(row.who.clone(), cx))
             .on_click(self.overview_go(row.who.clone(), cx))
-            .children(lights.into_iter().flatten())
+            .children(light)
             .child(avatar)
             .child(
                 words_at(start - SIDE, line.middle - half)
