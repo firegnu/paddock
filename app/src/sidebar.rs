@@ -4207,7 +4207,7 @@ fn gallops(status: Status) -> bool {
 fn horse(color: Hsla, ground: Hsla, stood: Option<f32>, ui: &UiFont) -> AnyElement {
     let high = ui.scale(HORSE);
     if let Some(stood) = stood {
-        let shown = cards_motion::standing(stood);
+        let shown = gallop::standing(stood);
         let horse = gallop::horse(None, color, ground, high);
         return div().opacity(shown).child(horse).into_any_element();
     }
