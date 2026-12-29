@@ -8,7 +8,10 @@
 //! system's Reduce Motion on, cards only fade in and out: nothing slides or rings. Nothing asks for
 //! frames once all is still.
 use super::*;
-use crate::view::tween::{Curve, POP_CURVE, Tween};
+use crate::{
+    gallop::PULL_UP,
+    view::tween::{Curve, POP_CURVE, Tween},
+};
 use gpui::{Bounds, Element, GlobalElementId, InspectorElementId, LayoutId, Point, size};
 use std::{cell::RefCell, collections::HashSet};
 
@@ -22,10 +25,7 @@ const RIPPLE: Duration = Duration::from_millis(600);
 const RIPPLE_WIDTH: f32 = 1.5;
 const RIPPLE_REACH: f32 = 2.2;
 const RIPPLE_OPACITY: f32 = 0.55;
-/// A horse pulling up as its agent stops working (P5-251): it stands for this share of the time,
-/// then fades.
-const PULL_UP: Duration = Duration::from_millis(1200);
-const STANDS: f32 = 0.6;
+/// A horse pulling up goes evenly through its time (P5-251).
 const EVEN: Curve = Curve(0.0, 0.0, 1.0, 1.0);
 /// Nearer than this a card has not moved: what is laid out is snapped to the screen's pixels.
 const NEAR: f32 = 0.5;
@@ -308,11 +308,6 @@ impl Sidebar {
             })
             .collect()
     }
-}
-
-/// How much a horse shows that has `stood` so far, 0 to 1.
-pub(super) fn standing(stood: f32) -> f32 {
-    1.0 - ((stood - STANDS) / (1.0 - STANDS)).clamp(0.0, 1.0)
 }
 
 /// The ring a row's mark `side` points across sends out in `color`, `went` of the way: laid in
@@ -770,7 +765,7 @@ mod tests {
         list.draw(&mut motion, false, stopped + PULL_UP / 2);
         let half = motion.pulled_up("p/a").unwrap();
         assert!(close(half, 0.5), "{half}");
-        assert_eq!([0.0, 0.5, 1.0].map(standing), [1.0, 1.0, 0.0]);
+        assert_eq!([0.0, 0.5, 1.0].map(gallop::standing), [1.0, 1.0, 0.0]);
         // At work again: it gallops, and stands no more.
         list.read(&[("p/a", "idle"), ("p/b", "blocked"), ("p/c", "working")]);
         list.draw(&mut motion, false, stopped + PULL_UP / 2);

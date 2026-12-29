@@ -8,7 +8,7 @@ use crate::{
     activity::local_offset,
     card,
     corral::{Client, NoHistory},
-    integrations, kind_icon,
+    gallop, integrations, kind_icon,
     overview::{self, Ask, Away, Done, Files, Page, Past, Row, SPAN, State, Wanted, Who},
     overview_motion::{self, CALM, Clock, Pace, QUICK, Seen, TAILS, Way},
     overview_picture::{self, Painting, Picture, Scene},
@@ -87,6 +87,14 @@ const THICK: f32 = 7.0;
 const THINNER: f32 = 5.5;
 const ENDED: f32 = 5.0;
 const THIN: f32 = 1.5;
+/// The horse at now of one at work (P5-252): how high it is, how much of that is over its line,
+/// the room behind it, and how far over and under its line that of now is left out. A piece of
+/// that shorter than the last is left out too.
+const HORSE: f32 = 22.0;
+const HORSE_OVER: f32 = 0.53;
+const HORSE_ROOM: f32 = 2.0;
+const HORSE_GAP: (f32, f32) = (13.5, 12.0);
+const CRUMB: f32 = 12.0;
 /// The light down the line of now.
 const FALLING: f32 = 90.0;
 /// What fades out at the lower edge while more is below.
@@ -594,6 +602,55 @@ struct Drawn {
     clock: Clock,
     /// How much of what was done before shows: it comes in when it is read after the page.
     before: f32,
+    /// How far across the line is drawn: up to now, or to the horse on it.
+    stop: f32,
+}
+
+/// The horse of one at work on its line: where its middle is, how much of it shows, how far
+/// through its stride it is, or standing with none, and how far its line is drawn behind it.
+#[derive(Clone, Copy)]
+struct Horse {
+    x: f32,
+    y: f32,
+    shown: f32,
+    stride: Option<f32>,
+    stop: f32,
+}
+
+impl Horse {
+    /// That of `row`, whose line goes from `left` to now `y` down: running there as the page
+    /// opens, then at now, and a moment longer once it no longer works.
+    fn of(row: &Row, (left, y): (f32, f32), track: Track, open: &Open) -> Option<Horse> {
+        let clock = open.clock;
+        let behind = gallop::width(HORSE) / 2.0 + HORSE_ROOM;
+        if row.state == State::Working {
+            let page = track.now + STATUS + SIDE;
+            let (way, shown) = clock.run(left / page).unwrap_or((1.0, 1.0));
+            let x = left + (track.now - left) * way;
+            return Some(Horse {
+                x,
+                y,
+                shown,
+                stride: clock.stride(),
+                stop: x - behind,
+            });
+        }
+        let shown = gallop::standing(clock.stood(open.seen.stopped(&row.who))?);
+        Some(Horse {
+            x: track.now,
+            y,
+            shown,
+            stride: None,
+            stop: track.now - behind * shown,
+        })
+    }
+
+    /// What it hides of the line of now, which is at `now`: from, to, and how much.
+    fn gap(&self, now: f32) -> (f32, f32, f32) {
+        let near = 1.0 - (now - self.x) / (gallop::width(HORSE) / 2.0);
+        let hides = self.shown * near.clamp(0.0, 1.0);
+        (self.y - HORSE_GAP.0, self.y + HORSE_GAP.1, hides)
+    }
 }
 
 /// A light's tail: along which points, how thick, and how much of it shows.
@@ -615,6 +672,9 @@ struct Ink {
     halos: Vec<(f32, f32, f32, Hsla)>,
     /// A state now: where, how large, its colour, and how much of it shows if it is hollow.
     dots: Vec<(f32, f32, f32, Hsla, Option<f32>)>,
+    horses: Vec<Horse>,
+    /// The horses' colour.
+    working: Hsla,
     /// From the controllers' avatars to their agents', and the lights on the way.
     sent: Vec<(Sent, Hsla)>,
     sent_lights: Vec<Tail>,
@@ -788,6 +848,14 @@ impl Ink {
             bounds: Bounds::new(origin, size(px(edge * s), bounds.size.height)),
         });
         window.with_content_mask(mask, |window| self.paint_lanes(shades, origin, s, window));
+        // They run ahead of what is drawn.
+        for horse in self.horses.iter().filter(|horse| horse.shown > 0.0) {
+            let left = horse.x - gallop::width(HORSE) / 2.0;
+            let corner = place(origin, left, horse.y - HORSE_OVER * HORSE, s);
+            let ink = self.working.opacity(horse.shown);
+            let ground = shades.ground.opacity(horse.shown);
+            gallop::paint(corner, horse.stride, ink, ground, HORSE * s, window);
+        }
     }
 
     fn paint_lanes(&self, shades: Shades, origin: Point<Pixels>, s: f32, window: &mut Window) {
@@ -2039,14 +2107,16 @@ impl PaddockWindow {
                 // The shortest is still to be seen.
                 right = right.max(left + 2.0);
             }
-            ink.bars.push(Bar {
-                from: left,
-                to: right,
-                y,
-                thick,
-                color: color.opacity(shown),
-                end: stretch.now.then(|| self.fg(stretch.state.color())),
-            });
+            if left < drawn.stop {
+                ink.bars.push(Bar {
+                    from: left,
+                    to: right.min(drawn.stop),
+                    y,
+                    thick,
+                    color: color.opacity(shown),
+                    end: stretch.now.then(|| self.fg(stretch.state.color())),
+                });
+            }
             let did = match stretch.state {
                 State::Waiting => "Waited for you",
                 State::Quiet => "No output",
@@ -2065,21 +2135,25 @@ impl PaddockWindow {
     }
 
     /// `row`'s line in the timeline, from `left` on, `nth` from the top; `way` is the one its
-    /// light goes. It is a controller's with `lead`.
+    /// light goes, and `horse` what runs there. It is a controller's with `lead`.
     fn overview_lane(
         &self,
         ink: &mut Ink,
         (row, nth, lead): (&Row, usize, bool),
         (left, y): (f32, f32),
-        way: Way,
+        (way, horse): (Way, Option<Horse>),
         open: &Open,
-        drawn: Drawn,
+        mut drawn: Drawn,
     ) {
         let Drawn { track, clock, .. } = drawn;
+        if let Some(horse) = horse {
+            drawn.stop = horse.stop;
+            ink.horses.push(horse);
+        }
         let (lane, state) = (&row.lane, row.state);
         for (index, (from, to)) in lane.runs.iter().enumerate() {
             let from = if index == 0 { left } else { track.at(*from) };
-            let to = track.at(*to);
+            let to = track.at(*to).min(drawn.stop);
             if to > from {
                 ink.lines.push((from, to, y, drawn.shades.line));
             }
@@ -2096,8 +2170,9 @@ impl PaddockWindow {
             ink.rings.push(ring);
         };
         if state == State::Working {
-            clock.ring(seen).into_iter().for_each(|out| ring(1.6, out));
-            if let Some((share, shown)) = clock.light(seen) {
+            // None while the horse is still on its way.
+            let there = horse.is_none_or(|horse| horse.x >= track.now);
+            if let Some((share, shown)) = clock.light(seen).filter(|_| there) {
                 for (long, strength, wide) in TAILS {
                     let tail = way.tail(share, long);
                     ink.lights
@@ -2107,11 +2182,17 @@ impl PaddockWindow {
         }
         let burst = clock.burst(changed);
         burst.into_iter().for_each(|out| ring(2.0, out));
+        // The horse stands for its dot.
+        let bare = 1.0 - horse.map_or(0.0, |horse| horse.shown);
+        if state == State::Working {
+            return;
+        }
         let (large, landed) = clock.land(nth);
+        let landed = landed * bare;
         let radius = radius * large;
         let (halo, shown) = match state {
             State::Waiting => clock.halo(),
-            State::Error | State::Working => (1.0, 0.2),
+            State::Error => (1.0, 0.2),
             _ => (0.0, 0.0),
         };
         if shown > 0.0 {
@@ -2130,6 +2211,7 @@ impl PaddockWindow {
         let sweep = clock.sweep();
         let mut ink = Ink {
             edge: sweep.map(|swept| swept * (plan.width + SIDE)),
+            working: self.fg(State::Working.color()),
             ..Ink::default()
         };
         // Where the line of the controller above begins.
@@ -2143,6 +2225,7 @@ impl PaddockWindow {
             now,
             clock,
             before: open.before(row.who.machine.as_ref()),
+            stop: f32::INFINITY,
         };
         for line in &plan.lines {
             let y = line.top + line.middle;
@@ -2172,7 +2255,9 @@ impl PaddockWindow {
                     }
                     let left = row.lane.began().map_or(track.now, |ago| track.at(ago));
                     lead = left;
-                    let way = Way::new(None, left, (left, track.now, y));
+                    let horse = Horse::of(row, (left, y), track, open);
+                    let end = horse.map_or(track.now, |horse| horse.stop);
+                    let way = (Way::new(None, left, (left, end, y)), horse);
                     let lane = (*row, line.nth, true);
                     self.overview_lane(&mut ink, lane, (left, y), way, open, drawn);
                 }
@@ -2205,7 +2290,9 @@ impl PaddockWindow {
                         ink.bends.push((down, shades.fork));
                         bend = Some(down);
                     }
-                    let way = Way::new(bend, lead, (left, track.now, y));
+                    let horse = Horse::of(row, (left, y), track, open);
+                    let end = horse.map_or(track.now, |horse| horse.stop);
+                    let way = (Way::new(bend, lead, (left, end, y)), horse);
                     let lane = (*row, line.nth, false);
                     self.overview_lane(&mut ink, lane, (left, y), way, open, drawn(row));
                 }
@@ -2273,16 +2360,36 @@ impl PaddockWindow {
         let accent = self.fg(|t| t.agents_accent);
         let long = plan.height - 24.0;
         let falling = self.light(accent);
-        let falling = open.clock.fall().map(|(share, shown)| {
+        let fall = open.clock.fall();
+        let gaps = ink.horses.iter().map(|horse| {
+            let (top, end, hides) = horse.gap(track.now);
+            (top - 24.0, end - 24.0, hides)
+        });
+        let gaps: Vec<_> = gaps.filter(|(.., hides)| *hides > 0.0).collect();
+        // Now: from its clock down behind every line, and the light on it, but where a horse is.
+        let upright = |wide: f32, (top, end, shown): (f32, f32, f32)| {
             div()
                 .absolute()
-                .top(ui.px(share * (long + FALLING) - FALLING))
-                .left_0()
-                .w_full()
-                .h(ui.px(FALLING))
+                .left(ui.px(track.now - wide / 2.0))
+                .top(ui.px(24.0 + top))
+                .w(ui.px(wide))
+                .h(ui.px(end - top))
+                .overflow_hidden()
                 .opacity(shown)
-                .bg(wash_down(falling, 0.0, 1.0))
+        };
+        let nows = broken(long, &gaps).into_iter().flat_map(|piece| {
+            let whole = div().absolute().left_0().w_full();
+            let line = whole.top(ui.px(-piece.0)).h(ui.px(long));
+            let falling = fall.map(|(share, shown)| {
+                let top = share * (long + FALLING) - FALLING;
+                let light = div().absolute().left_0().w_full().h(ui.px(FALLING));
+                let light = light.top(ui.px(top - piece.0)).opacity(shown);
+                upright(2.0, piece).child(light.bg(wash_down(falling, 0.0, 1.0)))
+            });
+            let line = upright(1.0, piece).child(line.bg(wash_down(accent, 0.75, 0.08)));
+            [Some(line), falling].into_iter().flatten()
         });
+        let nows: Vec<_> = nows.collect();
         // As the page opens the names come with what they stand under.
         let edge = ink.edge.unwrap_or(f32::INFINITY);
         let before = open.before(None);
@@ -2366,26 +2473,7 @@ impl PaddockWindow {
                         .h(ui.px(plan.height))
                         .children(bands)
                         .children(words)
-                        // Now: from its clock down behind every line, and the light on it.
-                        .child(
-                            div()
-                                .absolute()
-                                .left(ui.px(track.now - 0.5))
-                                .top(ui.px(24.0))
-                                .w(ui.px(1.0))
-                                .h(ui.px(long))
-                                .bg(wash_down(accent, 0.75, 0.08)),
-                        )
-                        .child(
-                            div()
-                                .absolute()
-                                .left(ui.px(track.now - 1.0))
-                                .top(ui.px(24.0))
-                                .w(ui.px(2.0))
-                                .h(ui.px(long))
-                                .overflow_hidden()
-                                .children(falling),
-                        )
+                        .children(nows)
                         .child(drawn)
                         .children(marks)
                         .child(
@@ -2720,6 +2808,32 @@ fn wash(color: Hsla, from: f32, to: f32) -> gpui::Background {
     )
 }
 
+/// The line of now, `long` from the top, where the horses on it leave it whole: from, to, and how
+/// much of it shows there. Each `gap` is a horse's: from, to, and how much it hides.
+fn broken(long: f32, gaps: &[(f32, f32, f32)]) -> Vec<(f32, f32, f32)> {
+    let mut pieces = Vec::new();
+    let mut from = 0.0;
+    let mut hid = 0.0_f32;
+    for &(top, end, hides) in gaps {
+        // What little is left between two horses goes with them.
+        let shown = if top - from < CRUMB {
+            1.0 - hid.min(hides)
+        } else {
+            1.0
+        };
+        if shown > 0.0 {
+            pieces.push((from, top, shown));
+        }
+        hid = hides;
+        if hides < 1.0 {
+            pieces.push((top, end, 1.0 - hides));
+        }
+        from = end;
+    }
+    pieces.push((from, long, 1.0));
+    pieces
+}
+
 /// `color` from the top down.
 fn wash_down(color: Hsla, from: f32, to: f32) -> gpui::Background {
     gpui::linear_gradient(
@@ -2749,6 +2863,24 @@ mod tests {
                 "{width} × {height}"
             );
         }
+    }
+
+    /// P5-252: no crumbs of it between two horses, and it comes back as one goes.
+    #[test]
+    fn the_line_of_now_is_broken_at_the_horses() {
+        assert_eq!(broken(200.0, &[]), [(0.0, 200.0, 1.0)]);
+        assert_eq!(
+            broken(200.0, &[(50.0, 75.0, 1.0)]),
+            [(0.0, 50.0, 1.0), (75.0, 200.0, 1.0)]
+        );
+        assert_eq!(
+            broken(200.0, &[(50.0, 75.0, 1.0), (81.0, 106.0, 1.0)]),
+            [(0.0, 50.0, 1.0), (106.0, 200.0, 1.0)]
+        );
+        assert_eq!(
+            broken(200.0, &[(50.0, 75.0, 0.25)]),
+            [(0.0, 50.0, 1.0), (50.0, 75.0, 0.75), (75.0, 200.0, 1.0)]
+        );
     }
 
     fn row(name: &str) -> Row {

@@ -1,14 +1,18 @@
-//! The little horse that gallops before a working agent's time in the sidebar (P5-251): round,
-//! in one colour, its mane, its tail and its far legs fainter. It is made of strokes with round
-//! ends, in a field of its own [`FIELD`] wide and high, facing right.
+//! The little horse of an agent at work: it gallops before its time in the sidebar (P5-251) and at
+//! now on its line in the Overview (P5-252). It is round, in one colour, its mane, its tail and its
+//! far legs fainter; made of strokes with round ends, in a field of its own [`FIELD`] wide and
+//! high, facing right.
 use gpui::{
-    Bounds, FillOptions, FillRule, Hsla, PathBuilder, PathStyle, Pixels, canvas, point, prelude::*,
-    px, size,
+    Bounds, FillOptions, FillRule, Hsla, PathBuilder, PathStyle, Pixels, Point, Window, canvas,
+    point, prelude::*, px, size,
 };
 use std::{f32::consts::TAU, time::Duration};
 
 /// One stride, all four legs once through.
 pub const STRIDE: Duration = Duration::from_millis(560);
+/// It pulls up as its agent stops working: it stands for the first share of this, then fades.
+pub const PULL_UP: Duration = Duration::from_millis(1200);
+const STANDS: f32 = 0.6;
 /// The field it is drawn in.
 const FIELD: (f32, f32) = (25.0, 20.0);
 /// How faint its far side is.
@@ -128,6 +132,11 @@ fn along([a, b, c, d]: [Spot; 4], t: f32) -> Spot {
     (at(a.0, b.0, c.0, d.0), at(a.1, b.1, c.1, d.1))
 }
 
+/// How much a horse shows that has `stood` so far, 0 to 1.
+pub fn standing(stood: f32) -> f32 {
+    1.0 - ((stood - STANDS) / (1.0 - STANDS)).clamp(0.0, 1.0)
+}
+
 /// How wide the horse is, `high` points high.
 pub fn width(high: f32) -> f32 {
     high * FIELD.0 / FIELD.1
@@ -138,32 +147,42 @@ pub fn width(high: f32) -> f32 {
 pub fn horse(stride: Option<f32>, ink: Hsla, ground: Hsla, high: f32) -> impl IntoElement {
     canvas(
         |_, _, _| {},
-        move |bounds, _, window, _| {
-            let unit = high / FIELD.1;
-            let at = |(x, y): Spot| bounds.origin + point(px(x * unit), px(y * unit));
-            let pose = pose(stride);
-            // Each side is one shape, so where its strokes overlap it is no darker.
-            for (far, ink) in [(true, ink.opacity(FAR)), (false, ink)] {
-                let whole = FillOptions::default().with_fill_rule(FillRule::NonZero);
-                let mut side = PathBuilder::fill().with_style(PathStyle::Fill(whole));
-                for stroke in pose.strokes.iter().filter(|stroke| stroke.far == far) {
-                    outline(&mut side, stroke, unit, &at);
-                }
-                if let Ok(side) = side.build() {
-                    window.paint_path(side, ink);
-                }
-            }
-            let reach = px(EYE_REACH * unit);
-            let eye = Bounds::new(
-                at(pose.eye) - point(reach, reach),
-                size(reach * 2.0, reach * 2.0),
-            );
-            window.paint_quad(gpui::fill(eye, ground).corner_radii(reach));
-        },
+        move |bounds, _, window, _| paint(bounds.origin, stride, ink, ground, high, window),
     )
     .flex_shrink_0()
     .w(px(width(high)))
     .h(px(high))
+}
+
+/// Paints that horse, `origin` its top left corner.
+pub fn paint(
+    origin: Point<Pixels>,
+    stride: Option<f32>,
+    ink: Hsla,
+    ground: Hsla,
+    high: f32,
+    window: &mut Window,
+) {
+    let unit = high / FIELD.1;
+    let at = |(x, y): Spot| origin + point(px(x * unit), px(y * unit));
+    let pose = pose(stride);
+    // Each side is one shape, so where its strokes overlap it is no darker.
+    for (far, ink) in [(true, ink.opacity(FAR)), (false, ink)] {
+        let whole = FillOptions::default().with_fill_rule(FillRule::NonZero);
+        let mut side = PathBuilder::fill().with_style(PathStyle::Fill(whole));
+        for stroke in pose.strokes.iter().filter(|stroke| stroke.far == far) {
+            outline(&mut side, stroke, unit, &at);
+        }
+        if let Ok(side) = side.build() {
+            window.paint_path(side, ink);
+        }
+    }
+    let reach = px(EYE_REACH * unit);
+    let eye = Bounds::new(
+        at(pose.eye) - point(reach, reach),
+        size(reach * 2.0, reach * 2.0),
+    );
+    window.paint_quad(gpui::fill(eye, ground).corner_radii(reach));
 }
 
 /// Adds a stroke's outline to `side`: along it, round its end, back, and round where it began.
@@ -171,7 +190,7 @@ fn outline(
     side: &mut PathBuilder,
     stroke: &Stroke,
     unit: f32,
-    at: &impl Fn(Spot) -> gpui::Point<Pixels>,
+    at: &impl Fn(Spot) -> Point<Pixels>,
 ) {
     let (from, to) = (stroke.from, stroke.to);
     let (x, y) = (to.0 - from.0, to.1 - from.1);

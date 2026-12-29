@@ -4,6 +4,7 @@
 //! by, so that it is drawn again by one timer alone, which [`Pace`] sets; with the system's Reduce
 //! Motion on the clock stands still, and all is as it is in the end.
 use crate::{
+    gallop,
     motion::{Bezier, keyframes},
     overview::{Page, State, Who},
 };
@@ -26,6 +27,8 @@ const FALL: Bezier = Bezier(0.5, 0.0, 0.6, 1.0);
 
 /// How far under its place what rises begins.
 const UNDER: f32 = 9.0;
+/// When the timeline begins to be drawn, and how long that takes.
+const SWEEPS: (f64, f64) = (0.1, 0.95);
 /// Each line's words and dot come this much after those of the line above; from the line `LAST` on
 /// all at once, for a long page to be there in time too.
 const AFTER: f64 = 0.032;
@@ -34,6 +37,11 @@ const LAST: usize = 20;
 const OPENED: f64 = 2.0;
 /// How long a line whose state changed stays lit: the longest a change is to be seen.
 const WASH: f64 = 1.5;
+
+/// How long a horse runs from where its line begins to now as the page opens, and how soon it
+/// shows.
+const RUNS: f64 = 1.0;
+const SHOWS: f64 = 0.12;
 
 /// The light's tails, one over another: how long, how much each shows, and how thick against the
 /// line it goes along.
@@ -149,6 +157,8 @@ pub struct Way {
 #[derive(Debug, Default)]
 pub struct Seen {
     agents: Vec<(Who, State, Option<f64>)>,
+    /// Who has stopped working and not worked again since, and when.
+    stopped: Vec<(Who, f64)>,
     /// The sentence's parts, and when each came up.
     clauses: Vec<(String, Option<f64>)>,
 }
@@ -174,7 +184,7 @@ impl Clock {
 
     /// How much of the timeline is drawn, from the past on; `None` once all is.
     pub fn sweep(&self) -> Option<f32> {
-        let share = ((self.into()? - 0.1) / 0.95) as f32;
+        let share = ((self.into()? - SWEEPS.0) / SWEEPS.1) as f32;
         (share < 1.0).then(|| SWEEP.at(share))
     }
 
@@ -185,6 +195,36 @@ impl Clock {
         let into = self.into();
         let size = into.map_or(1.0, |into| LAND.at(((into - delay) / 0.45) as f32));
         (size, size.min(1.0))
+    }
+
+    /// How far through its stride the horse of one at work is; it stands with none (P5-252).
+    pub fn stride(&self) -> Option<f32> {
+        self.round(gallop::STRIDE.as_secs_f64(), 0.0)
+    }
+
+    /// How far a horse whose line begins at `share` of the page has come from there to now as the
+    /// page opens, and how much of it shows; `None` once it is there.
+    pub fn run(&self, share: f32) -> Option<(f32, f32)> {
+        // It leaves as the timeline is drawn as far as that.
+        let (mut before, mut leaves) = (0.0, 1.0);
+        for _ in 0..12 {
+            let middle = (before + leaves) / 2.0;
+            if SWEEP.at(middle) < share {
+                before = middle;
+            } else {
+                leaves = middle;
+            }
+        }
+        let gone = self.into()? - SWEEPS.0 - SWEEPS.1 * f64::from(leaves);
+        (gone < RUNS).then(|| {
+            let shown = (gone / SHOWS).clamp(0.0, 1.0) as f32;
+            (OUT.at((gone / RUNS) as f32), shown)
+        })
+    }
+
+    /// How far the horse of one that stopped working at `since` has stood, until it is gone.
+    pub fn stood(&self, since: Option<f64>) -> Option<f32> {
+        self.since(since, gallop::PULL_UP.as_secs_f64())
     }
 
     /// How far into its round, `every` seconds long and `ahead` of the page's own, something is.
@@ -236,16 +276,6 @@ impl Clock {
         let round = self.flow(nth).filter(|round| *round < 0.7)?;
         let shown = [(0.0, 0.0), (0.08, 1.0), (0.62, 1.0), (0.7, 0.0)];
         Some((FLOW.at(round / 0.7), keyframes(round, &shown, FLOW)))
-    }
-
-    /// The ring as that light reaches the dot: how large against it, and how much of it shows.
-    pub fn ring(&self, nth: usize) -> Option<(f32, f32)> {
-        let round = self
-            .flow(nth)
-            .filter(|round| (0.64..0.94).contains(round))?;
-        let size = [(0.67, 1.0), (0.94, 3.1)];
-        let shown = [(0.64, 0.0), (0.67, 0.75), (0.94, 0.0)];
-        Some((keyframes(round, &size, OUT), keyframes(round, &shown, OUT)))
     }
 
     /// How far something that takes `over` seconds from `since` is; `None` before and after.
@@ -396,6 +426,11 @@ impl Seen {
         for row in page.rows().filter(|row| row.words != "Unknown") {
             match self.agents.iter_mut().find(|(who, ..)| *who == row.who) {
                 Some((_, state, changed)) if *state != row.state => {
+                    if *state == State::Working {
+                        self.stopped.push((row.who.clone(), now));
+                    } else if row.state == State::Working {
+                        self.stopped.retain(|(who, _)| *who != row.who);
+                    }
                     *state = row.state;
                     *changed = Some(now);
                 }
@@ -420,6 +455,12 @@ impl Seen {
     pub fn of(&self, who: &Who) -> (usize, Option<f64>) {
         let nth = self.agents.iter().position(|(seen, ..)| seen == who);
         nth.map_or((0, None), |nth| (nth, self.agents[nth].2))
+    }
+
+    /// When `who` stopped working, if it has not worked again since.
+    pub fn stopped(&self, who: &Who) -> Option<f64> {
+        let mut stopped = self.stopped.iter();
+        stopped.find(|(seen, _)| seen == who).map(|(_, at)| *at)
     }
 
     /// When the `nth` part of the sentence came up.
@@ -551,20 +592,6 @@ mod tests {
             [(946.0, 100.0), (1020.0, 100.0)]
         );
         assert_eq!(way.tail(1.0, 74.0), None);
-        // The ring begins as the light has come.
-        for nth in 0..12 {
-            for at in 0..200 {
-                let clock = Clock {
-                    now: Some(f64::from(at) / 20.0),
-                    began: Some(0.0),
-                };
-                if clock.ring(nth).is_some_and(|(size, _)| size > 1.0)
-                    && let Some((share, _)) = clock.light(nth)
-                {
-                    assert!(share > 0.95, "{share}");
-                }
-            }
-        }
     }
 
     #[test]
@@ -607,6 +634,72 @@ mod tests {
         assert_eq!(since(&seen, &a), Some(10.0));
     }
 
+    /// P5-252: it leaves as its line comes to be drawn, which is always drawn as far as it is, and
+    /// is there, for good, before the opening is done.
+    #[test]
+    fn a_horse_leaves_as_its_line_is_drawn_and_runs_to_now() {
+        const NOW: f32 = 0.86;
+        let at = |now| Clock {
+            now: Some(now),
+            began: Some(0.0),
+        };
+        for share in [0.42, 0.6, 0.8] {
+            assert_eq!(at(0.1).run(share), Some((0.0, 0.0)));
+            let runs = (0..200).map_while(|nth| {
+                let clock = at(f64::from(nth) / 100.0);
+                clock.run(share).map(|(way, shown)| (clock, way, shown))
+            });
+            let runs: Vec<_> = runs.collect();
+            assert!((130..190).contains(&runs.len()), "{share}: {}", runs.len());
+            assert!(runs.windows(2).all(|two| two[1].1 >= two[0].1));
+            for (clock, way, shown) in runs {
+                let drawn = clock.sweep().unwrap_or(1.0);
+                assert!(shown == 0.0 || share + (NOW - share) * way <= drawn);
+            }
+            assert_eq!(at(OPENED).run(share), None);
+        }
+        // Not yet while the opening waits.
+        let mut clock = Clock::default();
+        clock.tick(0.2, false, false);
+        assert_eq!(clock.run(0.5), Some((0.0, 0.0)));
+    }
+
+    #[test]
+    fn all_horses_go_in_the_sidebars_stride() {
+        let at = |now| Clock {
+            now: Some(now),
+            began: Some(0.0),
+        };
+        let stride = crate::gallop::STRIDE.as_secs_f64();
+        for (now, share) in [(0.0, 0.0), (stride * 0.25, 0.25), (stride * 7.5, 0.5)] {
+            let through = at(now).stride().unwrap();
+            assert!((through - share).abs() < 1e-3, "{now}: {through}");
+        }
+    }
+
+    /// P5-252: whatever it stopped for, until it works again.
+    #[test]
+    fn a_horse_stands_only_for_one_that_worked() {
+        use State::{Idle, Waiting, Working};
+        let (a, b) = (who(None, "a"), who(None, "b"));
+        let mut seen = Seen::default();
+        let mut note = |one, other, now| {
+            let rows = vec![row(a.clone(), one, ""), row(b.clone(), other, "")];
+            seen.note(&page(&[], rows), now);
+            (seen.stopped(&a), seen.stopped(&b))
+        };
+        assert_eq!(note(Working, Idle, 0.0), (None, None));
+        assert_eq!(note(Waiting, Waiting, 5.0), (Some(5.0), None));
+        assert_eq!(note(Idle, Working, 5.5), (Some(5.0), None));
+        assert_eq!(note(Working, Idle, 6.0), (None, Some(6.0)));
+        let clock = Clock {
+            now: Some(6.6),
+            began: Some(0.0),
+        };
+        assert!((clock.stood(Some(6.0)).unwrap() - 0.5).abs() < 1e-3);
+        assert_eq!((clock.stood(None), clock.stood(Some(5.0))), (None, None));
+    }
+
     #[test]
     fn only_the_part_of_the_sentence_that_changed_comes_up() {
         let rows = || vec![row(who(None, "a"), State::Working, "")];
@@ -647,10 +740,9 @@ mod tests {
         assert_eq!((clock.rise(0.12), clock.words(3)), ((1.0, 0.0), (1.0, 0.0)));
         assert_eq!((clock.status(3), clock.sweep()), (1.0, None));
         assert_eq!((clock.land(3), clock.breath(3)), ((1.0, 1.0), 1.0));
-        assert_eq!(
-            (clock.light(3), clock.ring(3), clock.fall()),
-            (None, None, None)
-        );
+        assert_eq!((clock.light(3), clock.fall()), (None, None));
+        assert_eq!((clock.stride(), clock.run(0.5)), (None, None));
+        assert_eq!(clock.stood(Some(0.0)), None);
         assert_eq!((clock.glow(), clock.halo()), (0.0, (1.0, 0.2)));
         let now = Some(0.0);
         assert_eq!((clock.burst(now), clock.wash(now)), (None, 0.0));
