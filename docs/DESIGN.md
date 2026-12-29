@@ -1265,3 +1265,15 @@ paddock 与 Saddle 在代码上完全分开：用到的 Saddle 代码迁入 padd
   - 打开时：原来那道从左往右的揭幕画到谁那条线的起点，谁的小马就从那里出发，1 秒跑到“现在”，越跑越慢，线跟在后面画出来。
   - 停：站定 0.72 秒，再用 0.48 秒淡出，和左侧栏同一份长短（`gallop::PULL_UP`）；原来的点或空心圈同时淡入，线补到“现在”。打开总览页之前就停了的没有这一下。
   - 减弱动态效果时小马站在“现在”上，不跑过来，停下时直接换。
+- **看板可以管不进 git 的私人任务（P5-253）**（用户 12-29：“看一下 global-mesh那边如果加了kanban任务的话，会不会对协作有冲突？”“但是，现在我想有kanban这么一个东西帮我控制每一项任务”“不选on this mac的时候，是不是和现在的行为一致？”；看过样稿、改过名字后：“可以，写任务草稿 P5-253 吧”；样稿 `docs/设计稿/P5-253-看板私人任务/`）：
+  - 按仓库选一次：`Private` 或 `Shared in Git`。`Shared in Git` 就是 P5-29 以来的样子，一处不变。没有任务文件、草稿，也没选过的仓库，看板中间问 `Who are these tasks for?`，没选之前没有 `New task`；已经有任务文件或草稿的不问。
+  - 换：仓库菜单最下面一段 `Tasks in <仓库名>`。有任务文件或草稿的不能换成 `Private`，还有没做完的私人任务时不能换成 `Shared in Git`，那行发灰、下面写原因。换了，这个仓库的 Loop 清空。
+  - 私人任务由那个仓库的主控自己做，照那边的规矩，不派人、不审查。四栏：Queued、In progress、To review、Done，没有 Merged，也没有草稿、Drop task、Queue task、Move to draft。仓库名旁边写 `Private`，代替 `main`。
+  - Queued 卡片鼠标停上去有 `Start`、`Add to loop`；要等别的活时两个都变淡。`Start` 只送这一件，不打开 Loop，送到了才进 In progress；没送到，卡上写 `Send failed: <原因>`。
+  - In progress 卡片鼠标停上去有 `Done`、`Back to Queued`。后者只动看板，不给主控送话；是 Loop 送出的，等于 Loop 的 Skip。
+  - 主控回复的最后一行正好是 `DONE <编号>`，进 To review；别的编号、只写 `DONE` 都不算，进去之后不会再退回来。进 Done 只有一条路：用户点 `Done`。
+  - 回复里有一行 `Plan: <路径>`，卡上写 `Plan <名字>`，点了用系统打开；文件没了只写名字。
+  - Loop 和现在一样，两处不同：等的是用户点 `Done`，不是收尾提交；停在 To review 不算卡住，写 `Waiting for you to mark it done`。
+  - 送给主控的话直接带任务内容，不写文件路径：任务文件在 paddock 自己的文件夹里，主控不必去读。
+  - 存在哪：`kanban-loops.json` 旁边。`kanban-private.json` 记每个仓库选了什么、每件走到哪一步；`kanban-private/<仓库的绝对路径>/<编号>.md` 一件一份，格式和 `docs/任务/` 的一样。那个仓库里一个字不写，也不跑会改东西的 git 命令。
+  - 做法：单独一层（`kanban_private.rs`），自己拼出一份 `Board` 交给现有的看板和 Loop 用；从 git 认进度的代码没动。

@@ -136,6 +136,8 @@ pub enum Problem {
     Doers,
     /// `依赖：` names a task with no file in `docs/任务/`.
     Depends(String),
+    /// `依赖：` names no task here: on a private one (`kanban_private`, P5-253).
+    NoTask(String),
 }
 
 impl std::fmt::Display for Problem {
@@ -153,6 +155,7 @@ impl std::fmt::Display for Problem {
             ),
             Problem::Doers => write!(f, "More than one 执行： line; the first one counts"),
             Problem::Depends(id) => write!(f, "依赖： {id} has no task file in {TASKS}"),
+            Problem::NoTask(id) => write!(f, "依赖： {id} isn't a task here"),
         }
     }
 }
@@ -2104,7 +2107,7 @@ pub struct Card {
     /// What in its task file could be read wrong, on a card not yet merged.
     pub problems: Vec<Problem>,
     /// When it last moved, for ordering.
-    time: i64,
+    pub(crate) time: i64,
 }
 
 /// Where a card's task file is edited.

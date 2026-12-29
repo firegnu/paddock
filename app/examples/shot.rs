@@ -7,8 +7,9 @@
 //! `--mouse` where the mouse is, in points of the window drawn. `--chat` opens an agent's pane on
 //! its chat, with a made-up conversation (P5-230). `--quiet` leaves no agents, the last of a day's
 //! made-up runs having stopped that many hours ago, for the picture on an empty Overview (P5-242);
-//! `--hour` is the hour it is of, and `--at` the second it is captured at. Repeat `--do` to try the
-//! change in that window, keeping a picture after each step (P5-226).
+//! `--hour` is the hour it is of, and `--at` the second it is captured at. `--private` takes another
+//! repository, without task files in Git, for the Kanban's private tasks (P5-253). Repeat `--do` to
+//! try the change in that window, keeping a picture after each step (P5-226).
 //!
 //! ```sh
 //! cargo run --example shot -- --out after.png --layer kanban --light --size 1440x900
@@ -22,6 +23,7 @@ use gpui::{
 use paddock::{
     config::{self, Config},
     fonts::UiFont,
+    kanban_loop, kanban_private,
     layout_state::{Content, Layout, SavedNode, SavedTab, Store},
     menu,
     menubar_view::{self, PanelEvent, PanelView},
@@ -46,12 +48,14 @@ use std::{
 const HELP: &str = "shot --out FILE.png [--layer none|overview|menubar|kanban|inbox|settings|look] [--look FOLDER] [--light] \
 [--asks command|long|wide|question|questions|nothing] [--limits plenty|low|used-up|old|unknown|missing] [--mouse X,Y] \
 [--chat idle|working|asking|approval|unsupported|typing|merged|long] \
-[--quiet HOURS] [--hour 17:30] [--at SECONDS] \
+[--quiet HOURS] [--hour 17:30] [--at SECONDS] [--private new|tasks] \
 [--size WIDTHxHEIGHT] [--ui-size PX] [--sidebar WIDTH] [--workspaces] [--icons FOLDER] [--do 'STEP']...
 --workspaces adds more repositories and agents, in workspaces and in none.
 --icons draws the kinds' icons from a folder such as ~/.config/paddock/icons, not the silhouettes;
 pictures with them stay out of the repository.
 --quiet leaves no agents: --layer overview is then a picture, of --hour, --at so long after it began.
+--private new is a repository with no tasks, not asked yet who they are for; its controller works a
+few seconds on what it is sent, then says it is done. --private tasks has some in every group.
 Steps run after --layer and --mouse in the front window (coordinates in points):
   click X,Y | double X,Y | drag X,Y X,Y | move X,Y | scroll X,Y DY (points, negative scrolls down)
   key cmd-shift-a | type TEXT | wait SECONDS
@@ -152,6 +156,8 @@ struct Ask {
     quiet: Option<f64>,
     hour: Option<f64>,
     at: Option<f64>,
+    /// A repository for private tasks, and whether it has some.
+    private: Option<bool>,
 }
 
 fn ask(mut args: impl Iterator<Item = String>) -> Result<Ask> {
@@ -174,6 +180,7 @@ fn ask(mut args: impl Iterator<Item = String>) -> Result<Ask> {
         quiet: None,
         hour: None,
         at: None,
+        private: None,
     };
     while let Some(arg) = args.next() {
         let mut value = || args.next().with_context(|| format!("{arg} needs a value"));
@@ -212,6 +219,13 @@ fn ask(mut args: impl Iterator<Item = String>) -> Result<Ask> {
                 ask.hour = Some(hour.parse::<f64>()? + minute.parse::<f64>()? / 60.0);
             }
             "--at" => ask.at = Some(value()?.parse()?),
+            "--private" => {
+                ask.private = Some(match value()?.as_str() {
+                    "new" => false,
+                    "tasks" => true,
+                    other => bail!("--private takes no {other}\n{HELP}"),
+                })
+            }
             "--size" => {
                 let text = value()?;
                 let (width, height) = text.split_once('x').context("--size takes 1440x900")?;
@@ -390,6 +404,8 @@ fn limits(which: &str) -> Result<(String, Option<String>)> {
 /// A home, a repository and a `corral` for the run, gone with it.
 struct Stage {
     home: PathBuf,
+    /// The repository's name, and its folder's.
+    name: &'static str,
 }
 
 impl Drop for Stage {
@@ -405,6 +421,90 @@ const TASKS: [(&str, &str, &str); 5] = [
     ("P1-4", "Remember the window's place", ""),
     ("P1-5", "Export the timeline", "依赖：P1-3\n"),
 ];
+
+/// The private tasks of `--private tasks`: id, title, a line of its head, its details, and the
+/// stage and plan of one that has left Queued.
+type PrivateTask = (
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+    Option<(&'static str, Option<&'static str>)>,
+);
+const PRIVATE: [PrivateTask; 7] = [
+    (
+        "OR-1",
+        "Sort the harvest table by date",
+        "",
+        "- 按日期倒着排\n",
+        Some(("done", Some("plans/harvest-table-sort.md"))),
+    ),
+    (
+        "OR-2",
+        "Export the query result as CSV",
+        "优先：高\n",
+        "- 导出 CSV\n",
+        Some(("to_review", Some("plans/query-export-csv.md"))),
+    ),
+    (
+        "OR-3",
+        "Show who edited a block last",
+        "",
+        "- 写上最后是谁改的\n",
+        Some(("in_progress", None)),
+    ),
+    (
+        "OR-4",
+        "Remember the last filter on the orders page",
+        "优先：高\n",
+        "- 记住筛选\n",
+        None,
+    ),
+    (
+        "OR-5",
+        "Load the map only when it is on screen",
+        "",
+        "- 晚点再加载地图\n",
+        None,
+    ),
+    (
+        "OR-6",
+        "Group markers that overlap on the map",
+        "依赖：OR-5\n",
+        "- 重叠的合起来\n",
+        None,
+    ),
+    (
+        "OR-7",
+        "Tidy the settings page",
+        "优先：低\n",
+        "- 收拾设置页\n",
+        None,
+    ),
+];
+
+/// The controller of `--private`, in place of its `ls`, `status`, `reply` and `send`: once sent a
+/// task it works on it for a while, then says it is done.
+const ORCHARD: &str = r#""ls "*|"status orchard/main"|"reply orchard/main")
+    state=STATE at=AT said='Which one is next?'
+    if [ -s "$HOME/sent" ]; then
+        read -r id at < "$HOME/sent"
+        state=working
+        if [ $(($(/bin/date +%s) - at)) -ge 9 ]; then
+            state=idle at=$((at + 9))
+            said="It works, with a test for it.\\n\\nPlan: plans/query-export-csv.md\\nDONE $id"
+        fi
+    fi
+    one=$(printf '{"ok":true,"name":"orchard/main","kind":"claude","instance":"i","cwd":"%s","state":"%s","started":%s,"turn_started":%s,"state_started":%s,"last_output":%s,"labels":{"role":"controller"},"title":"The orders page"}' "$HOME/orchard" "$state" AT "$at" "$at" "$(/bin/date +%s)")
+    case "$1" in
+    ls) printf '{"ok":true,"agents":[%s]}\n' "$one" ;;
+    status) printf '%s\n' "$one" ;;
+    reply) printf '{"ok":true,"text":"%s","at":%s}\n' "$said" "$at" ;;
+    esac ;;
+"send orchard/main")
+    task=${3#开始做 }
+    printf '%s %s\n' "${task%%（*}" "$(/bin/date +%s)" > "$HOME/sent"
+    echo '{"ok":true}' ;;"#;
 
 /// The further agents `--workspaces` adds: name, kind, directory, state, how long, and the rest.
 const MORE: [(&str, &str, &str, &str, f64, &str); 8] = [
@@ -488,6 +588,11 @@ impl Stage {
         fs::set_permissions(&home, fs::Permissions::from_mode(0o700))?;
         let stage = Stage {
             home: home.canonicalize()?,
+            name: if ask.private.is_some() {
+                "orchard"
+            } else {
+                "paddock"
+            },
         };
         if let Some(from) = &ask.icons {
             let to = stage.home.join(".config/paddock/icons");
@@ -528,22 +633,27 @@ impl Stage {
             std::env::set_var("XDG_STATE_HOME", stage.home.join("state"));
             std::env::set_var("CORRAL_HOME", stage.home.join(".corral"));
             std::env::set_var("PADDOCK_NO_ACTIVATE", "1");
+            std::env::set_var("PADDOCK_NO_TRASH", "1");
             std::env::remove_var("BASH_ENV");
             std::env::remove_var("ENV");
             std::env::set_var("PATH", std::env::join_paths([&bin])?);
         }
         let repo = stage.repo();
-        fs::create_dir_all(repo.join("docs/任务"))?;
-        for (id, title, more) in TASKS {
-            let text = format!("# 任务：{title}\n\n依据：样例\n{more}\n## 要做的\n- 样例\n");
-            fs::write(repo.join(format!("docs/任务/{id}-sample.md")), text)?;
-        }
-        stage.git(&["init", "-q", "-b", "main"])?;
-        stage.git(&["add", "."])?;
-        stage.git(&["commit", "-q", "-m", "Tasks"])?;
-        for id in ["p1-1", "p1-2"] {
-            let place = stage.home.join(id).display().to_string();
-            stage.git(&["worktree", "add", "-q", "-b", id, &place])?;
+        if let Some(tasks) = ask.private {
+            stage.orchard(tasks)?;
+        } else {
+            fs::create_dir_all(repo.join("docs/任务"))?;
+            for (id, title, more) in TASKS {
+                let text = format!("# 任务：{title}\n\n依据：样例\n{more}\n## 要做的\n- 样例\n");
+                fs::write(repo.join(format!("docs/任务/{id}-sample.md")), text)?;
+            }
+            stage.git(&["init", "-q", "-b", "main"])?;
+            stage.git(&["add", "."])?;
+            stage.git(&["commit", "-q", "-m", "Tasks"])?;
+            for id in ["p1-1", "p1-2"] {
+                let place = stage.home.join(id).display().to_string();
+                stage.git(&["worktree", "add", "-q", "-b", id, &place])?;
+            }
         }
         if ask.workspaces {
             stage.workspaces()?;
@@ -639,7 +749,62 @@ exec /usr/bin/git "$@"
     }
 
     fn repo(&self) -> PathBuf {
-        self.home.join("paddock")
+        self.home.join(self.name)
+    }
+
+    /// The repository of `--private`: two plans and no task files; with `tasks`, private ones kept
+    /// as paddock keeps them, one of them waited for by the Loop.
+    fn orchard(&self, tasks: bool) -> Result<()> {
+        let repo = self.repo();
+        fs::create_dir_all(repo.join("plans"))?;
+        for plan in ["harvest-table-sort", "query-export-csv"] {
+            fs::write(repo.join(format!("plans/{plan}.md")), "# Plan\n")?;
+        }
+        self.git(&["init", "-q", "-b", "main"])?;
+        self.git(&["add", "."])?;
+        self.git(&["commit", "-q", "-m", "Plans"])?;
+        if !tasks {
+            return Ok(());
+        }
+        let now = UNIX_EPOCH.elapsed()?.as_secs();
+        let kept = kanban_private::kept_path().context("no state directory")?;
+        let mut private = kanban_private::Private::load(Some(kept.clone()));
+        private.choose(&repo, kanban_private::Choice::Private);
+        let folder = private.folder(&repo).context("no folder")?;
+        fs::create_dir_all(&folder)?;
+        let mut steps = serde_json::Map::new();
+        for (n, (id, title, more, details, step)) in (1..).zip(PRIVATE) {
+            let text = format!(
+                "# 任务：{title}\n\n2026-01-01，用户在看板上新建。\n{more}\n## 要做的\n{details}"
+            );
+            fs::write(folder.join(format!("{id}.md")), text)?;
+            if let Some((stage, plan)) = step {
+                let ago = 4000 / (n * n);
+                let step = serde_json::json!({
+                    "stage": stage, "sent": now - ago - 600, "since": now - ago, "plan": plan,
+                });
+                steps.insert(id.to_owned(), step);
+            }
+        }
+        let all = serde_json::json!({ &*repo.to_string_lossy(): {
+            "tasks": "private", "steps": steps,
+        }});
+        fs::write(kept, all.to_string())?;
+        let mut loops = kanban_loop::Loops::load(kanban_loop::kept_path());
+        loops.put(
+            &repo,
+            kanban_loop::Loop {
+                on: true,
+                tasks: vec!["OR-4".into()],
+                sent: Some(kanban_loop::Sent {
+                    id: "OR-2".into(),
+                    at: (now - 1600) as f64,
+                    nudged: None,
+                }),
+                ..Default::default()
+            },
+        );
+        Ok(())
     }
 
     /// More repositories, and the workspaces they are in, for `--workspaces`: one with a
@@ -772,6 +937,10 @@ exec /usr/bin/git "$@"
             ),
         ];
         let mut names = vec!["paddock/main", "paddock/icons", "paddock/search"];
+        if ask.private.is_some() {
+            agents.clear();
+            names = vec!["orchard/main"];
+        }
         if ask.workspaces {
             for (name, kind, cwd, state, ago, more) in MORE {
                 agents.push(agent(name, kind, &home(cwd), state, ago, more));
@@ -780,6 +949,13 @@ exec /usr/bin/git "$@"
         }
         // paddock/main is as its chat has it.
         let mut talk = "";
+        let orchard;
+        if let Some(tasks) = ask.private {
+            let state = if tasks { "working" } else { "idle" };
+            let at = (now - 200.0).round().to_string();
+            orchard = ORCHARD.replace("STATE", state).replace("AT", &at);
+            talk = &orchard;
+        }
         if let Some(scene) = ask.chat {
             chat::write(scene, &self.home, &self.repo(), now)?;
             agents[0] = fs::read_to_string(self.home.join("chat/status"))?;
@@ -884,7 +1060,10 @@ fn shell(stage: &Stage) -> Result<String> {
     let path = stage.home.join("bin/zsh");
     fs::write(
         &path,
-        "#!/bin/sh\nprintf '\\033[32m~/paddock\\033[0m main\\r\\n$ cargo test\\r\\n\\033[1mtest result: ok.\\033[0m 214 passed; 0 failed\\r\\n$ '\nexec /bin/cat\n",
+        format!(
+            "#!/bin/sh\nprintf '\\033[32m~/{}\\033[0m main\\r\\n$ cargo test\\r\\n\\033[1mtest result: ok.\\033[0m 214 passed; 0 failed\\r\\n$ '\nexec /bin/cat\n",
+            stage.name
+        ),
     )?;
     fs::set_permissions(&path, fs::Permissions::from_mode(0o755))?;
     Ok(path.display().to_string())
