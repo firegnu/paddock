@@ -248,6 +248,8 @@ fn from_cli_to_private_board() {
     assert!(shown["task"]["body"] == body);
     let folder = board.private.folder(&repo).unwrap();
     let opened = fs::read_to_string(folder.join("GM-1.md")).unwrap();
+    let by = "，mesh/main 新建。\n优先：高\n\n## 用户原话";
+    assert!(opened.contains(by), "{opened:.200}");
     let fields = kanban_private::editable(&opened).unwrap();
     let edit = ["edit", "GM-1", "--title", "Export CSV"];
     assert_eq!(board.call(&repo, &edit, "")["ok"], true);
@@ -256,6 +258,8 @@ fn from_cli_to_private_board() {
         Err(kanban::NotChanged::Stale(_))
     ));
     assert_eq!(board.call(&repo, &show, "")["task"]["title"], "Export CSV");
+    let edited = fs::read_to_string(folder.join("GM-1.md")).unwrap();
+    assert!(edited.contains(by), "{edited:.200}");
     let file = board.home.join("body.md");
     fs::write(&file, "Check CSV\n").unwrap();
     let next = board.call(
@@ -486,4 +490,25 @@ fn install_tasks_separately_without_changing_the_original_skill() {
             .join(".claude/skills/paddock-tasks/SKILL.md")
             .exists()
     );
+}
+
+#[test]
+fn who_made_a_task_stays_when_the_dialog_saves_it() {
+    let dir = common::short_tempdir();
+    let folder = dir.path();
+    for by in ["mesh/main 新建。", "用命令新建。", "用户在看板上新建。"] {
+        let text = format!("# 任务：Export\n\n2026-12-29，{by}\n待用户：CSV or JSON?\n\n正文\n");
+        fs::write(folder.join("OR-1.md"), &text).unwrap();
+        let mut fields = kanban_private::editable(&text).unwrap();
+        assert_eq!(fields.body, "正文\n");
+        fields.priority = kanban::Priority::High;
+        let head = format!("# 任务：Export\n\n2026-12-29，{by}\n优先：高\n待用户：CSV or JSON?\n");
+        assert_eq!(
+            kanban_private::head(Some(&text), &fields, "2027-01-01"),
+            head
+        );
+        kanban_private::save(folder, "OR-1.md", &text, &fields).unwrap();
+        let saved = fs::read_to_string(folder.join("OR-1.md")).unwrap();
+        assert_eq!(saved, format!("{head}\n正文\n"));
+    }
 }

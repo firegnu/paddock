@@ -661,8 +661,8 @@ pub fn start_words(id: &str, title: &str, text: &str) -> String {
     )
 }
 
-/// How the line that says when a task was made ends.
-const MADE: &str = "，用户在看板上新建。";
+/// The line that says when a task was made, and by whom, after the day: the user, on the board.
+const MADE: &str = "用户在看板上新建。";
 /// How the lines paddock writes for the dialog's fields begin.
 const FIELDS: [&str; 8] = [
     "依赖：",
@@ -682,7 +682,7 @@ fn details_at(text: &str) -> usize {
     for (n, raw) in text.split_inclusive('\n').enumerate() {
         let line = raw.trim_end();
         let title = n == 0 && line.starts_with("# ");
-        let own = line.ends_with(MADE) || FIELDS.iter().any(|field| line.starts_with(field));
+        let own = made_line(line).is_some() || FIELDS.iter().any(|field| line.starts_with(field));
         if !title && !own && !line.is_empty() {
             break;
         }
@@ -722,17 +722,33 @@ pub fn editable(text: &str) -> Option<Fields> {
     })
 }
 
-/// The day the task in `text` was made, as its file says.
-fn made(text: &str) -> &str {
+/// The day and the maker in the line that says when a task was made (`2026-12-29，mesh/main 新建。`).
+fn made_line(line: &str) -> Option<(&str, &str)> {
+    let (date, by) = line.split_once('，')?;
+    let day = date.bytes().all(|b| b.is_ascii_digit() || b == b'-');
+    (day && by.ends_with("新建。")).then_some((date, by))
+}
+
+/// The day the task in `text` was made and by whom, as its file says.
+fn made(text: &str) -> (&str, &str) {
     let mut lines = text[..details_at(text)].lines();
-    let made = lines.find_map(|line| line.strip_suffix(MADE));
-    made.unwrap_or_default()
+    lines.find_map(made_line).unwrap_or(("", MADE))
+}
+
+/// `text`, begun by [`kanban::new_head`] on `date`, saying it was made `by` whom it was.
+fn made_by(text: &str, date: &str, by: &str) -> String {
+    text.replacen(
+        &format!("\n\n{date}，{MADE}"),
+        &format!("\n\n{date}，{by}"),
+        1,
+    )
 }
 
 /// What paddock writes at the head of the file of a task of `fields`: a new one's on `date`, or
-/// of the one `opened`, whose day stays.
+/// of the one `opened`, whose day and maker stay.
 pub fn head(opened: Option<&str>, fields: &Fields, date: &str) -> String {
-    let mut head = kanban::new_head(fields, opened.map_or(date, made));
+    let (date, by) = opened.map_or((date, MADE), made);
+    let mut head = made_by(&kanban::new_head(fields, date), date, by);
     if let Some(text) = opened
         && let Some((_, line)) = kanban::asks_line(&text[..details_at(text)])
     {
@@ -778,6 +794,17 @@ pub fn next_id<'a>(name: &str, ids: impl Iterator<Item = &'a str>) -> String {
 /// Writes a new private task into `folder`, as [`kanban::draft_text`] has it on `date`, named by
 /// its id; refused for what is no id, no title, or an id that is there.
 pub fn create(folder: &Path, id: &str, fields: &Fields, date: &str) -> Result<PathBuf, String> {
+    create_by(folder, id, fields, date, MADE)
+}
+
+/// [`create`], saying in the file that it was made `by` someone else than the user on the board.
+fn create_by(
+    folder: &Path,
+    id: &str,
+    fields: &Fields,
+    date: &str,
+    by: &str,
+) -> Result<PathBuf, String> {
     use std::io::Write;
     let id = id.trim();
     if task_id(id).as_deref() != Some(id) {
@@ -792,11 +819,12 @@ pub fn create(folder: &Path, id: &str, fields: &Fields, date: &str) -> Result<Pa
     let failed = |error: std::io::Error| NotChanged::Write(error.to_string()).to_string();
     std::fs::create_dir_all(folder).map_err(failed)?;
     let path = folder.join(format!("{id}.md"));
+    let text = made_by(&kanban::draft_text(fields, date), date, by);
     std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(&path)
-        .and_then(|mut file| file.write_all(kanban::draft_text(fields, date).as_bytes()))
+        .and_then(|mut file| file.write_all(text.as_bytes()))
         .map_err(failed)?;
     Ok(path)
 }
@@ -807,14 +835,12 @@ pub fn save(folder: &Path, file: &str, opened: &str, fields: &Fields) -> Result<
     if fields.title.trim().is_empty() {
         return Err(NotChanged::NoTitle);
     }
-    let mut text = kanban::draft_text(fields, made(opened));
+    let (date, by) = made(opened);
+    let mut text = kanban::draft_text(fields, date);
     if let Some((_, line)) = kanban::asks_line(&opened[..details_at(opened)]) {
-        text.insert_str(
-            kanban::new_head(fields, made(opened)).len(),
-            &format!("{line}\n"),
-        );
+        text.insert_str(kanban::new_head(fields, date).len(), &format!("{line}\n"));
     }
-    replace(folder, file, opened, &text)
+    replace(folder, file, opened, &made_by(&text, date, by))
 }
 
 fn replace(folder: &Path, file: &str, opened: &str, text: &str) -> Result<(), NotChanged> {

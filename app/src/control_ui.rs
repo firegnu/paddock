@@ -412,10 +412,13 @@ pub fn plan<'r>(
     // original text when it saves, including against an edit from the controller.
     if let Operation::Task { repo, task } = &message.operation {
         return match task_directory(model, &message.caller, repo) {
-            Ok(dir) if dir == *repo => Plan::Task {
-                repo: dir,
-                task: task.clone(),
-            },
+            Ok(dir) if dir == *repo => {
+                let mut task = task.clone();
+                if let control::TaskCommand::New { by, .. } = &mut task {
+                    by.clone_from(&message.caller.name);
+                }
+                Plan::Task { repo: dir, task }
+            }
             Ok(_) => Plan::Reply(failed(
                 "wrong_repository",
                 "run this in the caller's repository",

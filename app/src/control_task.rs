@@ -16,13 +16,33 @@ pub struct Changes {
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum TaskCommand {
     List,
-    Show { id: String },
-    New { changes: Changes },
-    Edit { id: String, changes: Changes },
-    Start { id: String },
-    Ask { id: String, reason: Option<String> },
-    Review { id: String, plan: Option<String> },
-    Done { id: String },
+    Show {
+        id: String,
+    },
+    New {
+        changes: Changes,
+        /// The agent that asked, filled in by `control_ui` once checked, never by the message.
+        #[serde(skip)]
+        by: Option<String>,
+    },
+    Edit {
+        id: String,
+        changes: Changes,
+    },
+    Start {
+        id: String,
+    },
+    Ask {
+        id: String,
+        reason: Option<String>,
+    },
+    Review {
+        id: String,
+        plan: Option<String>,
+    },
+    Done {
+        id: String,
+    },
 }
 
 impl TaskCommand {
@@ -83,7 +103,7 @@ pub(super) fn parse(args: &[String], caller: Caller) -> Result<Message> {
             };
             if verb == "new" {
                 anyhow::ensure!(changes.title.is_some(), "task new needs --title");
-                TaskCommand::New { changes }
+                TaskCommand::New { changes, by: None }
             } else {
                 TaskCommand::Edit { id: id()?, changes }
             }
