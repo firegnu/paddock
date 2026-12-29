@@ -1,0 +1,391 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>P5-256 总览空页面更丰富</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#050909;color:#d6e6e1;font:13px/1.45 Geist,-apple-system,"PingFang SC",sans-serif;-webkit-font-smoothing:antialiased;overflow-x:hidden}
+.mock{display:flex;flex-wrap:wrap;gap:10px 16px;align-items:center;justify-content:center;padding:12px;color:#8d9b98;font-size:12px}
+.seg{display:flex;background:#111a1a;border-radius:8px;padding:3px}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer;padding:5px 12px;border-radius:6px}
+button[aria-pressed=true]{background:#22403a;color:#e8f3ef}
+.mock label{display:flex;align-items:center;gap:8px}
+input[type=range]{width:150px;accent-color:#7fd4bf}
+output{display:inline-block;min-width:44px;font-variant-numeric:tabular-nums;color:#d6e6e1}
+#box{margin:0 auto 24px;position:relative}
+.win{position:relative;transform-origin:0 0;border-radius:10px;overflow:hidden;background:var(--bg);color:var(--text);outline:1px solid #233a36}
+canvas{position:absolute;inset:0}
+.lights{position:absolute;left:9px;top:14px;display:flex;gap:9px}.lights i{width:14px;height:14px;border-radius:7px}
+.on{position:absolute;white-space:nowrap}
+.back kbd,.keys kbd{font:inherit}
+.back kbd{padding:1px 6px;border-radius:5px;background:var(--cap);margin-right:6px}
+h1{margin:0;font-weight:600;line-height:1.18;letter-spacing:0;color:var(--bright)}
+.keys b{font-weight:400;color:var(--dim);margin-right:6px}.keys span{margin-right:20px}
+.lim{display:flex;gap:34px}.lim div{position:relative;padding-bottom:9px;color:var(--dim)}
+.lim b{font-weight:500;color:var(--text);margin:0 6px}.lim i{position:absolute;left:0;right:0;bottom:0;height:2px;background:var(--cap)}.lim i:after{content:"";position:absolute;left:0;top:0;bottom:0;width:var(--w);background:var(--accent);opacity:.7}
+body.bare .mock{display:none} body.bare #box{margin:0}
+</style>
+</head>
+<body>
+<div class="mock">
+  <div class="seg" data-key="look"><button value="new">新样稿</button><button value="old">现在的样子</button></div>
+  <div class="seg" id="parts"><button value="horses">马</button><button value="light">天色和光</button><button value="river">水塘</button><button value="aurora">极光、萤火</button></div>
+  <div class="seg" data-key="size"><button value="2050x1280">你的窗口</button><button value="1440x880">1440 × 880</button><button value="1000x700">小窗口</button></div>
+  <div class="seg" data-key="theme"><button value="dark">深色</button><button value="light">浅色</button></div>
+  <label data-for="field auto">现在几点<input type="range" id="hour" min="0" max="24" step=".1"><output></output></label>
+  <label data-for="stars auto">安静了多久<input type="range" id="quiet" min="0" max="10" step=".05"><output></output></label>
+  <div class="seg" data-key="motion"><button value="on">会动</button><button value="off">减弱动态效果</button></div>
+  <button id="again">从头放</button><button id="skip">跳 10 秒</button>
+</div>
+<div id="box"><div class="win"><canvas></canvas>
+  <div class="lights"><i style="background:#ec6a5e"></i><i style="background:#f4bf4f"></i><i style="background:#61c554"></i></div>
+  <div class="on back"><kbd>esc</kbd>Back to panes</div>
+  <div class="on said"><h1>All quiet.</h1><p>No agents are running.</p></div>
+  <div class="on keys"><span><b>⇧⌘N</b>New agent</span><span><b>⌘N</b>New shell</span></div>
+  <div class="on lim"><div style="--w:45%">Claude<b>45% used</b>resets Fri<i></i></div><div style="--w:20%">Codex<b>20% used</b>resets Mon<i></i></div><div style="--w:10%">agy<b>10% used</b>resets 18:00<i></i></div><div>DeepSeek<b style="margin-right:0">¥80.00 left</b></div></div>
+</div></div>
+<script>
+// 只用 GPUI 画得出来的东西：细条（三角形拼的）、填色、两色渐变。没有模糊、混合模式、径向渐变。
+const THEMES={
+ dark:{bg:[14,23,22],text:[214,230,225],bright:[238,247,244],dim:[131,160,152],dimmer:[102,133,128],accent:[127,212,191],ink:[205,228,221],ground:[11,18,17],lift:.05},
+ light:{bg:[241,246,244],text:[38,58,53],bright:[16,34,30],dim:[92,118,111],dimmer:[122,146,140],accent:[24,128,108],ink:[30,66,58],ground:[236,242,239],lift:.05}};
+const q=new URLSearchParams(location.search);
+const now=new Date();
+const set={look:q.get('look')||'new',horses:q.has('horses')?+q.get('horses'):6,off:new Set((q.get('off')||'').split(',')),art:q.get('art')||'auto',size:q.get('size')||'2050x1280',theme:q.get('theme')||'dark',motion:q.get('motion')||'on',
+  hour:q.has('hour')?+q.get('hour'):now.getHours()+now.getMinutes()/60,quiet:q.has('quiet')?+q.get('quiet'):4.2};
+const still=q.has('t')?+q.get('t'):null;
+if(q.has('bare'))document.body.classList.add('bare');
+const win=document.querySelector('.win'),box=document.querySelector('#box'),cv=document.querySelector('canvas'),g=cv.getContext('2d');
+const has=k=>set.look=='new'&&!set.off.has(k);
+// 定稿：5:36 到 18:36 画围场，其余画星轨；跨过去时重放打开的动画
+const art=()=>set.art!='auto'?set.art:set.hour>=5.6&&set.hour<18.6?'field':'stars';
+let shown=null;
+let W,H,S,T,born=performance.now(),model=null;
+const clamp=(x,a=0,b=1)=>Math.min(b,Math.max(a,x)),lerp=(a,b,t)=>a+(b-a)*t,smooth=(a,b,x)=>{x=clamp((x-a)/(b-a));return x*x*(3-2*x)};
+const out=x=>1-Math.pow(1-clamp(x),3);
+const rgba=(c,a)=>`rgba(${c.map(Math.round).join()},${clamp(a)})`,mix=(a,b,t)=>a.map((v,i)=>lerp(v,b[i],t));
+function rng(seed){return()=>{seed|=0;seed=seed+0x6D2B79F5|0;let t=Math.imul(seed^seed>>>15,1|seed);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}}
+const hash=(x,y)=>{let h=Math.imul(x|0,374761393)+Math.imul(y|0,668265263)|0;h=Math.imul(h^h>>>13,1274126177);return((h^h>>>16)>>>0)/4294967296};
+function noise(x,y){const i=Math.floor(x),j=Math.floor(y);let u=x-i,v=y-j;u=u*u*u*(u*(u*6-15)+10);v=v*v*v*(v*(v*6-15)+10);
+  return lerp(lerp(hash(i,j),hash(i+1,j),u),lerp(hash(i,j+1),hash(i+1,j+1),u),v)*2-1}
+const fbm=(x,y,n=4)=>{let s=0,a=.5;for(let i=0;i<n;i++){s+=a*noise(x,y);x=x*2.03+7.1;y=y*2.03+3.7;a*=.5}return s};
+/// 一条细条：每个点有自己的粗细
+function ribbon(p,style){g.fillStyle=style;g.beginPath();g.moveTo(p[0][0],p[0][1]-p[0][2]/2);
+  for(const a of p)g.lineTo(a[0],a[1]-a[2]/2);for(let i=p.length-1;i>=0;i--)g.lineTo(p[i][0],p[i][1]+p[i][2]/2);g.closePath();g.fill()}
+function across(x0,x1,stops){const l=g.createLinearGradient(x0,0,x1,0);for(const[at,c]of stops)l.addColorStop(clamp(at),c);return l}
+
+/* ---------- 甲 围场 ---------- */
+// 月相：距 2000-01-06 18:14 UTC 那次新月过了几个朔望月
+const phase=(()=>{const d=(now-Date.UTC(2000,0,6,18,14))/864e5/29.530588853;return d-Math.floor(d)})();
+function field(low){ // low：星轨用的那一版，地平线低、山矮
+  const zn=1.02,zf=15,hy=H*(low?.785:.5),f=H*(low?.34:.66),cx=W*(low?.6:.56),amp=low?.62:1;
+  const paddock=low?{x:.15,z:4.0,rx:3.0,rz:1.5}:{x:1.05,z:5.0,rx:2.35,rz:1.5};
+  const pond=low?{x:-2.35,z:3.1,rx:1.25,rz:1.0}:{x:-1.55,z:3.05,rx:1.02,rz:.98};
+  const land=(x,z)=>{if(!has('river'))return wild(x,z);const d=Math.hypot((x-pond.x)/pond.rx,(z-pond.z)/pond.rz);return d>1.9?wild(x,z):lerp(wild(x,z),wild(pond.x,pond.z),smooth(1.9,1.12,d))};
+  const wild=(x,z)=>{
+    const far=smooth(5.6,13,z);
+    const ridge=Math.pow(1-Math.hypot(noise(x*.135+11.3,z*.17+2.2),.13)+.13,1.7);
+    const hills=far*(.9+3.9*ridge*(.45+.55*smooth(-1,1,noise(x*.09+5,z*.3)))+.7*fbm(x*.5,z*.6,3));
+    return hills*amp+.34*fbm(x*.34+3,z*.42,2)*smooth(1,2.6,z)*(low?.8:1)+.05*fbm(x*1.1,z*1.2,2)};
+    // 水塘：这一行里水从哪儿到哪儿
+  const shore=z=>{const v=(z-pond.z)/pond.rz;if(Math.abs(v)>=1)return null;const e=Math.sqrt(1-v*v)*pond.rx,o=.16*Math.sin(v*2.6+.6);return[pond.x+o-e*(1+.10*Math.sin(v*5)),pond.x+o+e*(1+.08*Math.cos(v*4+1))]};
+  const at=(x,z,up=0)=>[cx+x*f/z,hy+(1-land(x,z)-up)*f/z];
+  // 地面按屏幕上的疏密排，山上按远近排，山才够密
+  const zs=[],flat=low?26:58,hill=low?26:46;
+  for(let i=0;i<hill;i++)zs.push(lerp(zf,5.9,Math.pow(i/hill,.92)));
+  for(let i=0;i<=flat;i++)zs.push(1/lerp(1/5.9,1/zn,Math.pow(i/flat,1.25)));
+  const lines=zs.map((z,i)=>{const p=[],e=.02*z,t=i/(zs.length-1);
+    for(let sx=-8;sx<=W+16;sx+=8){const x=(sx-cx)*z/f;
+      p.push([sx,hy+(1-land(x,z))*f/z,(land(x+e,z)-land(x-e,z))/(2*e),(land(x,z+.12)-land(x,z-.12))/.24,x])}
+    return{z,t,p}});
+  const n=low?64:58,posts=[];
+  for(let i=0;i<n;i++){const a=(i/n)*Math.PI*2+.92,w=1+.10*Math.sin(2*a+1)+.06*Math.sin(3*a);posts.push({x:paddock.x+Math.cos(a)*paddock.rx*w,z:paddock.z+Math.sin(a)*paddock.rz*w})}
+  const r=rng(9),stars=[];for(let i=0;i<190;i++)stars.push([r()*W,Math.pow(r(),1.3)*H*.5,.35+r()*.75,r()*6.3,r()]);
+  const crest=sx=>{let y=H,j=clamp((sx+8)/8,0,lines[0].p.length-1.001),i=Math.floor(j);for(const l of lines)if(l.z>5.6)y=Math.min(y,lerp(l.p[i][1],l.p[i+1][1],j-i));return y};
+  return{lines,posts,at,stars,f,hy,cx,paddock,pond,shore,crest,gate:Math.round(n*.545)};
+}
+function skyLight(h){ // 一天里光的颜色、高低
+  const day=smooth(5.6,8,h)*(1-smooth(17,19.4,h)),low=Math.max(1-Math.abs(h-6.7)/1.6,1-Math.abs(h-17.8)/1.6,0);
+  const night=[196,216,224],noon=[226,240,226],glow=[240,176,122];
+  return{day,low,color:mix(mix(night,noon,day),glow,smooth(0,.9,low))}}
+function drawField(t,open){
+  const m=model,L=skyLight(set.hour),dark=set.theme=='dark',ink=dark?L.color:mix(T.ink,[150,84,40],smooth(0,.9,L.low)*.6);
+  // 太阳 5:36 到 18:36，其余是月亮，都从左走到右，换的时候都在山后面
+  const sun=set.hour>=5.6&&set.hour<18.6,go=sun?(set.hour-5.6)/13:((set.hour+5.4)%24)/11;
+  const mx=lerp(W*.30,W*.93,go),my=H*(.56-.355*Math.pow(Math.sin(Math.PI*go),.8)),R=H*.047;
+  if(has('light'))dome(L,open);
+  // 地平线上的一层光
+  const band=g.createLinearGradient(0,H*.12,0,H*.52);band.addColorStop(0,rgba(ink,0));band.addColorStop(1,rgba(ink,dark?.05+.085*L.low+.03*L.day:.05+.07*L.low));g.fillStyle=band;g.fillRect(0,H*.12,W,H*.4);
+  const dim=(1-L.day)*(1-.6*L.low);
+  if(dim>.02)for(const[x,y,r,ph,b]of m.stars){const d=Math.hypot(x-mx,y-my);if(d<R*2.4)continue;
+    g.fillStyle=rgba(T.ink,dim*open*(.16+.42*b*b)*(dark?1:.7)*(.55+.45*Math.sin(t*1.5+ph)));g.beginPath();g.arc(x,y,r,0,7);g.fill()}
+  // 光晕：紧贴着的几圈，加一道细细的月华
+  for(let i=0;i<10;i++){g.fillStyle=rgba(ink,(dark?.012:.008)*open);g.beginPath();g.arc(mx,my,R*(1.05+i*.085),0,7);g.fill()}
+  g.lineWidth=.8;for(const[k,a]of[[3.1,.17],[3.18,.07]]){g.strokeStyle=rgba(ink,a*open*(dark?1:1.6));g.beginPath();g.arc(mx,my,R*k,0,7);g.stroke()}
+  if(has('light'))rays(t,ink,open,mx,my,R);
+  g.save();g.globalAlpha=open;
+  g.fillStyle=rgba(mix(T.bg,ink,.10),1);g.beginPath();g.arc(mx,my,R,0,7);g.fill();
+  g.fillStyle=dark?rgba(ink,.93):sun?rgba(mix([226,176,104],[214,122,66],L.low),.9):rgba(ink,.8);g.beginPath();
+  if(sun)g.arc(mx,my,R,0,7);
+  else{const k=Math.cos(phase*2*Math.PI),wax=phase<.5?1:-1;g.arc(mx,my,R,-Math.PI/2,Math.PI/2,wax<0);g.ellipse(mx,my,Math.abs(k)*R,R,0,Math.PI/2,-Math.PI/2,(k>0)==(wax>0))}
+  g.fill();g.restore();
+  clouds(t,ink,open);if(has('light'))birds(t,ink,open);
+  sunAt=my;
+  drawLand(m,t,open,ink,mx,1,has('horses')?herd(m,t,mx):[]);
+}
+function meteor(t,ink,open){
+  const every=7.5,k=Math.floor(t/every),u=(t-k*every-hash(k,5)*4)/1.05;if(u<0||u>1||open<1)return;
+  const x=W*lerp(.38,.86,hash(k,1)),y=H*lerp(.05,.24,hash(k,2)),a=lerp(.32,.62,hash(k,3)),way=hash(k,4)<.5?-1:1,go=W*.24,head=out(u)*go,tail=Math.max(0,head-W*.10*Math.sin(Math.PI*u)-8);
+  const dx=Math.cos(a)*way,dy=Math.sin(a),A=[x+dx*tail,y+dy*tail],B=[x+dx*head,y+dy*head],l=g.createLinearGradient(...A,...B),b=Math.sin(Math.PI*Math.min(1,u*1.05));
+  l.addColorStop(0,rgba(ink,0));l.addColorStop(1,rgba(ink,b));g.strokeStyle=l;g.lineWidth=1.7;g.lineCap='round';g.beginPath();g.moveTo(...A);g.lineTo(...B);g.stroke();g.lineCap='butt';
+  g.fillStyle=rgba(ink,b);g.beginPath();g.arc(...B,1.5,0,7);g.fill();
+}
+/// 刻线画的云，从左往右飘，会从日月前面过去
+function clouds(t,ink,open){
+  const dark=set.theme=='dark';
+  for(let i=0;i<4;i++){const len=W*lerp(.20,.34,hash(i,31)),span=W+len*2,x0=((hash(i,32)*span+t*lerp(9,17,hash(i,33)))%span)-len,y0=H*[.235,.335,.165,.40][i],n=6+i%3;
+    for(let j=0;j<n;j++){const v=(j+.5)/n*2-1,cut=len*(.5-.46*Math.sqrt(1-v*v))+len*.10*hash(i,j+50),a=x0+cut,b=x0+len-cut*.8,p=[];if(b-a<20)continue;
+      for(let q=0;q<=28;q++){const u=q/28,x=lerp(a,b,u);p.push([x,y0+v*H*.021+1.6*Math.sin(x*.013+j*1.3+t*.25),1.5*Math.sin(Math.PI*u)+.2])}
+      ribbon(p,across(a,b,[[0,rgba(ink,0)],[.45,rgba(ink,open*(dark?.34:.4)*(1-.45*Math.abs(v)))],[1,rgba(ink,0)]]))}}
+}
+/// 水塘：水面是平的，一行一行断断续续的反光；正对着光的那一道最亮
+function water(m,row,[from,to],y,t,ink,mx,show){const dark=set.theme=='dark',s=m.f/row.z,A=m.cx+from*s,B=m.cx+to*s,p=[],q=[],fade=lerp(1,.25,smooth(.66,1,(y-m.hy)/(H-m.hy)));
+  for(let x=A;x<=B;x+=3){const wx=(x-m.cx)/s,e=smooth(A,A+26,x)*smooth(B,B-26,x),sun=Math.exp(-Math.pow((x-mx)/(W*.075),2)),n=noise(wx*4.2+row.z*9,t*.75-row.z*2.6);const Y=y+1.1*Math.sin(wx*7+t*1.4+row.z*5);
+    p.push([x,Y,.45+.5*e*smooth(-.2,.6,n)]);q.push([x,Y,e*sun*3.4*smooth(-.25,.45,n)])}
+  if(p.length<2)return;const c=mix(ink,dark?[140,204,226]:[60,130,156],.6);
+  ribbon(p,rgba(c,show*fade*(dark?.62:.6)));if(q.some(o=>o[2]>.1))ribbon(q,rgba(mix(ink,[255,255,255],dark?.25:0),show*fade*.9))}
+function drawLand(m,t,open,ink,mx,strong,horses=[]){
+  const dark=set.theme=='dark',N=m.posts.length;
+  let next=[...m.posts.map((p,i)=>({...p,i})),...horses.map(h=>({z:h.ridge?m.lines.find((l,i)=>i&&l.z<7.2).z:h.z,h}))].sort((a,b)=>b.z-a.z),k=0;
+  const near=z=>smooth(6.6,3.2,z),size=clamp(m.f/845,.55,1.1);
+  const rail=(a,b)=>{if(a.i==m.gate)return;const q=near((a.z+b.z)/2);
+    for(const up of[.075,.145]){const A=m.at(a.x,a.z,up),B=m.at(b.x,b.z,up),w=lerp(.8,1.7,q)*size;
+      ribbon([[A[0],A[1],w],[B[0],B[1],w]].sort((p,q)=>p[0]-q[0]),rgba(ink,open*strong*lerp(.42,.8,q)))}};
+  const post=p=>{const a=m.at(p.x,p.z),b=m.at(p.x,p.z,.185),q=near(p.z),w=lerp(1.2,2.9,q)*size;
+    g.fillStyle=rgba(ink,open*strong*lerp(.6,.95,q));g.beginPath();g.roundRect(a[0]-w/2,b[1],w,a[1]-b[1]+1,w/3);g.fill()};
+  const flush=z=>{while(k<next.length&&next[k].z>=z){const p=next[k++];if(p.h){putHorse(p.h,ink,smooth(.45,.9,open)*(strong<1?.8:1),mx);continue}const a={...m.posts[(p.i+1)%N],i:(p.i+1)%N},b={...m.posts[(p.i+N-1)%N],i:(p.i+N-1)%N};
+    if(a.z>=p.z)rail(p,a);if(b.z>p.z)rail(b,p);post(p);
+    if(p.i==m.gate){const o={x:p.x+.05,z:p.z-.27,i:-1};rail({...p,i:-1},o);post(o)}}};
+  const runs=horses.filter(h=>h.gait>.3&&!h.ridge),riverOn=has('river');
+  // 离光远的地方偏冷
+  const cool=has('light')?mix(ink,dark?[104,150,178]:[70,110,140],.62):ink;
+  const still=m.at(m.pond.x,m.pond.z)[1]-m.hy,rest=still*m.pond.z/m.f;
+  for(const row of m.lines){
+    const wet=riverOn?m.shore(row.z):null,level=m.hy+rest*m.f/row.z;
+    flush(row.z);
+    const show=out(open*1.9-(1-row.t)*.9),far=1-row.t,hill=smooth(5.9,9,row.z);if(show<=0)continue;
+    // 盖住后面的，山脚带一点雾
+    const top=Math.min(...row.p.map(p=>p[1])),l=g.createLinearGradient(0,top,0,top+H*.14);
+    l.addColorStop(0,rgba(mix(T.ground,ink,(dark?.02:.015)+.05*hill),show));l.addColorStop(1,rgba(T.ground,show));g.fillStyle=l;
+    g.beginPath();g.moveTo(-8,H+9);for(const p of row.p)g.lineTo(p[0],p[1]);g.lineTo(W+16,H+9);g.fill();
+    // 刻线：朝光的坡粗，背光的细；风从左到右慢慢走过
+    const p=row.p.map(([x,y,sx,sz,wx])=>{
+      const face=clamp(.40+sx*clamp((mx-x)/(W*.12),-1,1)*lerp(1.5,.62,hill)+sz*.30,0,1);
+      const gust=Math.pow(clamp(.5+.5*Math.sin(wx*1.25-t*1.05+row.z*1.1+2.2*noise(wx*.35-t*.10,row.z*.5))),4)*(1-hill*.75);
+      const shake=noise(wx*5-t*2.6,row.z*2.3)*gust;
+      let wake=0;for(const h of runs){const d=(h.x-wx)*Math.sign(h.way),e=Math.abs(h.z-row.z);if(e<.5&&d>-.1&&d<1.7)wake+=(1-e/.5)*Math.sin(d*11-t*13)*Math.exp(-d*1.7)*h.gait}
+      if(wet&&wx>wet[0]&&wx<wet[1])return[x,y,0];
+      return[x,y+wake*4*size+(gust*3.2+shake*2.6)*size,lerp(.38,1.4,face)*lerp(1,.8,hill)+gust*1.55]});
+    // 最前面的往下淡掉，不和底下的字抢
+    const a=(dark?.60:.56)*strong*lerp(1,.10,smooth(.60,1,(row.p[row.p.length>>1][1]-m.hy)/(H-m.hy)))*lerp(1,.78,hill)*show;
+    const c=clamp((mx+8)/(W+24)),edge=.24+.14*hill;
+    ribbon(p,across(-8,W+16,[[0,rgba(cool,a*edge*(has('light')?1.25:1))],[c,rgba(ink,a)],[1,rgba(cool,a*edge*(has('light')?1.25:1))]]));
+    if(wet)water(m,row,wet,level,t,ink,mx,show);
+  }
+  flush(-1);
+}
+
+/* ---------- 丙 星轨 ---------- */
+// 今天干过活的，一次一颗亮星（编的）
+const RUNS=[['paddock · P5-232',[127,168,240],2.6],['paddock · P5-240',[127,168,240],1.7],['ranch',[127,212,191],2.4],['canter',[227,158,114],2.2],['paddock · P5-235',[195,138,232],1.9],['cairn',[224,189,112],2.1],['paddock · P5-239',[127,168,240],1.6],['ranch · R78',[127,212,191],1.8],['paddock · P5-234',[195,138,232],1.6]];
+function stars(){
+  const cx=W*.625,cy=H*.47,far=Math.hypot(Math.max(cx,W-cx),Math.max(cy,H-cy))+20,r=rng(27),trails=[];
+  let R=H*.016;while(R<far){const n=1+(R>H*.07)+(R>H*.22)+(R>H*.42)+(R>H*.7);for(let i=0;i<n;i++)trails.push({R:R+r()*2.5,a:r()*Math.PI*2,b:Math.pow(r(),2.3),w:.55+Math.pow(r(),3)*1.3,c:r(),ph:r()*6.3});R+=lerp(4.6,8.4,smooth(0,H*.7,R))*(.7+.6*r())}
+  const spots=[[.105,-2.5],[.165,.35],[.215,2.35],[.270,-1.55],[.325,-.35],[.385,-3.0],[.450,-.85],[.520,-2.25],[.610,-1.25]];
+  const lead=RUNS.map((x,i)=>({R:H*spots[i][0],a:spots[i][1],b:1,w:x[2]*1.1,color:x[1],ph:i}));
+  return{cx,cy,trails,lead,far,land:field(true)};
+}
+let batch=new Map();
+function arc(m,s,len,turn,color,alpha){
+  // 尾巴淡、头上亮：分成几段，颜色、亮度、粗细相近的段合在一条路径里画
+  const from=s.a+turn-len,n=Math.max(3,Math.ceil(len/.13));
+  for(let i=0;i<n;i++){const u=(i+1)/n,a=Math.round(alpha*Math.pow(u,.85)*40)/40,w=Math.round(s.w*lerp(.55,1,u)*5)/5;if(!a)continue;
+    const key=color.join()+'|'+a+'|'+w;let b=batch.get(key);if(!b)batch.set(key,b={p:new Path2D(),color,a,w});
+    const q=from+len*i/n;b.p.moveTo(m.cx+Math.cos(q)*s.R,m.cy+Math.sin(q)*s.R);b.p.arc(m.cx,m.cy,s.R,q,from+len*(i+1)/n)}
+}
+function flushArcs(){g.lineCap='butt';for(const b of batch.values()){g.strokeStyle=rgba(b.color,b.a);g.lineWidth=b.w;g.stroke(b.p)}batch.clear()}
+function drawStars(t,open){
+  const m=model,dark=set.theme=='dark',grow=out(open),full=Math.max(.012,set.quiet*15*Math.PI/180),turn=t*.011; // 弧长照一小时 15 度；整片天转得比真的快，好看出在动
+  const tints=[[205,228,221],[186,210,236],[236,222,198]];
+  if(has('aurora'))aurora(m,t,open);
+  for(const s of m.trails){const x=m.cx+Math.cos(s.a)*s.R,y=m.cy+Math.sin(s.a)*s.R;
+    const color=dark?tints[Math.floor(s.c*3)]:T.ink,away=1-.55*smooth(H*.35,m.far,s.R);
+    arc(m,s,full*grow,turn+full*(grow-1),color,open*away*(1-.6*smooth(W*.33,W*.12,x)*smooth(H*.26,H*.1,y))*(.09+.52*s.b)*(.68+.32*Math.sin(t*1.7+s.ph*3))*(dark?1:.75))}
+  flushArcs();for(const s of m.lead)arc(m,s,full*grow,turn+full*(grow-1),dark?s.color:mix(s.color,T.bright,.35),open*.92);flushArcs();
+  for(const s of m.lead){const c=dark?s.color:mix(s.color,T.bright,.35),end=s.a+turn+full*(grow-1),x=m.cx+Math.cos(end)*s.R,y=m.cy+Math.sin(end)*s.R;
+    const u=((t/5.2+s.ph*.37)%1)/.62,beat=.25+.2*Math.sin(t*1.3+s.ph*1.7)+1.5*Math.exp(-Math.pow((u-1.04)/.10,2));
+    if(u<1.02&&open==1)for(let i=0;i<9;i++){const q=u-.30*(1-i/9),e=Math.min(1,q+.30/9);if(q<0||q>=1)continue;
+      g.strokeStyle=rgba(mix(c,dark?[255,255,255]:T.bright,.7),Math.pow((i+1)/9,1.6)*.95);g.lineWidth=s.w*1.25;g.beginPath();g.arc(m.cx,m.cy,s.R,end-full*(1-q),end-full*(1-e));g.stroke()}
+    for(let i=4;i>0;i--){g.fillStyle=rgba(c,open*(.05+.035*beat));g.beginPath();g.arc(x,y,s.w*(1+i*1.05),0,7);g.fill()}
+    g.fillStyle=rgba(mix(c,dark?[255,255,255]:c,.65),open);g.beginPath();g.arc(x,y,s.w*.92,0,7);g.fill()}
+  g.fillStyle=rgba(T.ink,open*.9);g.beginPath();g.arc(m.cx,m.cy,1.5,0,7);g.fill();
+  meteor(t+3,T.ink,open);
+  drawLand(m.land,t,smooth(.0,.75,open),T.ink,m.cx,.85,has('horses')?asleep(m.land,t):[]);
+  if(has('aurora'))fireflies(m.land,t,open);
+}
+
+/* ---------- 马 ---------- */
+// 朝右，肩高 1，脚下是 0，往上为正。全是多边形：身子一块、头一块、每条腿一块、鬃和尾几缕
+const TAU=Math.PI*2;
+function curve(p,n=5,closed=true){const o=[],L=p.length;for(let i=0;i<(closed?L:L-1);i++){const g=k=>closed?p[(k+L)%L]:p[clamp(k,0,L-1)],a=g(i-1),b=g(i),c=g(i+1),d=g(i+2);
+  for(let j=0;j<n;j++){const t=j/n,t2=t*t,t3=t2*t;o.push([0,1].map(k=>.5*(2*b[k]+(c[k]-a[k])*t+(2*a[k]-5*b[k]+4*c[k]-d[k])*t2+(3*b[k]-a[k]-3*c[k]+d[k])*t3)))}}
+  if(!closed)o.push(p[L-1]);return o}
+/// 沿一串点走的一条，每点有宽度
+function limb(p){const l=[],r=[];p.forEach((a,i)=>{const b=p[Math.max(0,i-1)],c=p[Math.min(p.length-1,i+1)],d=Math.hypot(c[0]-b[0],c[1]-b[1])||1,nx=-(c[1]-b[1])/d,ny=(c[0]-b[0])/d;
+  l.push([a[0]+nx*a[2]/2,a[1]+ny*a[2]/2]);r.unshift([a[0]-nx*a[2]/2,a[1]-ny*a[2]/2])});return l.concat(r)}
+/// gait：0 站着，1 飞奔；step：步子走到哪儿；neck、head：脖子、头朝哪儿；tuck：跃起时收腿；t：鬃尾飘动
+function horse({gait=0,step=0,neck=.9,head=-.55,tuck=0,t=0,seed=0}){
+  const pitch=gait*(.075*Math.sin(TAU*(step+.08)))+tuck*.10,bob=gait*.045*Math.sin(TAU*(step+.62)),c=Math.cos(pitch),s=Math.sin(pitch);
+  const put=([x,y])=>[x*c-(y-.75)*s,.75+x*s+(y-.75)*c+bob];
+  const N=neck+gait*.10*Math.sin(TAU*(step+.3)),d=[Math.cos(N),Math.sin(N)],m=[-d[1],d[0]],B=[.32,.83],on=(a,b)=>[B[0]+d[0]*a+m[0]*b,B[1]+d[1]*a+m[1]*b];
+  const body=curve([[.17,.995],on(.13,.185),on(.34,.125),on(.56,.075),on(.60,.0),on(.50,-.075),on(.30,-.115),[.525,.81],[.515,.69],[.42,.575],[.22,.505],[0,.50],[-.20,.545],[-.36,.60],[-.50,.70],[-.535,.84],[-.47,.95],[-.32,1.0],[-.12,.955],[.03,.94]].map(put));
+  const P=on(.555,.005),H=[Math.cos(head),Math.sin(head)],U=[-H[1],H[0]],hd=(a,b)=>put([P[0]+H[0]*a+U[0]*b,P[1]+H[1]*a+U[1]*b]);
+  const skull=curve([hd(-.05,.03),hd(.04,.078),hd(.15,.07),hd(.30,.045),hd(.395,.03),hd(.425,-.012),hd(.40,-.05),hd(.32,-.055),hd(.21,-.085),hd(.10,-.115),hd(0,-.095)],4);
+  const back=.35*gait,ear=k=>[hd(-.005+k,.06),hd(-.045+k-back*.12,.155-back*.05),hd(.045+k,.075)];
+  // 腿：角度从正下方量，往前为正
+  const go=(from,parts)=>{let[x,y]=from;const o=[];for(const[a,l,w0,w1]of parts){o.push([x,y,w0]);o.push([x+Math.sin(a)*l*.5,y-Math.cos(a)*l*.5,lerp(w0,w1,.62)]);x+=Math.sin(a)*l;y-=Math.cos(a)*l}
+    const w=parts[parts.length-1][3];o.push([x,y,w]);return limb(o.map(q=>[...put(q),q[2]]))};
+  const lift=p=>Math.pow(Math.max(0,Math.sin(TAU*(p-.47))),1.2);
+  const fore=(p,x,still)=>{const f=lift(p),sw=Math.cos(TAU*p),a=lerp(still,.12+.82*sw+.22*f,gait),k=lerp(0,-1.55*f-.05,gait),q=lerp(.22,lerp(.3*sw,-.9,f),gait);
+    const A=lerp(a,1.05,tuck),K=lerp(k,-1.9,tuck);return go([x,.66],[[A,.30,.17,.082],[A+K,.235,.075,.052],[A+K+lerp(q,-.6,tuck),.085,.056,.062],[A+K+lerp(q,-.6,tuck)-.1,.045,.066,.080]])};
+  const hind=(p,x,still)=>{const f=lift(p),sw=Math.cos(TAU*p),a=lerp(.30+still,.26+.62*sw+.30*f,gait),k=lerp(-.38+still,-.36+.55*sw-.55*f,gait),h=lerp(.05+still,.02+.72*sw+.10*f-.28*(1-f)*(sw<0?-sw:0),gait);
+    const A=lerp(a,.1,tuck),K=lerp(k,-1.0,tuck),C=lerp(h,-1.25,tuck);return go([x,.80],[[A,.27,.30,.17],[K,.265,.155,.072],[C,.225,.074,.054],[C+lerp(.25,-.35*f+.2,gait),.075,.056,.062],[C+.1,.045,.066,.080]])};
+  const legs=[hind(step+.10,-.33,.10),fore(step+.55,.34,.07),hind(step,-.37,-.04),fore(step+.42,.31,-.03)];
+  // 鬃和尾
+  const hair=[],w=(k,sp)=>Math.sin(t*sp+k*1.7+seed);
+  for(let i=0;i<7;i++){const a=.14+i*.068,r=on(a,.115-.03*(i/6)),L=lerp(.13,.25,gait)*(1-.25*Math.abs(i/6-.4)),dir=lerp(N+Math.PI*1.12,Math.PI-.18+.35*w(i,9),gait)+.12*w(i,1.6);
+    const e=[r[0]+Math.cos(dir)*L,r[1]+Math.sin(dir)*L],mid=[(r[0]+e[0])/2,(r[1]+e[1])/2+.02+.02*w(i,7)*gait];hair.push(limb([[...put(r),.075],[...put(mid),.05],[...put(e),.006]]))}
+  for(let i=0;i<4;i++){const r=[-.50,.915],drop=lerp(Math.PI*1.5+.02+.13*w(0,1.3)-i*.05,Math.PI+.12-i*.10+.10*w(i*.3,8),gait),bend=lerp(-.0,.30*w(i*.35+1.2,8)+.22,gait),pts=[];let x=r[0],y=r[1],a=lerp(Math.PI+.35,Math.PI-.25,gait);
+    const L=lerp(.52,.62,gait)*(1-.09*i);for(let j=0;j<=6;j++){pts.push([...put([x,y]),(.045+.07*Math.sin(Math.PI*Math.min(1,j/6*.9+.1)))*(j==6?.08:1)]);a=lerp(a,drop+bend*(j/6),.55);x+=Math.cos(a)*L/6;y+=Math.sin(a)*L/6}hair.push(limb(pts))}
+  return{far:legs.slice(0,2),near:[...legs.slice(2),body,skull,ear(.0),ear(-.03)],hair}}
+/// 几块多边形合成一条路径
+function shape(ps,to){const o=new Path2D();for(const q of ps){let A=0;const z=q.map(to);z.forEach((a,i)=>{const b=z[(i+1)%z.length];A+=a[0]*b[1]-b[0]*a[1]});if(A<0)z.reverse();z.forEach((a,i)=>i?o.lineTo(a[0],a[1]):o.moveTo(a[0],a[1]));o.closePath()}return o}
+/// 刻出来的一匹马：底色盖住后面，横着的刻线朝光的一边粗
+function drawHorse(h,X,Y,k,way,ink,base,a,mx){
+  const to=p=>[X+p[0]*k*way,Y-p[1]*k],dark=set.theme=='dark',far=shape(h.far,to),near=shape(h.near,to),hair=shape(h.hair,to),light=Math.sign(mx-X)||1;
+  g.save();g.globalAlpha=a;
+  if(k<30){g.fillStyle=rgba(mix(base,ink,.62),1);g.fill(far);g.fillStyle=rgba(mix(base,ink,.9),1);g.fill(near);g.fill(hair);g.restore();return}
+  g.fillStyle=rgba(mix(base,ink,dark?.30:.38),1);g.fill(far);
+  g.fillStyle=rgba(mix(base,ink,dark?.40:.34),1);g.fill(near);
+  g.save();g.clip(near);const gap=clamp(k*.052,2.6,5.2),l=g.createLinearGradient(X-light*k*.6,0,X+light*k*.75,0);l.addColorStop(0,rgba(ink,.42));l.addColorStop(1,rgba(ink,1));g.fillStyle=l;
+  g.beginPath();for(let y=-.05;y<1.75;y+=gap/k){const up=smooth(.45,1.15,y),th=gap*lerp(.36,.80,up);g.moveTo(X-k*1.2,Y-y*k);for(let i=0;i<=16;i++){const x=-1.2+i*.15;g.lineTo(X+x*k,Y-(y+.05*Math.cos(x*2.6))*k-th/2)}for(let i=16;i>=0;i--){const x=-1.2+i*.15;g.lineTo(X+x*k,Y-(y+.05*Math.cos(x*2.6))*k+th/2)}g.closePath()}g.fill();g.restore();
+  g.fillStyle=rgba(mix(base,ink,.86),1);g.fill(hair);
+  g.restore();
+}
+/* 马群的一轮：吃草 → 从右边跳出围栏 → 近处从右跑到左 → 远山脊上从左跑到右 → 从右边跳回来 */
+const ROUND=66,FIRST=6.5;
+const HERD=[[127,168,240],[227,158,114],[127,212,191],[195,138,232],[224,189,112],[127,168,240],[127,212,191]];
+function herd(m,t,mx){
+  const P=m.paddock,out=[],u=t<FIRST?-1:(t-FIRST)%ROUND;
+  const edge=z=>{let x=-9;m.posts.forEach((a,i)=>{const b=m.posts[(i+1)%m.posts.length];if((a.z-z)*(b.z-z)<=0&&a.z!=b.z)x=Math.max(x,lerp(a.x,b.x,(z-a.z)/(b.z-a.z)))});return x};
+  const n=set.horses;
+  for(let i=0;i<n;i++){
+    const r=k=>hash(i*7+3,k),q=n>1?i/(n-1):.5,z=P.z+lerp(.82,-.80,q)*P.rz*.9,room=Math.sqrt(Math.max(.1,1-Math.pow((z-P.z)/P.rz,2)))*P.rx,home=P.x+lerp(-.80,.72,(i*.382+.12)%1)*room;
+    const lag=((i*.618)%1)*2.1+.25*r(2),v=lerp(1.35,1.55,r(3)),size=.30*lerp(.94,1.06,r(4)),step=k=>k/(size*2.15)+r(5),far=(W-m.cx)*z/m.f+.6;
+    const h={i,z,size,t:t+i*3.1,seed:i,color:HERD[i%HERD.length]};
+    const jump=x=>{const d=(x-edge(z))/.52;return Math.abs(d)<1?Math.pow(Math.cos(d*Math.PI/2),1.2):0};
+    const rest=(way,wake)=>{const up=smooth(.05,.35,Math.sin(t*.21+i*2.3)+.25*Math.sin(t*.53+i))*(1-wake)+wake;
+      return{...h,x:home+.10*Math.sin(t*.07+i*2),way,gait:0,step:0,neck:lerp(-.74,.92,up)+.03*Math.sin(t*2.3+i),head:lerp(-1.22,-.58,up)+.05*Math.sin(t*2.9+i*2),jump:0}};
+    const face=r(6)<.55?-1:1;
+    if(u<0){out.push(rest(face,smooth(FIRST-1.6,FIRST-.6,t)));continue}
+    const s=u-lag;
+    if(s<0){out.push(rest(face,1));continue}
+    // 跑出去
+    const x0=home+.10*Math.sin((t-s)*.07+i*2),go=s<1.4?v*s*s/2.8:v*(s-.7),x=x0+go;
+    if(x<far){const j=jump(x);out.push({...h,x,way:lerp(face,1,smooth(0,.5,s)),gait:smooth(.1,1.0,s),step:step(go),neck:lerp(.92,.62,smooth(0,1,s)),head:lerp(-.58,-.40,smooth(0,1,s)),jump:j});continue}
+    // 近处
+    const s2=u-10.5-lag*.8;
+    if(s2>=0){const z2=lerp(2.75,2.15,(i*.382+.3)%1),x2=(W-m.cx)*z2/m.f+.7-1.18*s2;if(x2>-m.cx*z2/m.f-.7){out.push({...h,z:z2,x:x2,way:-1,gait:1,step:step(1.18*s2),neck:.60,head:-.38,jump:0});continue}}
+    // 远山脊
+    const s3=u-19-lag*.75;
+    if(s3>=0){const sx=-60+s3*W*.079;if(sx<W+60){out.push({...h,sx,ridge:true,size:.36,way:1,gait:1,step:s3*1.55+r(5),neck:.62,head:-.38,jump:0});continue}}
+    // 回来
+    const s4=u-34-lag;
+    if(s4>=0){const run=far-home,stop=1.1,T0=(run-v*stop/2)/v,d=s4<T0?v*s4:s4<T0+stop?run-v*Math.pow(T0+stop-s4,2)/(2*stop):run,b=smooth(T0-.2,T0+stop,s4),x4=home+run-d+.10*Math.sin(t*.07+i*2)*b;
+      if(b>=1){const w=smooth(T0+stop+3,T0+stop+1,s4),e=rest(1,w),back=smooth(4,4.8,s4-T0-stop+r(7)*0);out.push({...e,way:lerp(-1,face,back)});continue}
+      out.push({...h,x:x4,way:-1,gait:1-b,step:step(d),neck:lerp(.62,.92,b),head:lerp(-.40,-.58,b),jump:jump(x4)});continue}
+  }
+  return out.map(h=>{if(h.ridge){let y=0;for(let k=-3;k<=3;k++)y+=m.crest(h.sx+k*7)/7;return{...h,sy:y+1,k:h.size*m.f/10.5}}
+    const[sx,sy]=m.at(h.x,h.z);return{...h,sx,sy,k:h.size*m.f/h.z,rise:h.jump*.16*m.f/h.z}});
+}
+let sunAt=-1e4;
+function putHorse(h,ink,open,mx){const c=set.theme=='dark'?mix(ink,h.color,.40):mix(T.ink,h.color,.34),b=T.ground,way=Math.abs(h.way)<.25?.25*(Math.sign(h.way)||1):h.way;
+  drawHorse(horse({gait:h.gait*(1-h.jump*.0),step:h.step,neck:h.neck,head:h.head,tuck:smooth(.15,.8,h.jump),t:h.t,seed:h.seed}),h.sx,h.sy-(h.rise||0),h.k,way,h.ridge?mix(T.ground,mix(ink,h.color,.15),smooth(.75,1.25,Math.hypot(h.sx-mx,h.sy-h.k*.7-sunAt)/(H*.047))):c,b,open,mx);
+  // 蹄子带起的草屑
+  if(h.gait>.7&&!h.ridge&&h.jump<.1)for(let j=0;j<7;j++){const age=((h.t*1.7+j/7)%1),id=Math.floor(h.t*1.7+j/7)*7+j,x=h.sx-Math.sign(h.way)*h.k*(.35+age*1.5+.3*hash(id,h.i)),y=h.sy-h.k*(.10+.32*hash(id,h.i+9))*Math.sin(Math.PI*age)*1.2;
+    g.fillStyle=rgba(ink,open*.55*(1-age));g.fillRect(x,y,lerp(3.5,1.2,age)*clamp(h.k/60,.5,1.5),1.2)}}
+
+/// 太阳四周刻的光芒，长短慢慢换
+function rays(t,ink,open,x,y,R){const dark=set.theme=='dark',n=120;g.lineCap='butt';
+  for(let i=0;i<n;i++){const a=i/n*TAU+t*.006,k=.5+.5*noise(i*.55+t*.10,t*.16+3),long=(i%2?1.0:.55)*lerp(.6,2.6,k*k),r0=R*1.42,r1=r0+R*long*out(open*1.4-.4),l=[x+Math.cos(a)*r0,y+Math.sin(a)*r0,x+Math.cos(a)*r1,y+Math.sin(a)*r1];
+    const c=g.createLinearGradient(...l);c.addColorStop(0,rgba(ink,open*(dark?.46:.5)));c.addColorStop(1,rgba(ink,0));g.strokeStyle=c;g.lineWidth=i%2?1.3:.9;g.beginPath();g.moveTo(l[0],l[1]);g.lineTo(l[2],l[3]);g.stroke()}}
+/// 天色：几段两色渐变接起来
+function dome(L,open){const dark=set.theme=='dark',h=set.hour,am=h<12,
+    a=am?[118,92,150]:[92,84,158],b=am?[214,120,128]:[206,98,104],c=am?[246,186,120]:[248,160,92],noon=[96,170,182],k=smooth(0,.8,L.low),y=[0,.20,.36,.53].map(v=>v*H);
+  const stop=[[a,.0,noon,.05],[a,.13,noon,.09],[b,.20,noon,.14],[c,.40,[170,214,196],.20]].map(([p,pa,q,qa])=>[mix(q,p,k),lerp(qa,pa,k)*open*(dark?1:.85)]);
+  for(let i=0;i<3;i++){const l=g.createLinearGradient(0,y[i],0,y[i+1]);l.addColorStop(0,rgba(...stop[i]));l.addColorStop(1,rgba(...stop[i+1]));g.fillStyle=l;g.fillRect(0,y[i],W,y[i+1]-y[i])}
+  g.fillStyle=rgba(...stop[3]);g.fillRect(0,y[3],W,H*.12)}
+/// 一队鸟，隔一阵从天上过去
+function birds(t,ink,open){const every=34,k=Math.floor((t+every-9)/every),u=(t+every-9-k*every)/19;if(u<0||u>1||k<1)return;const way=hash(k,81)<.5?1:-1,n=13,y0=H*lerp(.15,.27,hash(k,82));
+  g.strokeStyle=rgba(ink,open*.8);g.lineWidth=1.5;g.lineJoin='round';g.beginPath();
+  for(let i=0;i<n;i++){const side=i%2?1:-1,j=Math.ceil(i/2),x=(way>0?-.1*W+u*1.25*W:1.1*W-u*1.25*W)-way*(j*24+9*hash(i,83)),y=y0-u*H*.06+j*side*9+7*noise(i*3.1,t*.35)+(side<0?j*2:0),f=Math.sin(t*(6.6+hash(i,84))+i*1.1),s=lerp(6.5,9,hash(i,85))*clamp(H/1280,.65,1.1);
+    g.moveTo(x-s,y-f*s*.55);g.quadraticCurveTo(x-s*.4,y-f*s*.12-s*.18,x,y);g.quadraticCurveTo(x+s*.4,y-f*s*.12-s*.18,x+s,y-f*s*.55)}
+  g.stroke()}
+/// 极光：一道打着褶的帘子，全是竖着的细线；褶子挤在一起的地方亮
+function aurora(m,t,open){const dark=set.theme=='dark';
+  for(const[k,x0,x1,y0,tall,a]of[[0,.02,.74,.50,.36,1],[1,.40,1.10,.40,.26,.55]]){const n=Math.round((x1-x0)*W/3.4),pt=s=>{const f=noise(s*2.2+k*7,t*.030+k*3),e=noise(s*6.5+k*5,t*.055);return[W*lerp(x0,x1,s)+W*(.034*Math.sin(s*15+t*.10+k*2+1.6*f)+.007*Math.sin(s*37-t*.17)),H*(y0+.15*f+.035*e+.030*Math.cos(s*15+t*.10+k*2+1.6*f))]};
+    let last=pt(-1/n);for(let i=0;i<=n;i++){const s=i/n,[x,y]=pt(s),dx=Math.abs(x-last[0]);last=[x,y];const ends=smooth(0,.16,s)*smooth(1,.80,s),glow=smooth(-.55,.5,noise(s*3.1-t*.05,t*.09+k*5)),ray=.55+.45*noise(s*70,t*.55+k*9),b=ends*glow*(.35+.65*ray)*lerp(1.1,.42,smooth(1.2,4.6,dx))*clamp(dx/1.7,.10,1)*open*a;if(b<.02)continue;
+      const up=H*tall*(.40+.60*glow)*(.72+.28*ray),mid=y-up*.16,low=mix([124,240,178],[108,206,220],clamp(.5+.9*noise(s*2+4,t*.05))),hi=[168,112,226],away=1-.85*smooth(W*.36,W*.14,x)*smooth(H*.38,H*.16,y-up*.5),v=b*(dark?.50:.42)*away,c=dark?low:mix(low,[20,120,110],.55);
+      const seg=(p,q,cp,ap,cq,aq)=>{const l=g.createLinearGradient(0,p,0,q);l.addColorStop(0,rgba(cp,ap));l.addColorStop(1,rgba(cq,aq));g.fillStyle=l;g.fillRect(x-.8,Math.min(p,q),1.6,Math.abs(q-p))};
+      seg(y+up*.05,mid,c,0,c,v);seg(mid,y-up*.52,c,v,mix(c,hi,.6),v*.42);seg(y-up*.52,y-up,mix(c,hi,.6),v*.42,hi,0)}}}
+/// 草丛里的萤火
+function fireflies(m,t,open){const c=set.theme=='dark'?[236,222,140]:[170,130,30];for(let i=0;i<26;i++){const z=lerp(1.5,5.5,Math.pow(hash(i,111),1.4)),x=lerp(-1,1,hash(i,112))*z*.95+.5*Math.sin(t*.13+i)+.2*Math.sin(t*.41+i*2),up=.10+.13*hash(i,113)+.06*Math.sin(t*.6+i*1.7),[a,y]=m.at(x,z,up),b=Math.pow(clamp(.5+.62*Math.sin(t*lerp(.6,1.2,hash(i,114))+i*2.4)),2)*open*smooth(H*.925,H*.88,y);if(b<.02)continue;const r=clamp(3.6/z,.8,2);
+  for(let j=3;j>0;j--){g.fillStyle=rgba(c,b*.10);g.beginPath();g.arc(a,y,r*(1+j*1.3),0,7);g.fill()}g.fillStyle=rgba(c,b*.95);g.beginPath();g.arc(a,y,r,0,7);g.fill()}}
+/// 夜里都回来了，站着打盹
+function asleep(m,t){const P=m.paddock;return Array.from({length:set.horses},(_,i)=>{const r=k=>hash(i*7+3,k),z=P.z+lerp(.8,-.75,set.horses>1?i/(set.horses-1):.5)*P.rz*.85,room=Math.sqrt(1-Math.pow((z-P.z)/P.rz,2))*P.rx,x=P.x+lerp(-.8,.75,(i*.382+.12)%1)*room,up=.5+.5*Math.sin(t*.25+i*2.3),[sx,sy]=m.at(x,z);
+  return{i,z,x,sx,sy,k:.30*m.f/z,way:r(6)<.55?-1:1,gait:0,step:0,neck:lerp(-.05,.30,up),head:lerp(-1.08,-.92,up)+.03*Math.sin(t*1.1+i),jump:0,t:t*.6+i*3,seed:i,color:HERD[i%HERD.length]}})}
+const ARTS={field:[field,drawField,2.6],stars:[stars,drawStars,2.8]};
+function layout(){
+  [W,H]=set.size.split('x').map(Number);S=Math.min(1.15,Math.max(1,Math.min(W/1440,H/880)));T=THEMES[set.theme];
+  const dpr=2,room=document.body.classList.contains('bare')?W:innerWidth-24,k=Math.min(1,room/W,document.body.classList.contains('bare')?1:(innerHeight-80)/H);
+  win.style.cssText=`width:${W}px;height:${H}px;transform:scale(${k});--bg:${rgba(T.bg,1)};--text:${rgba(T.text,1)};--bright:${rgba(T.bright,1)};--dim:${rgba(T.dim,1)};--dimmer:${rgba(T.dimmer,1)};--accent:${rgba(T.accent,1)};--cap:${rgba(T.text,.1)}`;
+  box.style.width=W*k+'px';box.style.height=H*k+'px';cv.width=W*dpr;cv.height=H*dpr;cv.style.width=W+'px';cv.style.height=H+'px';g.setTransform(dpr,0,0,dpr,0,0);
+  const put=(sel,css)=>win.querySelector(sel).style.cssText=css;
+  put('.back',`right:${56*S}px;top:12px;font-size:${11.5*S}px;color:var(--dimmer)`);
+  put('.said',`left:${56*S}px;top:${62*S}px;font-size:${14.5*S}px;color:var(--dim)`);put('.said h1',`font-size:${37*S}px`);put('.said p',`margin:${7*S}px 0 0`);
+  put('.keys',`left:${56*S}px;bottom:${18*S}px;font-size:${11.5*S}px;color:var(--dimmer)`);put('.lim',`right:${56*S}px;bottom:${14*S}px;font-size:${12*S}px;color:var(--dim)`+(W<1100?';gap:18px;transform:scale(.8);transform-origin:100% 100%':''));
+  if(shown&&shown!=art())born=performance.now();shown=art();model=ARTS[shown][0]();
+  document.querySelectorAll('.seg[data-key]').forEach(s=>s.querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed',set[s.dataset.key]==b.value)));
+  document.querySelectorAll('[data-for]').forEach(l=>l.style.display=l.dataset.for.split(' ').includes(set.art)?'':'none');
+  const hm=h=>`${String(Math.floor(h)%24).padStart(2,0)}:${String(Math.floor(h%1*60)).padStart(2,0)}`;
+  hour.value=set.hour;hour.nextElementSibling.value=hm(set.hour);quiet.value=set.quiet;quiet.nextElementSibling.value=set.quiet<1?Math.round(set.quiet*60)+' 分钟':set.quiet.toFixed(1)+' 小时';
+}
+function frame(){
+  const [,draw,long]=ARTS[art()],t=still??(performance.now()-born)/1000,off=set.motion=='off';
+  g.clearRect(0,0,W,H);
+  if(skipped){born-=skipped*1000;skipped=0}
+  // 现在页面顶上那点光
+  const l=g.createLinearGradient(0,0,0,H*.6);l.addColorStop(0,rgba(T.accent,.045));l.addColorStop(1,rgba(T.accent,0));g.fillStyle=l;g.fillRect(0,0,W,H*.6);
+  draw(off?(set.look=='new'?5:8):t,off?1:clamp(t/long));
+}
+let last=0,skipped=0;skip.onclick=()=>skipped=10;
+const parts=document.querySelector('#parts');const mark=()=>parts.querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed',!set.off.has(b.value)));mark();parts.querySelectorAll('button').forEach(b=>b.onclick=()=>{set.off.has(b.value)?set.off.delete(b.value):set.off.add(b.value);mark();layout();frame()});
+function tick(n){if(still==null&&n-last>14){last=n;frame()}requestAnimationFrame(tick)}
+document.querySelectorAll('.seg[data-key] button').forEach(b=>b.onclick=()=>{const k=b.parentNode.dataset.key;set[k]=b.value;if(k=='art')born=performance.now();layout();frame()});
+hour.oninput=()=>{set.hour=+hour.value;layout()};quiet.oninput=()=>{set.quiet=+quiet.value;layout()};
+again.onclick=()=>born=performance.now();onresize=()=>{layout();frame()};
+layout();frame();requestAnimationFrame(tick);
+</script>
+</body>
+</html>
