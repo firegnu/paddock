@@ -16,7 +16,7 @@ use crate::{
     corral::{Agent, Client, Poller, Replies, Role},
     fonts::UiFont,
     footer_icon::{self, Icon, Pose},
-    git, inbox, kind_icon,
+    gallop, git, inbox, kind_icon,
     local_only::Only,
     motion::{self, Hover, HoverMotion},
     pause, reduce_motion, sunk,
@@ -194,16 +194,12 @@ const ORIGINAL_SHADES: [f32; 3] = [0.7, 0.7, 0.42];
 const ORIGINAL_RADIUS: f32 = 0.26;
 const RING_GAP: f32 = 1.5;
 const RING: f32 = 1.5;
-/// A working agent's hoofs before its time (P5-250): each one's side, the room between them and
-/// after them, how far they fall as they land, how faint they go off the ground, and how often
-/// that is drawn. A time of two digits has its room, so they stand in one column.
-const HOOF: f32 = 4.0;
-const HOOF_GAP: f32 = 3.0;
-const HOOFS_GAP: f32 = 8.0;
-const HOOF_FALL: f32 = 2.5;
-const HOOF_FAINT: f32 = 0.5;
-const HOOF_FPS: f32 = 20.0;
-const HOOFS_TIME: f32 = 23.0;
+/// The horse before a working agent's time (P5-251): how high it is, the room after it, and how
+/// often it is drawn. A time of two digits has its room, so the horses stand in one column.
+const HORSE: f32 = 18.0;
+const HORSE_GAP: f32 = 7.0;
+const HORSE_FPS: f32 = 20.0;
+const HORSE_TIME: f32 = 23.0;
 /// After a title: a controller's crown, and the star of the workspace the row stands for.
 const ROW_CROWN: f32 = 11.0;
 const ROW_CROWN_SHADE: f32 = 0.8;
@@ -2646,12 +2642,14 @@ impl Sidebar {
                 let Line::Agent(card) = line else { continue };
                 let row = RowSize::of(card.under, &ui);
                 let room = row.words(self.width, &ui);
+                let runs =
+                    gallops(card.status) || self.cards.borrow().pulled_up(&card.name).is_some();
                 // Under the pointer the buttons take the time's place, whose room is kept for
                 // them; the marks and the time always stay.
                 let mut left = room
                     - reply_room(card, &ui)
                     - ui.scale(MARK_GAP)
-                    - corner_room(card, self.group_moves(card), &ui);
+                    - corner_room(card, self.group_moves(card), runs, &ui);
                 if card.controller {
                     left -= ui.scale(MARK_GAP + ROW_CROWN);
                 }
@@ -3018,13 +3016,18 @@ impl Sidebar {
                             .then(|| self.delegates_cell(&card, window, cx))
                             .flatten();
                         let name = card.name.clone();
-                        let (shown, ripple) = {
+                        let (shown, ripple, stood) = {
                             let motion = self.cards.borrow();
-                            (motion.shown(&name), motion.ripple(&name))
+                            (
+                                motion.shown(&name),
+                                motion.ripple(&name),
+                                motion.pulled_up(&name),
+                            )
                         };
                         let drawn = AgentCard {
                             asking: self.asking.as_ref() == Some(&card.name),
                             ripple,
+                            stood,
                             card: *card,
                             theme: theme.clone(),
                             mono: self.mono.clone(),
@@ -3551,6 +3554,8 @@ struct AgentCard {
     asking: bool,
     /// How far the ring its mark sends out has gone, while it goes (P5-154).
     ripple: Option<f32>,
+    /// How far its horse has stood since it stopped working, while that is there (P5-251).
+    stood: Option<f32>,
     /// The sidebar's width.
     width: f32,
     /// The `⋯` of a row that stands for its group, with its menu while open.
@@ -3571,6 +3576,7 @@ impl RenderOnce for AgentCard {
             grounds,
             asking,
             ripple,
+            stood,
             width,
             options,
         } = self;
@@ -3684,7 +3690,8 @@ impl RenderOnce for AgentCard {
         // menu is open they stay.
         let corner = {
             let menu_open = menu.is_some();
-            let room = corner_room(&card, moves, &ui);
+            let runs = gallops(card.status) || stood.is_some();
+            let room = corner_room(&card, moves, runs, &ui);
             let lit = text.opacity(0.08);
             let button = |id: &'static str, icon: Icon, words: &'static str, on_click: OnClick| {
                 let tip = tip(words.into());
@@ -3756,16 +3763,18 @@ impl RenderOnce for AgentCard {
                             time.group_hover(group.clone(), |style| style.opacity(0.0))
                         })
                         .map(|time| {
-                            if !gallops(card.status) {
+                            if !runs {
                                 return time.child(card.time.clone());
                             }
+                            let ink = fg(card::look(Status::Working).color);
+                            let ground = hsla(theme.bg(|t| t.agents_bg), 1.0);
                             let words = div()
                                 .flex()
                                 .justify_end()
-                                .min_w(ui.px(HOOFS_TIME))
+                                .min_w(ui.px(HORSE_TIME))
                                 .child(card.time.clone());
-                            time.gap(ui.px(HOOFS_GAP))
-                                .child(hoofs(age, &ui))
+                            time.gap(ui.px(HORSE_GAP))
+                                .child(horse(ink, ground, stood, &ui))
                                 .child(words)
                         }),
                 )
@@ -4183,50 +4192,38 @@ fn original_look(status: Status, shade: Shade) -> (bool, f32) {
 
 /// Whether a mark has a ring in its status's colour round it (P5-244): an original keeps its own
 /// colours, so the ring says that something is up with it; a silhouette or a letter says it itself.
-/// One at work has its hoofs instead (P5-250).
+/// One at work has its horse instead (P5-250, P5-251).
 fn ringed(original: bool, status: Status) -> bool {
     original && card::lively(status) && !gallops(status)
 }
 
-/// Whether four hoofs gallop before its time: only while it works (P5-250).
+/// Whether a horse gallops before its time: only while it works (P5-250, P5-251).
 fn gallops(status: Status) -> bool {
     status == Status::Working
 }
 
-/// A working agent's four hoofs in `color`, landing one by one to a gallop's beat, all agents' to
-/// the same one (P5-250). They never go faint; with motion reduced they stand still.
-fn hoofs(color: Hsla, ui: &UiFont) -> AnyElement {
-    let (side, fall) = (ui.px(HOOF), ui.scale(HOOF_FALL));
-    let dot = move |down: f32| {
-        div()
-            .relative()
-            .top(px(fall * (down - 0.5)))
-            .flex_shrink_0()
-            .size(side)
-            .rounded_full()
-            .bg(color)
-    };
-    let row = div()
-        .debug_selector(|| "hoofs".into())
-        .flex()
-        .flex_shrink_0()
-        .gap(ui.px(HOOF_GAP));
-    if reduce_motion::on() {
-        return row.children((0..4).map(|_| dot(0.5))).into_any_element();
+/// The horse of an agent at work in `color`, galloping, all agents' in one stride; with motion
+/// reduced it stands. Or since the agent stopped, `stood` so far: standing, then fading (P5-251).
+fn horse(color: Hsla, ground: Hsla, stood: Option<f32>, ui: &UiFont) -> AnyElement {
+    let high = ui.scale(HORSE);
+    if let Some(stood) = stood {
+        let shown = cards_motion::standing(stood);
+        let horse = gallop::horse(None, color, ground, high);
+        return div().opacity(shown).child(horse).into_any_element();
     }
-    row.with_animation(
-        "gallop",
-        Animation::new(motion::GALLOP)
-            .repeat_synced()
-            .with_max_fps(HOOF_FPS),
-        move |row, t| {
-            row.children((0..4).map(|nth| {
-                let down = motion::hoof(nth, t);
-                dot(down).opacity(HOOF_FAINT + (1.0 - HOOF_FAINT) * down)
-            }))
-        },
-    )
-    .into_any_element()
+    if reduce_motion::on() {
+        return gallop::horse(None, color, ground, high).into_any_element();
+    }
+    div()
+        .flex_shrink_0()
+        .with_animation(
+            "gallop",
+            Animation::new(gallop::STRIDE)
+                .repeat_synced()
+                .with_max_fps(HORSE_FPS),
+            move |field, t| field.child(gallop::horse(Some(t), color, ground, high)),
+        )
+        .into_any_element()
 }
 
 /// A row's kind's mark, `side` points: this machine's original, in its own colours with a ring
@@ -4979,12 +4976,12 @@ fn starred(card: &Card) -> bool {
 
 /// The room at a row's right end its time shares with its buttons, `moves` when `⋯` is one of
 /// them; its details open, the arrow has its own after the time.
-fn corner_room(card: &Card, moves: bool, ui: &UiFont) -> f32 {
+fn corner_room(card: &Card, moves: bool, runs: bool, ui: &UiFont) -> f32 {
     let buttons = 1 + usize::from(moves) + usize::from(led(card).is_some());
     let buttons = ARROW_BOX * buttons as f32 + ROW_BUTTONS_GAP * (buttons - 1) as f32;
     let mut time = (TIME_LETTER * card.time.chars().count() as f32).min(TIME_ROOM);
-    if gallops(card.status) {
-        time = time.max(HOOFS_TIME) + HOOFS_GAP + 4.0 * HOOF + 3.0 * HOOF_GAP;
+    if runs {
+        time = time.max(HORSE_TIME) + HORSE_GAP + gallop::width(HORSE);
     }
     if card.expanded {
         time += MARK_GAP + ARROW_BOX;
@@ -5120,9 +5117,9 @@ mod tests {
         }
     }
 
-    /// P5-250: a working agent has hoofs before its time, and no other has.
+    /// P5-250: a working agent has a horse before its time, and no other has.
     #[test]
-    fn only_a_working_agent_has_hoofs() {
+    fn only_a_working_agent_has_a_horse() {
         use Status::*;
         assert!(gallops(Working));
         for status in [
@@ -5133,7 +5130,7 @@ mod tests {
     }
 
     /// P5-244: an original keeps its colours, so a ring says something is up with it; a silhouette
-    /// takes the status's colour itself. One at work has its hoofs, and no ring (P5-250).
+    /// takes the status's colour itself. One at work has its horse, and no ring (P5-250).
     #[test]
     fn only_an_original_with_something_up_has_a_ring() {
         use Status::*;

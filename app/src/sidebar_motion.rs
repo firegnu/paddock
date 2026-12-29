@@ -8,7 +8,7 @@
 //! system's Reduce Motion on, cards only fade in and out: nothing slides or rings. Nothing asks for
 //! frames once all is still.
 use super::*;
-use crate::view::tween::{POP_CURVE, Tween};
+use crate::view::tween::{Curve, POP_CURVE, Tween};
 use gpui::{Bounds, Element, GlobalElementId, InspectorElementId, LayoutId, Point, size};
 use std::{cell::RefCell, collections::HashSet};
 
@@ -22,6 +22,11 @@ const RIPPLE: Duration = Duration::from_millis(600);
 const RIPPLE_WIDTH: f32 = 1.5;
 const RIPPLE_REACH: f32 = 2.2;
 const RIPPLE_OPACITY: f32 = 0.55;
+/// A horse pulling up as its agent stops working (P5-251): it stands for this share of the time,
+/// then fades.
+const PULL_UP: Duration = Duration::from_millis(1200);
+const STANDS: f32 = 0.6;
+const EVEN: Curve = Curve(0.0, 0.0, 1.0, 1.0);
 /// Nearer than this a card has not moved: what is laid out is snapped to the screen's pixels.
 const NEAR: f32 = 0.5;
 
@@ -72,6 +77,8 @@ pub(super) struct CardMotion {
     leaving: Vec<Ghost>,
     /// The rings on their way, with the status each rang for.
     ripples: HashMap<String, (Status, Tween)>,
+    /// The horses standing since their agents stopped working (P5-251).
+    pulling_up: HashMap<String, Tween>,
 }
 
 impl CardMotion {
@@ -124,6 +131,12 @@ impl CardMotion {
                     ring.go(1.0, now, RIPPLE, POP_CURVE);
                     self.ripples.insert(name.clone(), (*status, ring));
                 }
+                let worked = seen.get(name) == Some(&Status::Working);
+                if !still && worked && *status != Status::Working {
+                    let mut stood = Tween::at(0.0);
+                    stood.go(1.0, now, PULL_UP, EVEN);
+                    self.pulling_up.insert(name.clone(), stood);
+                }
             }
             // The cards drawn both times, in the order they were and are.
             let kept = |order: &[String], other: &[String]| -> Vec<String> {
@@ -143,6 +156,12 @@ impl CardMotion {
             .retain(|ghost| ghost.fade.moving(now) && !listed.contains_key(&ghost.card.name));
         self.ripples
             .retain(|name, (status, ring)| ring.moving(now) && listed.get(name) == Some(status));
+        self.pulling_up.retain(|name, stood| {
+            let at_work = listed
+                .get(name)
+                .is_none_or(|status| *status == Status::Working);
+            !still && !at_work && stood.moving(now)
+        });
         let drawn: HashSet<&String> = names.iter().collect();
         self.places.retain(|name, _| drawn.contains(name));
         self.drawn = cards
@@ -179,6 +198,16 @@ impl CardMotion {
             .map(|(_, ring)| ring.value(now))
     }
 
+    /// How far `name`'s horse has stood, 0 to 1, since its agent stopped working and until it is
+    /// gone (P5-251).
+    pub(super) fn pulled_up(&self, name: &str) -> Option<f32> {
+        let now = self.now();
+        self.pulling_up
+            .get(name)
+            .filter(|stood| stood.moving(now))
+            .map(|stood| stood.value(now))
+    }
+
     /// The cards fading out: each, where it was and how far it still shows.
     pub(super) fn leaving(&self) -> Vec<(&Card, Bounds<f32>, f32)> {
         let now = self.now();
@@ -189,11 +218,12 @@ impl CardMotion {
             .collect()
     }
 
-    /// A card comes in or goes, or a ring goes out, at `now`: the list is drawn again next frame.
+    /// A card comes in or goes, a ring goes out or a horse pulls up at `now`: the list is drawn again next frame.
     pub(super) fn fading(&self, now: Instant) -> bool {
         self.entering.values().any(|fade| fade.moving(now))
             || self.leaving.iter().any(|ghost| ghost.fade.moving(now))
             || self.ripples.values().any(|(_, ring)| ring.moving(now))
+            || self.pulling_up.values().any(|stood| stood.moving(now))
     }
 
     /// The list is laid out at `origin` this frame.
@@ -270,6 +300,7 @@ impl Sidebar {
                         grounds,
                         asking: false,
                         ripple: None,
+                        stood: None,
                         width: self.width,
                         options: None,
                     })
@@ -277,6 +308,11 @@ impl Sidebar {
             })
             .collect()
     }
+}
+
+/// How much a horse shows that has `stood` so far, 0 to 1.
+pub(super) fn standing(stood: f32) -> f32 {
+    1.0 - ((stood - STANDS) / (1.0 - STANDS)).clamp(0.0, 1.0)
 }
 
 /// The ring a row's mark `side` points across sends out in `color`, `went` of the way: laid in
@@ -692,12 +728,12 @@ mod tests {
         list.draw(&mut motion, false, stopped + ms(300));
         let half = motion.ripple("p/a").unwrap();
         assert!(close(half, POP_CURVE.at(0.5)), "{half}");
-        // Once: done in 600 ms, and no more frames for it.
+        // Once: done in 600 ms, and no more frames once its horse is gone too (P5-251).
         list.draw(&mut motion, false, stopped + RIPPLE);
         assert_eq!(motion.ripple("p/a"), None);
-        assert!(!motion.fading(stopped + RIPPLE));
         list.draw(&mut motion, false, stopped + ms(2000));
         assert_eq!(motion.ripple("p/a"), None);
+        assert!(!motion.fading(stopped + ms(2000)));
         // Coming to need you rings too; a status changed meanwhile ends it.
         let asks = stopped + ms(3000);
         list.read(&[("p/a", "idle"), ("p/b", "blocked"), ("p/c", "blocked")]);
@@ -712,6 +748,39 @@ mod tests {
         list.draw(&mut motion, false, asks + ms(200));
         assert_eq!(motion.ripple("p/a"), None);
         assert_eq!(motion.ripple("p/b"), None);
+    }
+
+    /// P5-251: whatever an agent stops working for, its horse stands a moment and fades; not as
+    /// first read, not once it works again, and with motion reduced it is gone at once.
+    #[test]
+    fn a_horse_pulls_up_as_its_agent_stops_working() {
+        let start = Instant::now();
+        let mut motion = CardMotion::default();
+        let mut list = List::new();
+        list.read(&[("p/a", "working"), ("p/b", "idle"), ("p/c", "working")]);
+        list.draw(&mut motion, false, start);
+        assert_eq!(motion.pulled_up("p/a"), None);
+        assert_eq!(motion.pulled_up("p/b"), None);
+        let stopped = start + ms(1000);
+        list.read(&[("p/a", "idle"), ("p/b", "blocked"), ("p/c", "blocked")]);
+        list.draw(&mut motion, false, stopped);
+        assert_eq!(motion.pulled_up("p/a"), Some(0.0));
+        assert_eq!(motion.pulled_up("p/b"), None);
+        assert_eq!(motion.pulled_up("p/c"), Some(0.0));
+        list.draw(&mut motion, false, stopped + PULL_UP / 2);
+        let half = motion.pulled_up("p/a").unwrap();
+        assert!(close(half, 0.5), "{half}");
+        assert_eq!([0.0, 0.5, 1.0].map(standing), [1.0, 1.0, 0.0]);
+        // At work again: it gallops, and stands no more.
+        list.read(&[("p/a", "idle"), ("p/b", "blocked"), ("p/c", "working")]);
+        list.draw(&mut motion, false, stopped + PULL_UP / 2);
+        assert_eq!(motion.pulled_up("p/c"), None);
+        list.draw(&mut motion, false, stopped + PULL_UP);
+        assert_eq!(motion.pulled_up("p/a"), None);
+        assert!(!motion.fading(stopped + PULL_UP));
+        list.read(&[("p/a", "idle"), ("p/b", "blocked"), ("p/c", "idle")]);
+        list.draw(&mut motion, true, stopped + ms(5000));
+        assert_eq!(motion.pulled_up("p/c"), None);
     }
 
     #[test]
