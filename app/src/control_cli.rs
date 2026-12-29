@@ -12,6 +12,13 @@ const HELP: &str = "paddock ctl (JSON output)\n\
        [--focus] [--request-id ID]\n\
   browse URL [--focus] [--instance ID] [--request-id ID]\n\
   agent-shell NAME [--instance ID] [--request-id ID]\n\
+  task list | task show ID\n\
+  task new --title TITLE [--file PATH|-] [--priority high|medium|low] [--waits-for ID]\n\
+  task edit ID [--title TITLE] [--file PATH|-] [--priority high|medium|low] [--waits-for ID|none]\n\
+  task start ID | task review ID [--plan PATH] | task done ID\n\
+  task ask ID REASON | task ask ID --clear\n\
+  Private tasks only, in your repository. Use --file - for stdin (64 KiB JSON limit).\n\
+  Task commands accept --instance ID and writes accept --request-id ID.\n\
   request REQUEST --instance ID\n\
   close (--pane PANE|--tab TAB) --instance ID [--request-id ID]\n\
         [--confirmation TOKEN --confirm-shells]\n\n\
@@ -31,6 +38,9 @@ pub fn run(args: Vec<String>) -> i32 {
 }
 fn parse(args: Vec<String>, caller: Caller) -> Result<Message> {
     let verb = args.first().context("missing ctl command")?;
+    if verb == "task" {
+        return task::parse(&args[1..], caller);
+    }
     let mut values = BTreeMap::new();
     let mut command = Vec::new();
     let mut request = None;
@@ -240,6 +250,9 @@ fn execute(args: Vec<String>) -> Result<Value> {
             instance = caller.paddock_instance.clone();
         } else {
             let mut found = instances(caller)?;
+            if found.is_empty() && matches!(message.operation, Operation::Task { .. }) {
+                return Ok(error("instance_unavailable", "paddock is not running"));
+            }
             if found.len() > 1 && (caller.name.is_some() || caller.corral_instance.is_some()) {
                 for item in &mut found {
                     let inspect = Message {

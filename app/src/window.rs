@@ -3013,9 +3013,9 @@ impl PaddockWindow {
         cx: &mut Context<Self>,
     ) {
         let (theme, mono) = (self.theme.clone(), mono_font(&self.template));
-        let tasks = self.kanban.read(cx).tasks();
+        let board = self.kanban.clone();
         let panel =
-            cx.new(|cx| TaskDialog::new(repo, private, edit, tasks, theme, mono, window, cx));
+            cx.new(|cx| TaskDialog::new(repo, private, edit, board, theme, mono, window, cx));
         cx.subscribe_in(
             &panel,
             window,

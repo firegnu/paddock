@@ -183,6 +183,9 @@ impl PaddockWindow {
         let request = message.request_id.clone().unwrap_or_default();
         let relative = |this: &Self, anchor: PaneId| json!({"pane": anchor, "revision": this.workspace.revision(anchor)});
         match plan {
+            Plan::Task { repo, task } => self
+                .kanban
+                .update(cx, |view, cx| view.task_command(&repo, &task, cx)),
             Plan::ReplaceShell { .. } => {
                 unreachable!("Agent shell requests first refresh corral ls")
             }

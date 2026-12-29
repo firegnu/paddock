@@ -449,7 +449,7 @@ const PRIVATE: [PrivateTask; 7] = [
     (
         "OR-3",
         "Show who edited a block last",
-        "",
+        "待用户：Show the full name or initials?\n",
         "- 写上最后是谁改的\n",
         Some(("in_progress", None)),
     ),

@@ -14,10 +14,13 @@ use std::{
 mod files;
 
 const BODY: &str = include_str!("../resources/skills/paddock/SKILL.md");
+const TASKS: &str = include_str!("../resources/skills/paddock-tasks/SKILL.md");
 const MARKER: &str = "<!-- paddock-skill:";
 
 #[derive(Default)]
 struct Options {
+    /// The CLI installs both. Settings confirms only its original file list.
+    include_tasks: bool,
     remove: bool,
     dry: bool,
     yes: bool,
@@ -58,6 +61,7 @@ fn execute(args: Vec<String>) -> Result<Value> {
         );
     }
     let mut options = Options {
+        include_tasks: true,
         claude_dir: claude_dir(),
         ..Default::default()
     };
@@ -74,7 +78,12 @@ fn execute(args: Vec<String>) -> Result<Value> {
     let home = PathBuf::from(std::env::var_os("HOME").context("HOME is not set")?);
     run_at(&home, &options, |plan| {
         eprintln!("paddock install-skills: {}", plan["action"]);
-        for item in plan["items"].as_array().unwrap() {
+        for item in plan["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .chain(plan["task_items"].as_array().unwrap())
+        {
             eprintln!(
                 "  [{}] {}",
                 item["status"].as_str().unwrap(),
@@ -108,7 +117,7 @@ fn linked(path: &Path, home: &Path) -> Result<bool> {
     }
     Ok(false)
 }
-fn status(path: &Path, home: &Path, remove: bool) -> Result<&'static str> {
+fn status(path: &Path, home: &Path, remove: bool, body: &str) -> Result<&'static str> {
     if linked(path, home)? {
         return Ok("foreign");
     }
@@ -131,7 +140,7 @@ fn status(path: &Path, home: &Path, remove: bool) -> Result<&'static str> {
             "foreign"
         })
     } else {
-        Ok(if current == BODY {
+        Ok(if current == body {
             "same"
         } else if current.contains(MARKER) {
             "overwrite"
@@ -158,7 +167,7 @@ fn places(home: &Path, options: &Options) -> Vec<(&'static str, PathBuf, PathBuf
         } else {
             base.clone()
         };
-        (target, root, base.join("skills/paddock/SKILL.md"))
+        (target, root, base.join("skills"))
     })
     .collect()
 }
@@ -180,31 +189,37 @@ fn run_at_with(
         "HOME must be an existing absolute directory"
     );
     let mut items = Vec::new();
+    let mut task_items = Vec::new();
     let mut warnings = Vec::new();
-    let mut snapshots = Vec::new();
-    for (agent, root, path) in places(home, options) {
-        snapshots.push((files::Snapshot::capture(&root, &path)?, root.clone()));
-        let state = status(&path, &root, options.remove)?;
-        if state == "foreign" {
-            warnings.push(format!(
-                "{} is not an owned regular skill file; left in place",
-                path.display()
-            ));
+    let mut todo = Vec::new();
+    for (agent, root, dir) in places(home, options) {
+        for (name, body, list) in [
+            ("paddock", BODY, &mut items),
+            ("paddock-tasks", TASKS, &mut task_items),
+        ] {
+            if name == "paddock-tasks" && !options.include_tasks {
+                continue;
+            }
+            let path = dir.join(name).join("SKILL.md");
+            let snapshot = files::Snapshot::capture(&root, &path)?;
+            let state = status(&path, &root, options.remove, body)?;
+            if state == "foreign" {
+                warnings.push(format!(
+                    "{} is not an owned regular skill file; left in place",
+                    path.display()
+                ));
+            }
+            list.push(json!({"agent":agent,"path":path,"status":state}));
+            if matches!(state, "create" | "overwrite" | "remove") {
+                todo.push((path, root.clone(), state, snapshot, body));
+            }
         }
-        items.push(json!({"agent":agent,"path":path,"status":state}));
     }
     let mut result = json!({"ok":true,"action":if options.remove {"remove"} else {"install"},
         "dry_run":options.dry,"written":false,"items":items,"warnings":warnings});
-    let todo: Vec<_> = items
-        .iter()
-        .zip(&snapshots)
-        .filter(|(i, _)| {
-            matches!(
-                i["status"].as_str(),
-                Some("create" | "overwrite" | "remove")
-            )
-        })
-        .collect();
+    if options.include_tasks {
+        result["task_items"] = json!(task_items);
+    }
     if options.dry || todo.is_empty() {
         return Ok(result);
     }
@@ -213,14 +228,21 @@ fn run_at_with(
         result["error"] = json!({"code":"confirmation_required","message":"nothing written; confirm interactively or pass --yes"});
         return Ok(result);
     }
-    for (item, (snapshot, root)) in todo {
-        let path = PathBuf::from(item["path"].as_str().unwrap());
+    let mut created = files::Snapshot::default();
+    for (path, root, state, snapshot, body) in todo {
         anyhow::ensure!(
-            status(&path, root, options.remove)? == item["status"].as_str().unwrap(),
+            status(&path, &root, options.remove, body)? == state,
             "skill changed after planning; rerun install-skills"
         );
-        files::apply(root, &path, snapshot, options.remove, &mut before_publish)
-            .with_context(|| format!("refused skill change: {}", path.display()))?;
+        files::apply(
+            &root,
+            &path,
+            snapshot,
+            &mut created,
+            (!options.remove).then_some(body),
+            &mut before_publish,
+        )
+        .with_context(|| format!("refused skill change: {}", path.display()))?;
     }
     result["written"] = json!(true);
     Ok(result)
