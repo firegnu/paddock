@@ -1279,6 +1279,6 @@ paddock 与 Saddle 在代码上完全分开：用到的 Saddle 代码迁入 padd
   - 做法：单独一层（`kanban_private.rs`），自己拼出一份 `Board` 交给现有的看板和 Loop 用；从 git 认进度的代码没动。
 - **主控在本机读写私人任务（P5-254）**（用户 12-29：“这个私人任务除了不提交，应该是和现在的kanban功能对齐的”“我一般很少用loop，所以我觉得agent点没问题”“任务编号，我觉得也要自动做好，不管是agent建立还是我点击new task来建立”）：
   - `paddock ctl task` 走正在运行的 paddock 和现有的请求编号去重。用调用者的本机身份核对所在仓库，worktree 归主工作区，不能指定别的仓库。没有选择时请用户先选，Shared in Git 指回 `docs/任务/`，都不写。
-  - `list` 看卡片、优先级、依赖、等用户的原因和 Loop，`show` 再看正文。`new` 直接排进 Queued，`edit` 只改 Queued，两者都能从文件或标准输入读正文。弹框和命令共用编号，第一件取仓库名各词首字母（一个词取前两字母，取不到用 T），后续接着最大编号排，保留补零。弹框焦点在标题上，编号可改。
+  - `list` 看卡片、优先级、依赖、等用户的原因和 Loop，`show` 再看正文。`new` 直接排进 Queued，`edit` 只改 Queued，两者都能从文件或标准输入读正文。弹框和命令共用编号，第一件取仓库名各词首字母（一个词取前两字母，取不到用 T），后续接着最大编号排，保留补零。弹框焦点在标题上，编号可改。文件开头写明谁建的：命令建的写核对过的 agent 名字（`global-mesh/main 新建。`），shell 里没有名字的写 `用命令新建。`，弹框建的照旧（P5-255）。
   - `start` 只标 In progress。`ask` 写 `待用户：`，卡上显示 Needs you 和原因，`ask --clear` 或用户点 Clear 清掉。`review [--plan 路径]` 进 To review，照旧也认回复里的 `Plan:` 和 `DONE 编号`。用户在对话中明确认可后主控才能运行 `done`，和点 Done 一样推进 Loop。
   - `paddock install-skills` 另装 `paddock-tasks`，教主控先查重、按对话写清内容、按用户认可报进度。只有用户能点 Start 送话、管 Loop、删除或 Drop。Queued 上保留 Delete task，Drop task 记原因、进 Done 标 Dropped。都不提交。

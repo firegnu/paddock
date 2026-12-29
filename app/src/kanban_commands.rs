@@ -102,11 +102,15 @@ impl Private {
                 task["body"] = json!(&text[details_at(&text)..]);
                 return Ok(json!({"ok":true,"task":task}));
             }
-            TaskCommand::New { changes } => {
+            TaskCommand::New { changes, by } => {
                 let id = next_id(&tasks.name, tasks.tasks.iter().map(|t| t.id.as_str()));
                 let fields = changes.apply(Fields::default(), &tasks, &id)?;
                 let (y, m, d) = activity::date(activity::today());
-                create(folder, &id, &fields, &format!("{y:04}-{m:02}-{d:02}"))
+                let by = match by {
+                    Some(name) => format!("{name} 新建。"),
+                    None => "用命令新建。".to_owned(),
+                };
+                create_by(folder, &id, &fields, &format!("{y:04}-{m:02}-{d:02}"), &by)
                     .map_err(anyhow::Error::msg)?;
                 return Ok(complete(&id));
             }
