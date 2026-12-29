@@ -194,10 +194,16 @@ const ORIGINAL_SHADES: [f32; 3] = [0.7, 0.7, 0.42];
 const ORIGINAL_RADIUS: f32 = 0.26;
 const RING_GAP: f32 = 1.5;
 const RING: f32 = 1.5;
-/// How faint a working agent's mark, or the ring round it, goes as it breathes, and how often that
-/// is drawn.
-const BREATH_FAINT: f32 = 0.35;
-const BREATH_FPS: f32 = 15.0;
+/// A working agent's hoofs before its time (P5-250): each one's side, the room between them and
+/// after them, how far they fall as they land, how faint they go off the ground, and how often
+/// that is drawn. A time of two digits has its room, so they stand in one column.
+const HOOF: f32 = 4.0;
+const HOOF_GAP: f32 = 3.0;
+const HOOFS_GAP: f32 = 8.0;
+const HOOF_FALL: f32 = 2.5;
+const HOOF_FAINT: f32 = 0.5;
+const HOOF_FPS: f32 = 20.0;
+const HOOFS_TIME: f32 = 23.0;
 /// After a title: a controller's crown, and the star of the workspace the row stands for.
 const ROW_CROWN: f32 = 11.0;
 const ROW_CROWN_SHADE: f32 = 0.8;
@@ -3749,7 +3755,19 @@ impl RenderOnce for AgentCard {
                         .when(covered && !menu_open, |time| {
                             time.group_hover(group.clone(), |style| style.opacity(0.0))
                         })
-                        .child(card.time.clone()),
+                        .map(|time| {
+                            if !gallops(card.status) {
+                                return time.child(card.time.clone());
+                            }
+                            let words = div()
+                                .flex()
+                                .justify_end()
+                                .min_w(ui.px(HOOFS_TIME))
+                                .child(card.time.clone());
+                            time.gap(ui.px(HOOFS_GAP))
+                                .child(hoofs(age, &ui))
+                                .child(words)
+                        }),
                 )
                 .child(
                     div()
@@ -4164,16 +4182,58 @@ fn original_look(status: Status, shade: Shade) -> (bool, f32) {
 }
 
 /// Whether a mark has a ring in its status's colour round it (P5-244): an original keeps its own
-/// colours, so the ring says that something is going on; a silhouette or a letter says it itself.
+/// colours, so the ring says that something is up with it; a silhouette or a letter says it itself.
+/// One at work has its hoofs instead (P5-250).
 fn ringed(original: bool, status: Status) -> bool {
-    original && card::lively(status)
+    original && card::lively(status) && !gallops(status)
+}
+
+/// Whether four hoofs gallop before its time: only while it works (P5-250).
+fn gallops(status: Status) -> bool {
+    status == Status::Working
+}
+
+/// A working agent's four hoofs in `color`, landing one by one to a gallop's beat, all agents' to
+/// the same one (P5-250). They never go faint; with motion reduced they stand still.
+fn hoofs(color: Hsla, ui: &UiFont) -> AnyElement {
+    let (side, fall) = (ui.px(HOOF), ui.scale(HOOF_FALL));
+    let dot = move |down: f32| {
+        div()
+            .relative()
+            .top(px(fall * (down - 0.5)))
+            .flex_shrink_0()
+            .size(side)
+            .rounded_full()
+            .bg(color)
+    };
+    let row = div()
+        .debug_selector(|| "hoofs".into())
+        .flex()
+        .flex_shrink_0()
+        .gap(ui.px(HOOF_GAP));
+    if reduce_motion::on() {
+        return row.children((0..4).map(|_| dot(0.5))).into_any_element();
+    }
+    row.with_animation(
+        "gallop",
+        Animation::new(motion::GALLOP)
+            .repeat_synced()
+            .with_max_fps(HOOF_FPS),
+        move |row, t| {
+            row.children((0..4).map(|nth| {
+                let down = motion::hoof(nth, t);
+                dot(down).opacity(HOOF_FAINT + (1.0 - HOOF_FAINT) * down)
+            }))
+        },
+    )
+    .into_any_element()
 }
 
 /// A row's kind's mark, `side` points: this machine's original, in its own colours with a ring
-/// round it while something is going on (P5-244), else grey (P5-245); without one the silhouette in
+/// round it while something is up with it (P5-244), else grey (P5-245); without one the silhouette in
 /// one colour, or the name's letter for a kind without that either, in its status's colour while
-/// something is going on, else a share of the text's (P5-243). The ring, or what has none, breathes while its
-/// agent works. A folded stack has them smaller.
+/// something is going on, else a share of the text's (P5-243). A folded stack has
+/// them smaller.
 fn mark(
     theme: &Theme,
     ui: &UiFont,
@@ -4219,31 +4279,14 @@ fn mark(
         .items_center()
         .justify_center()
         .child(drawn);
-    let breathe = |part: Div| {
-        if status != Status::Working || reduce_motion::on() {
-            return part.into_any_element();
-        }
-        part.with_animation(
-            "breath",
-            Animation::new(motion::GLOW)
-                .repeat_synced()
-                .with_max_fps(BREATH_FPS),
-            |part, t| part.opacity(1.0 - (1.0 - BREATH_FAINT) * motion::glow(t)),
-        )
-        .into_any_element()
-    };
-    if original.is_none() {
-        return breathe(mark);
-    }
-    let ring = ringed(true, status).then(|| {
+    let ring = ringed(original.is_some(), status).then(|| {
         let out = RING_GAP + RING;
-        let ring = div()
+        div()
             .absolute()
             .inset(ui.px(-out))
             .rounded(ui.px(side * ORIGINAL_RADIUS + out))
             .border(ui.px(RING))
-            .border_color(color);
-        breathe(ring)
+            .border_color(color)
     });
     mark.children(ring).into_any_element()
 }
@@ -4940,6 +4983,9 @@ fn corner_room(card: &Card, moves: bool, ui: &UiFont) -> f32 {
     let buttons = 1 + usize::from(moves) + usize::from(led(card).is_some());
     let buttons = ARROW_BOX * buttons as f32 + ROW_BUTTONS_GAP * (buttons - 1) as f32;
     let mut time = (TIME_LETTER * card.time.chars().count() as f32).min(TIME_ROOM);
+    if gallops(card.status) {
+        time = time.max(HOOFS_TIME) + HOOFS_GAP + 4.0 * HOOF + 3.0 * HOOF_GAP;
+    }
     if card.expanded {
         time += MARK_GAP + ARROW_BOX;
     }
@@ -5074,16 +5120,28 @@ mod tests {
         }
     }
 
-    /// P5-244: an original keeps its colours, so a ring says something is going on; a silhouette
-    /// takes the status's colour itself.
+    /// P5-250: a working agent has hoofs before its time, and no other has.
     #[test]
-    fn only_an_original_with_something_going_on_has_a_ring() {
+    fn only_a_working_agent_has_hoofs() {
         use Status::*;
-        for status in [Working, Waiting, Error, Failed, Stalled, Starting, Exited] {
+        assert!(gallops(Working));
+        for status in [
+            Waiting, Error, Failed, Stalled, Starting, Exited, Idle, Paused, Unknown,
+        ] {
+            assert!(!gallops(status), "{status:?}");
+        }
+    }
+
+    /// P5-244: an original keeps its colours, so a ring says something is up with it; a silhouette
+    /// takes the status's colour itself. One at work has its hoofs, and no ring (P5-250).
+    #[test]
+    fn only_an_original_with_something_up_has_a_ring() {
+        use Status::*;
+        for status in [Waiting, Error, Failed, Stalled, Starting, Exited] {
             assert!(ringed(true, status), "{status:?}");
             assert!(!ringed(false, status), "{status:?}");
         }
-        for status in [Idle, Paused, Unknown] {
+        for status in [Working, Idle, Paused, Unknown] {
             assert!(!ringed(true, status), "{status:?}");
         }
     }
