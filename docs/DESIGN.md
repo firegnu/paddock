@@ -1159,6 +1159,7 @@ paddock 与 Saddle 在代码上完全分开：用到的 Saddle 代码迁入 padd
   - 送话：用 Loop 的送法（`kanban_loop::deliver`，不加 `--force`），只送给这个仓库唯一的主控。
     - 送回：`<编号> 看过图，要改（第 <轮次> 轮）：1. <图名>：<写的字>；2. …。圈好的图在 <目录>。— paddock look`。编号和图上的一样；圈了没写字的写 `（只画了圈）`；没圈直接写的不带图名；一个圈都没有时不写“圈好的图在”那句。
     - 同意：`<编号> 看过图，可以：照你的规矩合并、收尾。— paddock look`。
+    - 答完，窗口等到送到才关；一下就送到的，看着和点完就关一样。没能马上送到的（P5-249，用户 12-29 点了 `Looks good` 后：“我点击了looks good，但是明显你没收到消息”）：原来放按钮的地方换成 `Saved. Your controller gets it as soon as it's free.`，写过的字只能看，送到了自己关。先关掉也照样送，看板这件活的卡片写 `Answer waiting for the controller`，送到就没了。用户已经答完，所以不算“等你的”。
     - 主控正忙或用户正在它窗格里打字：30 秒后再送。没有主控、有好几个主控：在“等你的”里写明，有了唯一的主控就自己送，也可以点开 Retry。别的失败只等 Retry。
     - 还没送到的记在 `$XDG_STATE_HOME/paddock/look-sends.json`，重开后接着送。送到一半 paddock 退出了，说不准送没送到，不自己重送，写明后等 Retry。图又换了一轮、目录删了，就不再送。
   - 截图的办法（只给开发用）：`app/examples/shot.rs` 用 GPUI `test-support` 的 `HeadlessAppContext` 把窗口画成 PNG，不开窗口，数据全是编的，自带临时的主目录、仓库和假 `corral`。用法见 `shot --help`。给一个图目录（`--look`）时，等它被找到才画，等不到就报错。

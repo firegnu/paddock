@@ -164,6 +164,8 @@ pub struct Frame {
     pub corral: String,
     /// The tasks with pictures to look at: their repository, id and folder (P5-221).
     pub looks: Vec<(PathBuf, String, PathBuf)>,
+    /// Those whose answer their controller could not take yet: their repository and id (P5-249).
+    pub queued_answers: Vec<(PathBuf, String)>,
 }
 
 /// What the tab asks of the window.
@@ -326,6 +328,8 @@ pub struct KanbanView {
     corral: String,
     /// The tasks with pictures to look at, as the window gives them.
     looks: Vec<(PathBuf, String, PathBuf)>,
+    /// Those whose answer waits for the controller, too.
+    queued_answers: Vec<(PathBuf, String)>,
     /// Every repository's Loop, as kept.
     loops: Loops,
     /// When the tab was made: no loop is read for before [`LOOP_EVERY`] after.
@@ -433,6 +437,7 @@ impl KanbanView {
             reason: None,
             corral: "corral".into(),
             looks: Vec::new(),
+            queued_answers: Vec::new(),
             loops: Loops::load(kanban_loop::kept_path()),
             began: Instant::now(),
             loop_reads: HashMap::new(),
@@ -483,6 +488,10 @@ impl KanbanView {
             changed = true;
         }
         self.corral = frame.corral;
+        if frame.queued_answers != self.queued_answers {
+            self.queued_answers = frame.queued_answers;
+            changed = true;
+        }
         if frame.agents != self.agents || frame.looks != self.looks {
             self.agents = frame.agents;
             self.looks = frame.looks;
@@ -3207,13 +3216,18 @@ impl KanbanView {
                 .then(|| self.footer(card, place, hovered, under, ring, fit, ui, cx))
                 .flatten()
                 .map(IntoElement::into_any_element);
-            agent.into_iter().chain(now.rows).collect()
+            let answer = self.queued_answer(card, ui);
+            let answer = answer.map(IntoElement::into_any_element);
+            answer.into_iter().chain(agent).chain(now.rows).collect()
         } else {
             [
                 self.waits(card, under, fit, ui)
                     .filter(|_| !compact)
                     .map(IntoElement::into_any_element),
                 self.asks(card, under, fit, ui, cx)
+                    .filter(|_| !compact)
+                    .map(IntoElement::into_any_element),
+                self.queued_answer(card, ui)
                     .filter(|_| !compact)
                     .map(IntoElement::into_any_element),
                 self.footer(card, place, hovered, under, ring, fit, ui, cx)
@@ -3624,6 +3638,21 @@ impl KanbanView {
                 .text_color(c.muted)
                 .child(footer_icon::sized(Icon::Link, c.dim, ui.scale(LINK)))
                 .child(words),
+        )
+    }
+
+    /// Under the title of a task whose pictures the user has answered, while the controller cannot
+    /// take the answer (P5-249).
+    fn queued_answer(&self, card: &Card, ui: &UiFont) -> Option<Div> {
+        let repo = &self.board.as_ref()?.repo;
+        let mut queued = self.queued_answers.iter();
+        queued.find(|(its, id)| its == repo && *id == card.id)?;
+        Some(
+            div()
+                .truncate()
+                .text_size(ui.px(UNDER_SIZE))
+                .text_color(self.colors.muted)
+                .child("Answer waiting for the controller"),
         )
     }
 

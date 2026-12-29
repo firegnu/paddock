@@ -417,6 +417,16 @@ pub struct Send {
     /// Not before then: the controller was busy.
     #[serde(skip)]
     after: Option<Instant>,
+    /// It was turned away once: it waits while it is tried again, too.
+    #[serde(skip)]
+    late: bool,
+}
+
+impl Send {
+    /// It could not go at once, and goes by itself.
+    pub fn queued(&self) -> bool {
+        self.going == Going::Waiting || (self.going == Going::Trying && self.late)
+    }
 }
 
 /// Where they are kept, beside the layout: `$XDG_STATE_HOME/paddock/look-sends.json`.
@@ -465,6 +475,7 @@ impl Sends {
             words,
             going: Going::Waiting,
             after: None,
+            late: false,
         });
         // Not kept, they still go while paddock runs.
         let _ = self.save();
@@ -520,6 +531,7 @@ impl Sends {
             Delivery::Later(_) => {
                 self.all[at].going = Going::Waiting;
                 self.all[at].after = Some(now + retry);
+                self.all[at].late = true;
             }
             Delivery::Failed(why) => self.all[at].going = Going::Failed(why),
         }
