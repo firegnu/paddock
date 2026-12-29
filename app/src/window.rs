@@ -2986,27 +2986,36 @@ impl PaddockWindow {
                 self.sync_inbox(window, cx);
                 cx.notify();
             }
-            KanbanEvent::NewTask { repo } => self.open_new_task(repo.clone(), None, window, cx),
-            KanbanEvent::EditTask { repo, file, draft } => {
+            KanbanEvent::NewTask { repo, private } => {
+                self.open_new_task(repo.clone(), private.clone(), None, window, cx)
+            }
+            KanbanEvent::EditTask {
+                repo,
+                private,
+                file,
+                draft,
+            } => {
                 let edit = Some((file.clone(), *draft));
-                self.open_new_task(repo.clone(), edit, window, cx);
+                self.open_new_task(repo.clone(), private.clone(), edit, window, cx);
             }
         }
     }
 
     /// The task dialog over the dimmed window: a new task, or the task file `edit` names (and
-    /// whether it is a draft), offering the board's tasks to wait for. Once it has written, the
-    /// board is read again.
+    /// whether it is a draft), offering the board's tasks to wait for; a private one's in its
+    /// folder (P5-253). Once it has written, the board is read again.
     fn open_new_task(
         &mut self,
         repo: PathBuf,
+        private: Option<PathBuf>,
         edit: Option<(String, bool)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let (theme, mono) = (self.theme.clone(), mono_font(&self.template));
         let tasks = self.kanban.read(cx).tasks();
-        let panel = cx.new(|cx| TaskDialog::new(repo, edit, tasks, theme, mono, window, cx));
+        let panel =
+            cx.new(|cx| TaskDialog::new(repo, private, edit, tasks, theme, mono, window, cx));
         cx.subscribe_in(
             &panel,
             window,
@@ -8032,6 +8041,7 @@ impl Render for PaddockWindow {
             theme: self.theme.clone(),
             mono: mono_font(&self.template),
             agents: self.local_sidebar().read(cx).seen(),
+            said: self.local_sidebar().read(cx).said(),
             corral: self.template.corral.clone(),
             looks: self.looks.ids(),
             queued_answers: self.looks.queued(),

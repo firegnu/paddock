@@ -58,7 +58,7 @@ pub fn nudge_words(id: &str) -> String {
 }
 
 /// How what the loop says ends, so that it is seen to be the loop's.
-const SIGNED: &str = "— paddock loop";
+pub(crate) const SIGNED: &str = "— paddock loop";
 
 /// One repository's loop, as kept.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -271,6 +271,9 @@ pub enum Stand {
         file: String,
         to: String,
     },
+    /// The task the controller says is done, until the user marks it so: a private one
+    /// (`kanban_private`, P5-253).
+    ToMark { id: String },
     /// Nothing in it can start yet.
     Blocked,
 }
@@ -285,6 +288,7 @@ impl Stand {
                 | Stand::Failed { .. }
                 | Stand::Asks { .. }
                 | Stand::Stuck { .. }
+                | Stand::ToMark { .. }
         )
     }
 
@@ -324,6 +328,7 @@ impl Stand {
                 format!("Waiting: controller busy, sending {id} again shortly")
             }
             Stand::Sending { id } | Stand::Send { id, .. } => format!("Sending {id}\u{2026}"),
+            Stand::ToMark { id } => format!("Waiting for you to mark {id} done"),
             Stand::Blocked => "Waiting: nothing in the loop can start yet".into(),
         }
     }
@@ -393,6 +398,7 @@ pub fn face(stand: &Stand, sent: Option<bool>, next: usize, timing: &Timing) -> 
             "Needs you \u{b7} not wrapped up, controller idle {}m",
             (timing.stuck / 60.0).round()
         )),
+        (Stand::ToMark { .. }, Some(_)) => says("Waiting for you to mark it done".to_owned()),
         (Stand::Failed { nudge: true, .. }, Some(_))
         | (Stand::NoController | Stand::Controllers(_), Some(_)) => says(stand.words(next, timing)),
         _ => Top::Line {

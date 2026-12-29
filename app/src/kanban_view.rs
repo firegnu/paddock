@@ -12,7 +12,9 @@
 //! Trash, and a queued task dropped, with the wrap-up commit that says so, a draft's task file
 //! committed before it (P5-86). Over Queued, the Loop (P5-106): queued tasks put in it are handed
 //! to the repository's controller one after another with `corral send`, read for in the background
-//! whichever repository the tab shows, or none (`kanban_loop`).
+//! whichever repository the tab shows, or none (`kanban_loop`). A repository without task files
+//! asks once who its tasks are for; private ones are kept outside it, and have a board of four
+//! groups and buttons of their own (`kanban_private`, P5-253).
 use crate::{
     activity,
     agents::Status,
@@ -23,6 +25,7 @@ use crate::{
     inbox,
     kanban::{self, Board, Cache, Card, Column, Doer, Priority, Read, Seen, Tone},
     kanban_loop::{self, Delivery, Doing, Loop, Loops, Stand, Timing, Top},
+    kanban_private::{self, Choice, Found, Private, Said, Tasks},
     kanban_repos::{self, Looking, Row},
     kind_icon, markdown, markdown_view, menu, popover, raised,
     right_panel::Tip,
@@ -160,6 +163,8 @@ pub struct Frame {
     pub mono: Font,
     /// The agents as the left sidebar lists them.
     pub agents: Vec<Seen>,
+    /// What the controllers last said of private tasks (P5-253).
+    pub said: Vec<Said>,
     /// The `corral` command, which the Loop hands tasks over with.
     pub corral: String,
     /// The tasks with pictures to look at: their repository, id and folder (P5-221).
@@ -176,12 +181,17 @@ pub enum KanbanEvent {
     GoTo(String),
     /// Bring this agent's pane to the front and show its changes.
     Changes(String),
-    /// Open the task dialog for a new task in the main worktree `repo`.
-    NewTask { repo: PathBuf },
+    /// Open the task dialog for a new task in the main worktree `repo`; a private one in the
+    /// folder `private`.
+    NewTask {
+        repo: PathBuf,
+        private: Option<PathBuf>,
+    },
     /// Open the task dialog on the task file `file` in the main worktree `repo`'s `docs/任务/`, a
-    /// draft or on main.
+    /// draft or on main; or in the folder `private`.
     EditTask {
         repo: PathBuf,
+        private: Option<PathBuf>,
         file: String,
         draft: bool,
     },
@@ -196,7 +206,7 @@ impl EventEmitter<KanbanEvent> for KanbanView {}
 struct Pending {
     cwd: String,
     cancel: Arc<AtomicBool>,
-    out: Arc<Mutex<Option<Read>>>,
+    out: Arc<Mutex<Option<Found>>>,
 }
 
 /// Where a card's Clear, a change of its priority, its draft's deletion or its task's dropping
@@ -299,7 +309,7 @@ pub struct KanbanView {
     /// Queued's Needs-you group opened, only until the window closes.
     asks_open: bool,
     /// The latest read, for whichever directory it was.
-    read: Option<Read>,
+    read: Option<Found>,
     /// What is drawn from it with the agents, kept to tell when it changes.
     board: Option<Board>,
     pending: Option<Pending>,
@@ -322,6 +332,8 @@ pub struct KanbanView {
     queues: HashMap<String, Clearing>,
     /// Queued tasks being moved back to drafts, by task file.
     moves: HashMap<String, Clearing>,
+    /// The private tasks being handed to the controller by Start, by task file.
+    starts: HashMap<String, Clearing>,
     /// The field for why, while a card is asked whether to drop it.
     reason: Option<Reason>,
     /// The `corral` command, as the window gives it.
@@ -330,6 +342,10 @@ pub struct KanbanView {
     looks: Vec<(PathBuf, String, PathBuf)>,
     /// Those whose answer waits for the controller, too.
     queued_answers: Vec<(PathBuf, String)>,
+    /// Whose tasks are private, and how far those are.
+    private: Private,
+    /// What the controllers last said of them, as the window gives it.
+    said: Vec<Said>,
     /// Every repository's Loop, as kept.
     loops: Loops,
     /// When the tab was made: no loop is read for before [`LOOP_EVERY`] after.
@@ -349,7 +365,7 @@ pub struct KanbanView {
 }
 
 /// A read on its way: what stops it, and where it puts what it read.
-type LoopPending = (Arc<AtomicBool>, Arc<Mutex<Option<Read>>>);
+type LoopPending = (Arc<AtomicBool>, Arc<Mutex<Option<Found>>>);
 
 /// A repository read for its loop: the read on its way, and when the last came back.
 #[derive(Default)]
@@ -434,10 +450,13 @@ impl KanbanView {
             drops: HashMap::new(),
             queues: HashMap::new(),
             moves: HashMap::new(),
+            starts: HashMap::new(),
             reason: None,
             corral: "corral".into(),
             looks: Vec::new(),
             queued_answers: Vec::new(),
+            private: Private::load(kanban_private::kept_path()),
+            said: Vec::new(),
             loops: Loops::load(kanban_loop::kept_path()),
             began: Instant::now(),
             loop_reads: HashMap::new(),
@@ -492,9 +511,14 @@ impl KanbanView {
             self.queued_answers = frame.queued_answers;
             changed = true;
         }
-        if frame.agents != self.agents || frame.looks != self.looks {
+        if frame.agents != self.agents || frame.said != self.said || frame.looks != self.looks {
             self.agents = frame.agents;
+            self.said = frame.said;
             self.looks = frame.looks;
+            // Whether the plans now named are there, and the loops, at once.
+            for repo in self.private.hear(&self.agents, &self.said, now()) {
+                self.kick(&repo);
+            }
             // The open menu lists their repositories.
             changed |= self.rebuild() || self.menu.is_some();
         }
@@ -530,6 +554,57 @@ impl KanbanView {
             self.board = None;
         }
         cx.notify();
+    }
+
+    /// Who `repo`'s tasks are for, as picked on the board or in the menu: read anew, its loop,
+    /// over the other tasks, emptied. Not when they cannot be changed as last read.
+    fn choose_tasks(
+        &mut self,
+        repo: &Path,
+        to: Choice,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let found = self.read.as_ref();
+        if found.is_none_or(|found| {
+            found.repo() != Some(repo) || self.private.fixed(found, to).is_some()
+        }) {
+            return;
+        }
+        self.close_menu(window, cx);
+        if self.private.choice(repo) == Some(to) {
+            return;
+        }
+        self.private.choose(repo, to);
+        self.loops.put(repo, Loop::default());
+        self.read_again();
+        self.read = None;
+        self.board = None;
+        cx.notify();
+    }
+
+    /// The private tasks the board shows; `None` when its repository's are in Git.
+    fn private_tasks(&self) -> Option<&Tasks> {
+        match &self.read {
+            Some(Found::Private(tasks)) => Some(tasks),
+            _ => None,
+        }
+    }
+
+    /// The folder the board's task files are in.
+    fn folder(&self) -> Option<PathBuf> {
+        let board = self.board.as_ref()?;
+        Some(match self.private_tasks() {
+            Some(tasks) => tasks.folder.clone(),
+            None => board.repo.join(kanban::TASKS),
+        })
+    }
+
+    /// The groups the board has: a private one has no Merged.
+    fn groups(&self) -> impl Iterator<Item = Column> + use<> {
+        let private = self.private_tasks().is_some();
+        let all = Column::ALL.into_iter();
+        all.filter(move |column| !private || *column != Column::Merged)
     }
 
     /// The focused pane's repository, once read.
@@ -700,7 +775,7 @@ impl KanbanView {
                 }
                 // A failed round keeps what is shown, unless there is nothing yet.
                 let current = self.cwd.as_ref().and_then(Option::as_ref) == Some(&cwd);
-                if current && (read != Read::Failed || self.read.is_none()) && self.accept(read) {
+                if current && (!read.failed() || self.read.is_none()) && self.accept(read) {
                     cx.notify();
                 }
             }
@@ -727,10 +802,11 @@ impl KanbanView {
         let out = Arc::new(Mutex::new(None));
         let (stop, put, cache, dir) =
             (cancel.clone(), out.clone(), self.cache.clone(), cwd.clone());
+        let places = self.private.places();
         let started = thread::Builder::new()
             .name("paddock-kanban".into())
             .spawn(move || {
-                let read = kanban::read("git", &dir, &cache, &stop);
+                let read = kanban_private::read("git", &dir, &cache, &places, &stop);
                 if let Ok(mut out) = put.lock() {
                     *out = Some(read);
                 }
@@ -741,9 +817,12 @@ impl KanbanView {
     }
 
     /// A read came back: whether what is drawn changed.
-    fn accept(&mut self, read: Read) -> bool {
+    fn accept(&mut self, read: Found) -> bool {
         if self.read.as_ref() == Some(&read) {
             return false;
+        }
+        if let Found::Private(tasks) = &read {
+            self.private.prune(tasks);
         }
         self.read = Some(read);
         self.rebuild();
@@ -761,7 +840,11 @@ impl KanbanView {
     /// The board again from the latest read and agents: whether it changed.
     fn rebuild(&mut self) -> bool {
         let mut board = match &self.read {
-            Some(Read::Board(facts)) => Some(kanban::board(facts, &self.agents, now())),
+            Some(Found::Git {
+                read: Read::Board(facts),
+                ..
+            }) => Some(kanban::board(facts, &self.agents, now())),
+            Some(Found::Private(tasks)) => Some(self.private.board(tasks, &self.agents, now())),
             _ => None,
         };
         if let Some(board) = &mut board {
@@ -792,7 +875,7 @@ impl KanbanView {
     }
 
     /// What the cards are asked or having done, each kind by task file.
-    fn acts(&mut self) -> [&mut HashMap<String, Clearing>; 6] {
+    fn acts(&mut self) -> [&mut HashMap<String, Clearing>; 7] {
         [
             &mut self.clears,
             &mut self.priorities,
@@ -800,6 +883,7 @@ impl KanbanView {
             &mut self.drops,
             &mut self.queues,
             &mut self.moves,
+            &mut self.starts,
         ]
     }
 
@@ -1000,8 +1084,8 @@ impl KanbanView {
         cx.notify();
     }
 
-    /// Confirmed: the draft's file moved to the Trash in the background, and the board read again
-    /// once it is.
+    /// Confirmed: the draft's file, or the private task's, moved to the Trash in the background,
+    /// and the board read again once it is.
     fn delete(&mut self, file: &str, cx: &mut Context<Self>) {
         if self.deletes.get(file) != Some(&Clearing::Asking) {
             return;
@@ -1011,8 +1095,13 @@ impl KanbanView {
         };
         self.deletes.insert(file.to_owned(), Clearing::Running);
         let name = file.to_owned();
+        let private = self.private_tasks().map(|tasks| tasks.folder.join(file));
         let task = cx.background_spawn(async move {
-            kanban::delete_draft("git", &repo, &name, &AtomicBool::new(false), trash)
+            match private {
+                Some(path) => trash(&path),
+                None => kanban::delete_draft("git", &repo, &name, &AtomicBool::new(false), trash)
+                    .map_err(|why| why.to_string()),
+            }
         });
         let file = file.to_owned();
         cx.spawn(async move |this, cx| {
@@ -1026,8 +1115,7 @@ impl KanbanView {
                         view.last = None;
                     }
                     Err(why) => {
-                        view.deletes
-                            .insert(file, Clearing::Refused(why.to_string()));
+                        view.deletes.insert(file, Clearing::Refused(why));
                     }
                 }
                 cx.notify();
@@ -1106,8 +1194,11 @@ impl KanbanView {
         };
         self.priorities.insert(file.clone(), Clearing::Running);
         let (name, draft) = (file.clone(), card.draft);
+        let private = self.private_tasks().map(|tasks| tasks.folder.clone());
         let task = cx.background_spawn(async move {
-            if draft {
+            if let Some(folder) = private {
+                kanban_private::set_priority(&folder, &name, priority)
+            } else if draft {
                 kanban::set_draft_priority(&repo, &name, priority)
             } else {
                 kanban::set_priority("git", &repo, &name, priority, &AtomicBool::new(false))
@@ -1174,10 +1265,117 @@ impl KanbanView {
     fn new_task(&mut self, cx: &mut Context<Self>) {
         let repo = match (&self.board, &self.read) {
             (Some(board), _) => board.repo.clone(),
-            (_, Some(Read::NoTasks { repo, .. })) => repo.clone(),
+            (
+                _,
+                Some(Found::Git {
+                    read: Read::NoTasks { repo, .. },
+                    ..
+                }),
+            ) => repo.clone(),
             _ => return,
         };
-        cx.emit(KanbanEvent::NewTask { repo });
+        let private = self.private_tasks().map(|tasks| tasks.folder.clone());
+        cx.emit(KanbanEvent::NewTask { repo, private });
+    }
+
+    /// Start on a private task: this one alone handed to the controller, the loop left as it is;
+    /// in progress once taken, or why it was not under its card.
+    fn start(&mut self, card: &Card, cx: &mut Context<Self>) {
+        let Some(repo) = self.private_tasks().map(|tasks| tasks.repo.clone()) else {
+            return;
+        };
+        let to = match kanban::controllers_for(&repo, &self.agents).as_slice() {
+            [] => Err("no controller"),
+            [_] if self.loop_sending.contains(&repo) => Err("the loop is sending a task"),
+            [one] => Ok(one.name.clone()),
+            _ => Err("more than one controller"),
+        };
+        let words = to.map_err(str::to_owned).and_then(|to| {
+            Ok((
+                to,
+                self.start_words(&repo, &card.id, &card.title, &card.file)?,
+            ))
+        });
+        let (file, id) = (card.file.clone(), card.id.clone());
+        let (to, words) = match words {
+            Ok(words) => words,
+            Err(why) => {
+                self.starts.insert(file, Clearing::Refused(why));
+                cx.notify();
+                return;
+            }
+        };
+        self.starts.insert(file.clone(), Clearing::Running);
+        // The loop hands nothing over meanwhile.
+        self.loop_sending.insert(repo.clone());
+        let client = Client::local(self.corral.clone());
+        let task = cx.background_spawn(async move {
+            kanban_loop::deliver(&client, &to, &words, &AtomicBool::new(false))
+        });
+        let at = now();
+        cx.spawn(async move |this, cx| {
+            let delivery = task.await;
+            let _ = this.update(cx, |view, cx| {
+                view.loop_sending.remove(&repo);
+                match delivery {
+                    Delivery::Taken { merged } => {
+                        view.starts.remove(&file);
+                        view.private.begin(&repo, &id, at);
+                        if merged {
+                            view.merged_note(&repo, &id);
+                        }
+                    }
+                    Delivery::Later(why) | Delivery::Failed(why) => {
+                        view.starts.insert(file, Clearing::Refused(why));
+                    }
+                }
+                view.kick(&repo);
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Done on a private task under way or to review: the loop goes on at once.
+    fn finish(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(repo) = self.private_tasks().map(|tasks| tasks.repo.clone()) else {
+            return;
+        };
+        self.private.finish(&repo, id, now());
+        self.kick(&repo);
+        self.rebuild();
+        cx.notify();
+    }
+
+    /// Back to Queued on a private task under way; the controller is told nothing.
+    fn put_back(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(repo) = self.private_tasks().map(|tasks| tasks.repo.clone()) else {
+            return;
+        };
+        let mut lp = self.loops.get(&repo);
+        kanban_private::put_back(&mut self.private, &mut lp, &repo, id);
+        self.loops.put(&repo, lp);
+        self.kick(&repo);
+        self.rebuild();
+        cx.notify();
+    }
+
+    /// What the controller is told to start the task `id` of `repo`: a private one's file is read
+    /// for it.
+    fn start_words(
+        &self,
+        repo: &Path,
+        id: &str,
+        title: &str,
+        file: &str,
+    ) -> Result<String, String> {
+        if self.private.choice(repo) != Some(Choice::Private) {
+            return Ok(kanban_loop::start_words(id, title, file));
+        }
+        let path = self.private.folder(repo).unwrap_or_default().join(file);
+        let text = std::fs::read_to_string(path).map_err(|error| error.to_string())?;
+        Ok(kanban_private::start_words(id, title, &text))
     }
 
     /// Read the repository again at once: the task dialog wrote to it.
@@ -1217,18 +1415,17 @@ impl KanbanView {
     /// Edit on a card: the task dialog on its task file, or, when its head cannot be read there,
     /// the file in the user's editor.
     fn edit(&self, card: &Card, cx: &mut Context<Self>) {
-        let Some(repo) = self.board.as_ref().map(|board| board.repo.clone()) else {
+        let (Some(board), Some(folder)) = (&self.board, self.folder()) else {
             return;
         };
         match card.editing() {
             Some(kanban::Editing::Dialog) => cx.emit(KanbanEvent::EditTask {
-                repo,
+                repo: board.repo.clone(),
                 file: card.file.clone(),
                 draft: card.draft,
+                private: self.private_tasks().map(|_| folder),
             }),
-            Some(kanban::Editing::Editor) => {
-                cx.open_with_system(&repo.join(kanban::TASKS).join(&card.file));
-            }
+            Some(kanban::Editing::Editor) => cx.open_with_system(&folder.join(&card.file)),
             None => {}
         }
     }
@@ -1284,9 +1481,7 @@ impl KanbanView {
                 {
                     read.pending = None;
                     read.last = Some(Instant::now());
-                    if let Read::Board(facts) = done {
-                        boards.push((repo.clone(), facts));
-                    }
+                    boards.push((repo.clone(), done));
                 }
                 if read.pending.is_some() || read.last.is_some_and(|l| l.elapsed() < LOOP_EVERY) {
                     continue;
@@ -1295,10 +1490,11 @@ impl KanbanView {
                 let out = Arc::new(Mutex::new(None));
                 let (stop, put, cache) = (cancel.clone(), out.clone(), self.cache.clone());
                 let dir = repo.to_string_lossy().into_owned();
+                let places = self.private.places();
                 let started = thread::Builder::new()
                     .name("paddock-kanban-loop".into())
                     .spawn(move || {
-                        let read = kanban::read("git", &dir, &cache, &stop);
+                        let read = kanban_private::read("git", &dir, &cache, &places, &stop);
                         if let Ok(mut out) = put.lock() {
                             *out = Some(read);
                         }
@@ -1308,8 +1504,15 @@ impl KanbanView {
                 }
             }
         }
-        for (repo, facts) in boards {
-            let board = kanban::board(&facts, &self.agents, now());
+        for (repo, found) in boards {
+            let board = match &found {
+                Found::Git {
+                    read: Read::Board(facts),
+                    ..
+                } => kanban::board(facts, &self.agents, now()),
+                Found::Private(tasks) => self.private.board(tasks, &self.agents, now()),
+                Found::Git { .. } => continue,
+            };
             self.drive(&repo, &board, cx);
         }
         let told = self.loop_notices();
@@ -1332,8 +1535,10 @@ impl KanbanView {
             to,
         } = &stand
         {
-            let words = kanban_loop::start_words(id, title, file);
-            self.hand_over(repo, id, words, to, false, cx);
+            match self.start_words(repo, id, title, file) {
+                Ok(words) => self.hand_over(repo, id, words, to, false, cx),
+                Err(why) => self.handed(repo, id.clone(), false, now(), Delivery::Failed(why)),
+            }
         }
         if lp.on {
             let next = lp.tasks.len();
@@ -1347,7 +1552,12 @@ impl KanbanView {
 
     /// Where `repo`'s loop `lp` stands on `board`, now.
     fn stand(&self, repo: &Path, lp: &Loop, board: &Board) -> Stand {
-        kanban_loop::look(
+        let look = if self.private.choice(repo) == Some(Choice::Private) {
+            kanban_private::look
+        } else {
+            kanban_loop::look
+        };
+        look(
             lp,
             board,
             &self.agents,
@@ -1408,14 +1618,13 @@ impl KanbanView {
                         at,
                         nudged: None,
                     });
+                    if self.private.choice(repo) == Some(Choice::Private) {
+                        self.private.begin(repo, &id, at);
+                    }
                 }
                 lp.failed = None;
                 if merged {
-                    let name = kanban_repos::name(repo);
-                    let text = format!(
-                        "Sent {id}; text already typed in the controller's box went in with it"
-                    );
-                    self.loop_note(repo, &name, text);
+                    self.merged_note(repo, &id);
                 }
             }
             // A controller at work is not stuck: a nudge it turns away is let be.
@@ -1428,6 +1637,13 @@ impl KanbanView {
         }
         self.loops.put(repo, lp);
         self.kick(repo);
+    }
+
+    /// Handing over `id` took text along that the user had typed for `repo`'s controller.
+    fn merged_note(&mut self, repo: &Path, id: &str) {
+        let name = kanban_repos::name(repo);
+        let text = format!("Sent {id}; text already typed in the controller's box went in with it");
+        self.loop_note(repo, &name, text);
     }
 
     /// `repo`'s loop read for again at once, and the board too when it shows that repository.
@@ -1735,7 +1951,20 @@ impl Render for KanbanView {
                 "Kanban follows the focused pane's repository",
             ));
         };
-        let message = match (cwd, &self.read) {
+        // Nothing in Git yet, and nothing chosen: asked once who its tasks are for.
+        if let (Some(_), Some(found)) = (cwd, &self.read)
+            && let Some(repo) = found.repo()
+            && self.private.which(found).is_none()
+        {
+            return root
+                .child(self.top(None, &ui, cx))
+                .child(self.who(repo, &ui, cx));
+        }
+        let git = match &self.read {
+            Some(Found::Git { read, .. }) => Some(read),
+            _ => None,
+        };
+        let message = match (cwd, git) {
             (None, _) | (_, Some(Read::NotRepository)) => {
                 Some(if self.looking.chosen().is_some() {
                     (
@@ -1770,13 +1999,17 @@ impl Render for KanbanView {
             return root.child(self.top(None, &ui, cx));
         };
         let wide = self.width >= self.wide_at;
-        root.child(self.top(Some(&board), &ui, cx))
-            .child(div().flex_shrink_0().h(px(1.0)).bg(c.text.opacity(RULE)))
-            .child(if wide {
-                self.columns(&board, &fit, &ui, cx).into_any_element()
-            } else {
-                self.list(&board, &fit, &ui, cx).into_any_element()
-            })
+        let root = root
+            .child(self.top(Some(&board), &ui, cx))
+            .child(div().flex_shrink_0().h(px(1.0)).bg(c.text.opacity(RULE)));
+        if self.private_tasks().is_some() && board.columns.iter().all(Vec::is_empty) {
+            return root.child(self.no_tasks_yet(&ui, cx));
+        }
+        root.child(if wide {
+            self.columns(&board, &fit, &ui, cx).into_any_element()
+        } else {
+            self.list(&board, &fit, &ui, cx).into_any_element()
+        })
     }
 }
 
@@ -1818,7 +2051,16 @@ impl KanbanView {
             .pl(ui.px(10.0))
             .pr(ui.px(14.0))
             .child(self.repo_button(ui, cx));
-        if board.is_some() {
+        if self.private_tasks().is_some() {
+            top = top.child(
+                pill(ui)
+                    .px(ui.px(7.0))
+                    .bg(c.accent.opacity(0.14))
+                    .text_size(ui.px(11.0))
+                    .text_color(c.accent)
+                    .child("Private"),
+            );
+        } else if board.is_some() {
             top = top.child(
                 pill(ui)
                     .px(ui.px(7.0))
@@ -1868,11 +2110,194 @@ impl KanbanView {
             return Some(kanban_repos::name(chosen));
         }
         match (&self.cwd, &self.read) {
-            (None | Some(None), _) | (_, Some(Read::NotRepository)) => None,
-            (_, Some(Read::NoMain { name } | Read::NoTasks { name, .. })) => Some(name.clone()),
-            (_, Some(Read::Board(_))) => self.board.as_ref().map(|board| board.name.clone()),
-            _ => self.focus_repo().map(|repo| kanban_repos::name(repo)),
+            (None | Some(None), _)
+            | (
+                _,
+                Some(Found::Git {
+                    read: Read::NotRepository,
+                    ..
+                }),
+            ) => None,
+            (_, read) => match read.as_ref().and_then(Found::name) {
+                Some(name) => Some(name.to_owned()),
+                None => self.focus_repo().map(|repo| kanban_repos::name(repo)),
+            },
         }
+    }
+
+    /// Who the tasks of the repository shown are for, at the foot of its menu (P5-253): the one in
+    /// force ticked, the other picked with a click, or faded with why it cannot be.
+    fn tasks_in(&self, ui: &UiFont, cx: &mut Context<Self>) -> Option<Div> {
+        let (theme, c) = (&*self.theme, self.colors);
+        let found = self.read.as_ref()?;
+        let name = found.name()?;
+        let now = self.private.which(found);
+        let mut rows = div()
+            .flex_shrink_0()
+            .flex()
+            .flex_col()
+            .child(popover::rule(theme, ui))
+            .child(popover::heading(theme, ui, format!("Tasks in {name}")));
+        for (n, (choice, label)) in [
+            (Choice::Shared, "Shared in Git"),
+            (Choice::Private, "Private"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let tick = popover::tick(theme, ui, now == Some(choice));
+            if let Some(why) = self.private.fixed(found, choice) {
+                let row = popover::marked_row(
+                    theme,
+                    ui,
+                    ("kanban-tasks", n),
+                    tick,
+                    label,
+                    popover::Tone::Off,
+                );
+                rows = rows.child(row).child(
+                    div()
+                        .pl(ui.px(19.0 + footer_icon::SIZE))
+                        .pr(ui.px(9.0))
+                        .pb(ui.px(5.0))
+                        .whitespace_normal()
+                        .text_size(ui.px(11.5))
+                        .text_color(c.muted)
+                        .child(why),
+                );
+                continue;
+            }
+            let repo = found.repo().map(Path::to_path_buf);
+            let row = popover::lead_row(theme, ui, ("kanban-tasks", n), tick, false).child(label);
+            rows = rows.child(row.on_click(cx.listener(
+                move |view, _: &ClickEvent, window, cx| match &repo {
+                    Some(repo) => view.choose_tasks(repo, choice, window, cx),
+                    None => view.close_menu(window, cx),
+                },
+            )));
+        }
+        Some(rows)
+    }
+
+    /// Asked once of a repository without task files: who its tasks are for (P5-253).
+    fn who(&self, repo: &Path, ui: &UiFont, cx: &mut Context<Self>) -> Div {
+        let c = self.colors;
+        let raised = raised::raised(&self.theme, ui);
+        let sub = format!("You choose once for {}.", kanban_repos::name(repo));
+        let mut page = self.page("Who are these tasks for?", &sub, ui);
+        for (id, choice, title, words) in [
+            (
+                "kanban-who-private",
+                Choice::Private,
+                "Private",
+                "Only you see them. Nothing is committed, and the controller follows this \
+                 repository's own rules.",
+            ),
+            (
+                "kanban-who-shared",
+                Choice::Shared,
+                "Shared in Git",
+                "Task files are committed to docs/任务 on main, for anyone who pulls.",
+            ),
+        ] {
+            let repo = repo.to_path_buf();
+            page = page.child(
+                div()
+                    .id(id)
+                    .w_full()
+                    .max_w(ui.px(420.0))
+                    .flex()
+                    .flex_col()
+                    .gap(ui.px(2.0))
+                    .px(ui.px(14.0))
+                    .py(ui.px(11.0))
+                    .rounded(ui.px(BOX_RADIUS))
+                    .bg(raised.face)
+                    .border_1()
+                    .border_color(raised.edge)
+                    .cursor_pointer()
+                    .hover(move |style| style.border_color(c.accent))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+                    .child(
+                        div()
+                            .text_size(ui.px(12.0))
+                            .text_color(c.muted)
+                            .child(words),
+                    )
+                    .on_click(cx.listener(move |view, _: &ClickEvent, window, cx| {
+                        view.choose_tasks(&repo, choice, window, cx)
+                    })),
+            );
+        }
+        page
+    }
+
+    /// A private repository's board with nothing on it yet.
+    fn no_tasks_yet(&self, ui: &UiFont, cx: &mut Context<Self>) -> Div {
+        let c = self.colors;
+        let new_task = self
+            .solid("kanban-first-private", "New task", ui)
+            .h(ui.px(30.0))
+            .px(ui.px(16.0))
+            .on_click(cx.listener(|view, _: &ClickEvent, _, cx| view.new_task(cx)));
+        self.page("No tasks yet", "Tasks you add here are only for you.", ui)
+            .child(new_task)
+            .children(self.private.problem().map(|problem| {
+                div()
+                    .text_size(ui.px(11.5))
+                    .text_color(c.yellow)
+                    .child(problem.to_owned())
+            }))
+    }
+
+    /// A page in the board's place: its title and a quieter line, in the middle.
+    fn page(&self, title: &str, sub: &str, ui: &UiFont) -> Div {
+        let c = self.colors;
+        div()
+            .flex_1()
+            .min_h(px(0.0))
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(ui.px(10.0))
+            .px(ui.px(34.0))
+            .pb(ui.px(40.0))
+            .child(
+                div()
+                    .text_size(ui.px(15.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(title.to_owned()),
+            )
+            .child(
+                div()
+                    .mb(ui.px(6.0))
+                    .text_center()
+                    .text_color(c.muted)
+                    .child(sub.to_owned()),
+            )
+    }
+
+    /// The button for the next thing to do, in the accent.
+    fn solid(&self, id: &'static str, words: &'static str, ui: &UiFont) -> Stateful<Div> {
+        let c = self.colors;
+        self.ghost(id, words, ui)
+            .bg(c.accent)
+            .border_color(c.accent)
+            .text_color(c.ground)
+            .font_weight(FontWeight::SEMIBOLD)
+            .hover(move |style| style.bg(c.accent.opacity(0.88)))
+    }
+
+    /// The button beside it, without its hover.
+    fn ghost(&self, id: &'static str, words: &'static str, ui: &UiFont) -> Stateful<Div> {
+        answer(id, words, ui)
+            .h(ui.px(24.0))
+            .px(ui.px(11.0))
+            .rounded(ui.px(7.0))
+            .text_size(ui.px(12.0))
+            .border_color(self.colors.rule)
+            .text_color(self.colors.text)
     }
 
     /// The repository's name as a button, its menu hanging under it when open: a folder before
@@ -2117,6 +2542,7 @@ impl KanbanView {
                     .text_color(c.yellow)
                     .child(note)
             }))
+            .children(self.tasks_in(ui, cx))
             .child(crate::browser::cover())
     }
 
@@ -2124,13 +2550,15 @@ impl KanbanView {
     fn summary(&self, board: &Board, ui: &UiFont) -> Div {
         let c = self.colors;
         let need_you = board.need_you();
+        // Every private one to review needs the user, and is counted there.
+        let private = self.private_tasks().is_some();
         let mut summary = Vec::new();
         for (column, words, color) in [
             (Column::InProgress, "in progress", c.blue),
             (Column::ToReview, "to review", c.yellow),
         ] {
             let n = board.cards(column).len();
-            if n > 0 {
+            if n > 0 && !(private && column == Column::ToReview) {
                 summary.push((format!("{n} {words}"), color));
             }
         }
@@ -2152,7 +2580,12 @@ impl KanbanView {
                     .child(need_you_words(need_you)),
             );
         } else if summary.is_empty() {
-            right = right.text_color(c.dim).child("Nothing in progress");
+            let queued = board.cards(Column::Queued).len();
+            right = right.text_color(c.dim).child(match (private, queued) {
+                (false, _) => "Nothing in progress".to_owned(),
+                (true, 0) => String::new(),
+                (true, n) => format!("{n} queued"),
+            });
         }
         for (n, (words, color)) in summary.into_iter().enumerate() {
             if n > 0 || need_you > 0 {
@@ -2208,8 +2641,11 @@ impl KanbanView {
         for entry in entries(|column| self.listed(board, column).is_empty()) {
             let column = match entry {
                 Entry::Group(column) => column,
-                Entry::Zeros(columns) => {
-                    list = list.child(self.zeros(&columns, ui));
+                Entry::Zeros(mut columns) => {
+                    columns.retain(|column| self.groups().any(|has| has == *column));
+                    if !columns.is_empty() {
+                        list = list.child(self.zeros(&columns, ui));
+                    }
                     continue;
                 }
             };
@@ -2533,7 +2969,7 @@ impl KanbanView {
                         .child(self.ring_icon(ring(column, false, None, false), ZERO_RING, ui)),
                 )
                 .child(format!("{} 0", column.label()));
-            let note = column.note();
+            let note = self.says(column);
             if !note.is_empty() {
                 let tip = Tip::new(note, &self.theme, ui);
                 zero = zero.tooltip(move |_, cx| cx.new(|_| tip.clone()).into());
@@ -2543,7 +2979,7 @@ impl KanbanView {
         line
     }
 
-    /// Widened: five columns side by side, each scrolling on its own.
+    /// Widened: the groups as columns side by side, each scrolling on its own.
     fn columns(&self, board: &Board, fit: &Fit, ui: &UiFont, cx: &mut Context<Self>) -> Div {
         let c = self.colors;
         let mut row = div()
@@ -2554,7 +2990,7 @@ impl KanbanView {
             .pt(ui.px(10.0))
             .px(ui.px(COLUMNS_X))
             .pb(ui.px(12.0));
-        for column in Column::ALL {
+        for column in self.groups() {
             let mut body = div()
                 .id(("kanban-column", column as usize))
                 .flex_1()
@@ -2632,7 +3068,16 @@ impl KanbanView {
     /// few of more.
     fn note(&self, board: &Board, column: Column) -> Option<&'static str> {
         let cut = board.listed(column, self.all_done).len() < board.cards(column).len();
-        Some(column.note()).filter(|note| !note.is_empty() && (column != Column::Done || cut))
+        Some(self.says(column)).filter(|note| !note.is_empty() && (column != Column::Done || cut))
+    }
+
+    /// What a group holds; a private one to review has nothing to merge.
+    fn says(&self, column: Column) -> &'static str {
+        if column == Column::ToReview && self.private_tasks().is_some() {
+            ""
+        } else {
+            column.note()
+        }
     }
 
     /// Under DONE's cards when it has more than its last few, a button: Show all, or while all
@@ -2884,7 +3329,7 @@ impl KanbanView {
             }),
         };
         let mut group = div().flex_shrink_0().flex().flex_col().child(head);
-        if let Some(problem) = self.loops.problem() {
+        if let Some(problem) = self.loops.problem().or(self.private.problem()) {
             group = group.child(
                 div()
                     .px(ui.px(HEAD_X))
@@ -2999,8 +3444,10 @@ impl KanbanView {
         let card = match place {
             Place::List => self.width - 2.0 * ui.scale(LIST_X) - 2.0 * (ui.scale(BOX_PAD) + 1.0),
             Place::Tile => {
-                let row = self.width - 2.0 * ui.scale(COLUMNS_X) - 4.0 * ui.scale(COLUMN_GAP);
-                row / 5.0 - 2.0 - 2.0 * ui.scale(COLUMN_X)
+                let columns = self.groups().count() as f32;
+                let gaps = (columns - 1.0) * ui.scale(COLUMN_GAP);
+                let row = self.width - 2.0 * ui.scale(COLUMNS_X) - gaps;
+                row / columns - 2.0 - 2.0 * ui.scale(COLUMN_X)
             }
         };
         (card - ui.scale(CARD_LEFT + CARD_RIGHT) - 2.0 - SPARE).max(0.0)
@@ -3010,11 +3457,14 @@ impl KanbanView {
         self.hovered.as_deref() == Some(card.file.as_str())
     }
 
-    /// A card's ground that knows when the mouse is on it.
-    fn hoverable(&self, card: &Card, cx: &mut Context<Self>) -> Stateful<Div> {
+    /// A card's ground that knows when the mouse is on it. The Loop's box has the task under way
+    /// (`now`) once more, under an id of its own: with one id, the two would take each other's
+    /// place in GPUI's note of where the mouse is, over and over (P5-253).
+    fn hoverable(&self, card: &Card, now: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let file = card.file.clone();
+        let kind = if now { "now" } else { "card" };
         div()
-            .id(SharedString::from(format!("kanban-card-{}", card.file)))
+            .id(SharedString::from(format!("kanban-{kind}-{}", card.file)))
             .relative()
             .flex_shrink_0()
             .on_hover(cx.listener(move |view, hovered: &bool, window, cx| {
@@ -3061,8 +3511,11 @@ impl KanbanView {
                 .text_color(c.dim)
                 .child(card.age.clone())
         });
-        // Under way from the Loop, in its own column: marked so (P5-106).
-        let looped = (now.is_none() && self.slot(card) == Some(Slot::Under)).then(|| {
+        // Under way from the Loop, in its own column: marked so (P5-106). On a private task the
+        // buttons would cover only half of it.
+        let covered = hovered && self.private_tasks().is_some();
+        let under_way = now.is_none() && self.slot(card) == Some(Slot::Under);
+        let looped = (under_way && !covered).then(|| {
             pill(ui)
                 .h(ui.px(16.0))
                 .px(ui.px(6.0))
@@ -3209,6 +3662,7 @@ impl KanbanView {
                 })
         });
         let small = |row: Div| row.text_size(ui.px(UNDER_SIZE));
+        let boxed = now.is_some();
         let below: Vec<AnyElement> = if let Some(now) = now {
             // Now, in the Loop's box: its agent's line once begun, else what the loop says of it.
             let agent = now
@@ -3232,6 +3686,10 @@ impl KanbanView {
                     .map(IntoElement::into_any_element),
                 self.footer(card, place, hovered, under, ring, fit, ui, cx)
                     .map(IntoElement::into_any_element),
+                self.plan(card, under, fit, ui, cx)
+                    .map(IntoElement::into_any_element),
+                self.starting(card, ui).map(|r| small(r).into_any_element()),
+                self.steps(card, ui, cx).map(IntoElement::into_any_element),
                 self.clearing(card, ui, cx)
                     .map(|r| small(r).into_any_element()),
                 self.prioritizing(card, ui, cx)
@@ -3259,7 +3717,7 @@ impl KanbanView {
                 .children(below)
         });
         let y = if done { DONE_Y } else { CARD_Y };
-        self.hoverable(card, cx)
+        self.hoverable(card, boxed, cx)
             .flex()
             .flex_col()
             .gap(ui.px(4.0))
@@ -3955,10 +4413,170 @@ impl KanbanView {
             .child(badge)
     }
 
+    /// On a private task, the plan its controller named: its file opened with a click while it is
+    /// there, its name cut with `…` to `room`.
+    fn plan(
+        &self,
+        card: &Card,
+        room: f32,
+        fit: &Fit,
+        ui: &UiFont,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let tasks = self.private_tasks()?;
+        let plan = self.private.plan(&tasks.repo, &card.id)?;
+        let c = self.colors;
+        let (lead, gap) = ("Plan", ui.scale(6.0));
+        let left = room - fit.normal(lead, UNDER_SIZE) - gap - SPARE;
+        let name = card::elide(kanban_private::plan_name(plan), &|cut| {
+            fit.mono(cut, BRANCH_SIZE) <= left
+        });
+        let note = Note::new(plan.to_owned().into(), &self.theme, ui);
+        let name = div()
+            .id("kanban-plan")
+            .font(self.mono.clone())
+            .text_size(ui.px(BRANCH_SIZE))
+            .tooltip(move |_, cx| cx.new(|_| note.clone()).into())
+            .child(name);
+        let name = match tasks.plans.get(plan).cloned() {
+            Some(file) => name
+                .text_color(c.accent)
+                .cursor_pointer()
+                .hover(|style| style.underline())
+                .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                    cx.stop_propagation();
+                    cx.open_with_system(&file);
+                })),
+            None => name.text_color(c.dim),
+        };
+        Some(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(gap))
+                .whitespace_nowrap()
+                .text_size(ui.px(UNDER_SIZE))
+                .text_color(c.muted)
+                .child(lead)
+                .child(name),
+        )
+    }
+
+    /// Under a private task Start was clicked on: that it is being sent, or why it was not.
+    fn starting(&self, card: &Card, ui: &UiFont) -> Option<Div> {
+        let c = self.colors;
+        Some(match self.starts.get(&card.file)? {
+            Clearing::Running => {
+                asked(ui).child(said(format!("Sending {}\u{2026}", card.id), c.dim))
+            }
+            Clearing::Refused(why) => asked(ui).child(said(format!("Send failed: {why}"), c.red)),
+            Clearing::Asking | Clearing::Done => return None,
+        })
+    }
+
+    /// On a private task, what the user can do with it next: queued and not in the loop, Start and
+    /// Add to loop, faded while it waits for another; under way, Done and Back to Queued; to
+    /// review, Done and its agent. The first two only while the mouse is on it.
+    fn steps(&self, card: &Card, ui: &UiFont, cx: &mut Context<Self>) -> Option<Div> {
+        self.private_tasks()?;
+        let c = self.colors;
+        let lit = move |style: gpui::StyleRefinement| style.bg(c.text.opacity(0.09));
+        let hovered = self.hovered(card);
+        let id = card.id.clone();
+        let buttons = match card.column {
+            Column::Queued if hovered && self.slot(card).is_none() => {
+                // Another question is asked of it, or it is on its way.
+                if self.priorities.contains_key(&card.file)
+                    || self.deletes.contains_key(&card.file)
+                    || self.starts.get(&card.file) == Some(&Clearing::Running)
+                {
+                    return None;
+                }
+                if let Some(waits) = &card.waits {
+                    let off = |id: &'static str, words: &'static str| {
+                        let tip = Tip::new(format!("Waits for {waits}"), &self.theme, ui);
+                        self.ghost(id, words, ui)
+                            .cursor_default()
+                            .opacity(0.4)
+                            .tooltip(move |_, cx| cx.new(|_| tip.clone()).into())
+                    };
+                    [
+                        off("kanban-start", "Start"),
+                        off("kanban-add", "Add to loop"),
+                    ]
+                } else {
+                    let queued = card.clone();
+                    [
+                        self.solid("kanban-start", "Start", ui)
+                            .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
+                                cx.stop_propagation();
+                                view.start(&queued, cx);
+                            })),
+                        self.ghost("kanban-add", "Add to loop", ui)
+                            .hover(lit)
+                            .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
+                                cx.stop_propagation();
+                                view.edit_loop(|lp| lp.add(&id), cx);
+                            })),
+                    ]
+                }
+            }
+            Column::InProgress if hovered => {
+                let back = id.clone();
+                [
+                    self.ghost("kanban-done", "Done", ui)
+                        .hover(lit)
+                        .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
+                            cx.stop_propagation();
+                            view.finish(&id, cx);
+                        })),
+                    self.ghost("kanban-put-back", "Back to Queued", ui)
+                        .hover(lit)
+                        .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
+                            cx.stop_propagation();
+                            view.put_back(&back, cx);
+                        })),
+                ]
+            }
+            Column::ToReview => {
+                let done = self.solid("kanban-done", "Done", ui).on_click(cx.listener(
+                    move |view, _: &ClickEvent, _, cx| {
+                        cx.stop_propagation();
+                        view.finish(&id, cx);
+                    },
+                ));
+                let go = self.ghost("kanban-go", "Go to agent", ui);
+                [
+                    done,
+                    match card.agent.as_ref().map(|agent| agent.name.clone()) {
+                        Some(name) => {
+                            go.hover(lit)
+                                .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                                    cx.stop_propagation();
+                                    cx.emit(KanbanEvent::GoTo(name.clone()));
+                                }))
+                        }
+                        None => go.cursor_default().opacity(0.4),
+                    },
+                ]
+            }
+            _ => return None,
+        };
+        Some(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap(ui.px(6.0))
+                .pt(ui.px(1.0))
+                .children(buttons),
+        )
+    }
+
     /// While the mouse is on the card, its ways out, `size` each and placed by the caller: the task
     /// file, and with an agent, its pane and its changes; on a card its task file says needs the
     /// user, Clear, which asks first; on a queued card, Set priority, which asks which; on a draft,
-    /// Delete draft, and on a queued card, a draft too, Drop task, which ask first.
+    /// Delete draft, and on a queued card, a draft too, Drop task, which ask first; on a private
+    /// one queued, Delete task, and not what [`Self::steps`] has.
     fn actions(&self, card: &Card, size: f32, ui: &UiFont, cx: &mut Context<Self>) -> Option<Div> {
         if self.hovered.as_deref() != Some(card.file.as_str()) {
             return None;
@@ -3981,10 +4599,8 @@ impl KanbanView {
                 .tooltip(move |_, cx| cx.new(|_| tip.clone()).into())
                 .child(drawn(icon))
         };
-        let path = self
-            .board
-            .as_ref()
-            .map(|b| b.repo.join(kanban::TASKS).join(&card.file));
+        let private = self.private_tasks().is_some();
+        let path = self.folder().map(|folder| folder.join(&card.file));
         let mut bar = div().flex().gap(ui.px(BAR_GAP)).child(
             button("kanban-open", Icon::Document, "Open task file").on_click(move |_, _, cx| {
                 cx.stop_propagation();
@@ -3993,7 +4609,9 @@ impl KanbanView {
                 }
             }),
         );
-        if let Some(agent) = &card.agent {
+        if let Some(agent) = &card.agent
+            && !(private && card.column == Column::ToReview)
+        {
             let (go, show) = (agent.name.clone(), agent.name.clone());
             bar = bar.child(
                 button("kanban-agent", Icon::NewShell, "Go to agent").on_click(cx.listener(
@@ -4063,6 +4681,7 @@ impl KanbanView {
         if queued && let Some(board) = &self.board {
             let id = card.id.clone();
             match self.slot(card) {
+                None if private => {}
                 None => {
                     if let Some(waits) = &card.waits {
                         let tip = Tip::new(format!("Waits for {waits}"), &theme, ui);
@@ -4131,12 +4750,19 @@ impl KanbanView {
         }
         if self.offers_delete(card) {
             let file = card.file.clone();
-            bar = bar.child(button("kanban-delete", Icon::Bin, "Delete draft").on_click(
-                cx.listener(move |view, _: &ClickEvent, window, cx| {
-                    cx.stop_propagation();
-                    view.ask_delete(&file, window, cx);
-                }),
-            ));
+            let words = if private {
+                "Delete task"
+            } else {
+                "Delete draft"
+            };
+            bar = bar.child(
+                button("kanban-delete", Icon::Bin, words).on_click(cx.listener(
+                    move |view, _: &ClickEvent, window, cx| {
+                        cx.stop_propagation();
+                        view.ask_delete(&file, window, cx);
+                    },
+                )),
+            );
         }
         if self.offers_drop(card) {
             if !card.draft
@@ -4184,14 +4810,20 @@ impl KanbanView {
         Some(bar)
     }
 
-    /// Whether the buttons over `card` include Delete draft: it is a draft, and is not being
-    /// deleted or deleted already.
+    /// Whether the buttons over `card` include Delete draft, or Delete task on a private one: it
+    /// can be deleted, and is not being deleted or deleted already.
     fn offers_delete(&self, card: &Card) -> bool {
         let busy = matches!(
             self.deletes.get(&card.file),
             Some(Clearing::Running | Clearing::Done)
         );
-        card.deletable() && !busy
+        self.deletable(card) && !busy
+    }
+
+    /// `card` is a draft, or a private task still queued.
+    fn deletable(&self, card: &Card) -> bool {
+        let private = self.private_tasks().is_some();
+        card.deletable() || (private && card.column == Column::Queued)
     }
 
     /// Whether the buttons over `card` include Drop task: the board has it to drop
@@ -4202,6 +4834,7 @@ impl KanbanView {
             Some(Clearing::Running | Clearing::Done)
         );
         !busy
+            && self.private_tasks().is_none()
             && self
                 .board
                 .as_ref()
@@ -4375,7 +5008,7 @@ impl KanbanView {
                             }
                         })),
                 );
-                let question = if card.draft {
+                let question = if card.draft || self.private_tasks().is_some() {
                     "Priority?"
                 } else {
                     "Priority? Commits to main."
@@ -4398,9 +5031,14 @@ impl KanbanView {
         let c = self.colors;
         Some(match self.deletes.get(&card.file)? {
             Clearing::Asking => {
-                if !card.deletable() {
+                if !self.deletable(card) {
                     return None;
                 }
+                let words = if card.draft {
+                    "Delete this draft? It goes to the Trash."
+                } else {
+                    "Delete this task? It goes to the Trash."
+                };
                 let (file, leave) = (card.file.clone(), card.file.clone());
                 let cancel = answer("kanban-delete-cancel", "Cancel", ui)
                     .border_color(c.rule)
@@ -4423,10 +5061,7 @@ impl KanbanView {
                         view.delete(&file, cx);
                     }));
                 asked(ui)
-                    .child(said(
-                        "Delete this draft? It goes to the Trash.".into(),
-                        c.text,
-                    ))
+                    .child(said(words.into(), c.text))
                     .child(div().flex_1())
                     // The two buttons stay together when the row wraps.
                     .child(
@@ -4668,6 +5303,10 @@ fn answer(id: &'static str, words: &'static str, ui: &UiFont) -> Stateful<Div> {
 /// Moves the file at `path` to the system's Trash, where it can be put back from; or says why it
 /// could not be.
 fn trash(path: &Path) -> Result<(), String> {
+    // Set by `examples/shot.rs`: its made-up files are not to end in the user's Trash.
+    if std::env::var_os("PADDOCK_NO_TRASH").is_some() {
+        return Err("there is no Trash here".to_owned());
+    }
     let Some(path) = path.to_str() else {
         return Err("its path isn't valid UTF-8".to_owned());
     };
@@ -4693,9 +5332,12 @@ const WAITS_ROWS: usize = 8;
 /// priority, the task it waits for and who does it), and its body, written as Markdown, with a preview. ⌘↩ writes it: a new
 /// draft with [`kanban::create_draft`], or the task file with [`kanban::save_task`] (committed alone
 /// to main) or [`kanban::save_draft`]; when that is refused it says why and stays open. Esc, Cancel
-/// and × close it. ↑↓, Tab and ↩ in a one-line field move between the fields.
+/// and × close it. ↑↓, Tab and ↩ in a one-line field move between the fields. A private task's
+/// (P5-253) is the same without who does it, and is kept in a folder of paddock's own.
 pub struct TaskDialog {
     repo: PathBuf,
+    /// The folder of a private task.
+    private: Option<PathBuf>,
     theme: Rc<Theme>,
     mono: Font,
     focus: FocusHandle,
@@ -4785,8 +5427,12 @@ impl TaskDialog {
 
     /// For the main worktree `repo`: a new task, offered the next free id, its title taking the
     /// keys; or the task file `edit` names (and whether it is a draft), its body taking the keys.
+    /// Private tasks are in the folder `private`: the first there is offered no id, which takes
+    /// the keys.
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         repo: PathBuf,
+        private: Option<PathBuf>,
         edit: Option<(String, bool)>,
         tasks: Vec<TaskChoice>,
         theme: Rc<Theme>,
@@ -4795,27 +5441,45 @@ impl TaskDialog {
         cx: &mut Context<Self>,
     ) -> Self {
         let colors = input_colors(&theme);
+        let (folder, editable, body) = match &private {
+            Some(folder) => (
+                folder.clone(),
+                kanban_private::editable as fn(&str) -> Option<kanban::Fields>,
+                kanban_private::BODY,
+            ),
+            None => (
+                repo.join(kanban::TASKS),
+                kanban::editable as fn(&str) -> Option<kanban::Fields>,
+                kanban::BODY,
+            ),
+        };
         let opened = edit.map(|(file, draft)| {
-            let text = std::fs::read_to_string(repo.join(kanban::TASKS).join(&file))
+            let text = std::fs::read_to_string(folder.join(&file))
                 .ok()
-                .filter(|text| kanban::editable(text).is_some());
+                .filter(|text| editable(text).is_some());
             Opened { file, draft, text }
         });
         let fields = match &opened {
             Some(opened) => opened
                 .text
                 .as_deref()
-                .and_then(kanban::editable)
+                .and_then(editable)
                 .unwrap_or_default(),
             None => kanban::Fields {
-                body: kanban::BODY.to_owned(),
+                body: body.to_owned(),
                 ..kanban::Fields::default()
             },
         };
-        let id = opened
-            .as_ref()
-            .and_then(|opened| kanban::task_id(&opened.file))
-            .unwrap_or_default();
+        let id = match (&opened, &private) {
+            (Some(opened), _) => kanban_private::task_id(&opened.file),
+            (None, Some(folder)) => {
+                let ids = kanban_private::ids(folder);
+                kanban::next_id(ids.iter().map(String::as_str))
+            }
+            (None, None) => None,
+        }
+        .unwrap_or_default();
+        let nameless = private.is_some() && id.is_empty();
         let id = cx.new(|cx| TextInput::new(id, "ID", colors, cx));
         let title = cx.new(|cx| TextInput::new(fields.title, "Short title", colors, cx));
         let body = cx.new(|cx| TextInput::new(fields.body, "Markdown", colors, cx).wrapping(true));
@@ -4828,9 +5492,15 @@ impl TaskDialog {
                 })
             })
             .collect();
-        let first = if opened.is_some() { &body } else { &title };
+        let first = if opened.is_some() {
+            &body
+        } else if nameless {
+            &id
+        } else {
+            &title
+        };
         window.focus(&first.focus_handle(cx), cx);
-        if opened.is_none() {
+        if opened.is_none() && private.is_none() {
             // The next free id, from main, the worktree and every branch; unless one is typed
             // first.
             let dir = repo.clone();
@@ -4855,6 +5525,7 @@ impl TaskDialog {
         let (year, month, day) = activity::date(activity::today());
         TaskDialog {
             repo,
+            private,
             theme,
             mono,
             focus: cx.focus_handle(),
@@ -4895,10 +5566,14 @@ impl TaskDialog {
             .opened
             .as_ref()
             .filter(|opened| opened.text.is_none())?;
+        let folder = if self.private.is_some() {
+            String::new()
+        } else {
+            format!("{}/", kanban::TASKS)
+        };
         Some(format!(
-            "{}/{}'s first line isn't \u{201c}# 任务：<title>\u{201d}, or it can't be read: \
+            "{folder}{}'s first line isn't \u{201c}# 任务：<title>\u{201d}, or it can't be read: \
              open it in your editor",
-            kanban::TASKS,
             opened.file
         ))
     }
@@ -4908,6 +5583,9 @@ impl TaskDialog {
         let fields = self.fields(cx);
         let head = match &self.opened {
             None => kanban::new_head(&fields, &self.date),
+            Some(opened) if self.private.is_some() => {
+                kanban_private::head(Some(opened.text.as_deref()?), &fields, &self.date)
+            }
             Some(opened) => {
                 let text = opened.text.as_deref()?;
                 kanban::head(&kanban::edited(text, &fields)).to_owned()
@@ -4923,10 +5601,14 @@ impl TaskDialog {
         }
         let fields = self.fields(cx);
         let repo = self.repo.clone();
+        let private = self.private.clone();
         let task = match &self.opened {
             None => {
                 let (id, date) = (self.id.read(cx).text().to_owned(), self.date.clone());
                 cx.background_spawn(async move {
+                    if let Some(folder) = private {
+                        return kanban_private::create(&folder, &id, &fields, &date).map(drop);
+                    }
                     let cancel = AtomicBool::new(false);
                     kanban::create_draft("git", &repo, &id, &fields, &date, &cancel)
                         .map(drop)
@@ -4940,7 +5622,9 @@ impl TaskDialog {
             }) => {
                 let (text, file, draft) = (text.clone(), file.clone(), *draft);
                 cx.background_spawn(async move {
-                    let saved = if draft {
+                    let saved = if let Some(folder) = private {
+                        kanban_private::save(&folder, &file, &text, &fields)
+                    } else if draft {
                         kanban::save_draft(&repo, &file, &text, &fields)
                     } else {
                         let cancel = AtomicBool::new(false);
@@ -4997,7 +5681,7 @@ impl TaskDialog {
         let own = self
             .opened
             .as_ref()
-            .and_then(|opened| kanban::task_id(&opened.file));
+            .and_then(|opened| kanban_private::task_id(&opened.file));
         self.tasks
             .iter()
             .filter(|task| Some(&task.id) != own.as_ref())
@@ -5107,12 +5791,13 @@ impl Render for TaskDialog {
         // The heading, where the file is, and ×.
         let heading = match &self.opened {
             None => "New task".to_owned(),
-            Some(opened) => match kanban::task_id(&opened.file) {
+            Some(opened) => match kanban_private::task_id(&opened.file) {
                 Some(id) => format!("Edit {id}"),
                 None => "Edit draft".to_owned(),
             },
         };
         let place = match &self.opened {
+            _ if self.private.is_some() => "Private · not in Git".to_owned(),
             None => {
                 let id = self.id.read(cx).text().trim();
                 let file = if kanban::task_id(id).as_deref() == Some(id) {
@@ -5351,7 +6036,11 @@ impl Render for TaskDialog {
             .px(ui.px(20.0))
             .child(labelled("Priority", priorities.into_any_element()).flex_shrink_0())
             .child(labelled("Waits for", waits.into_any_element()).min_w(px(0.0)))
-            .child(labelled("Done by", doers.into_any_element()).flex_shrink_0());
+            .children(
+                self.private
+                    .is_none()
+                    .then(|| labelled("Done by", doers.into_any_element()).flex_shrink_0()),
+            );
 
         // The body: Write or Preview.
         let tab = |id: &'static str, label: &'static str, on: bool, preview: bool| {
@@ -5495,6 +6184,7 @@ impl Render for TaskDialog {
             &self.opened,
         ) {
             (Some(why), _) => Some((why, red)),
+            _ if self.private.is_some() => None,
             (None, Some(opened)) if opened.draft => {
                 Some(("Saves the draft · not committed".to_owned(), dim))
             }
@@ -5566,6 +6256,8 @@ impl Render for TaskDialog {
             .text_size(ui.px(12.5))
             .font_weight(FontWeight::SEMIBOLD)
             .child(match (editing, self.writing) {
+                (false, false) if self.private.is_some() => "Add task",
+                (false, true) if self.private.is_some() => "Adding\u{2026}",
                 (false, false) => "Create draft",
                 (false, true) => "Creating\u{2026}",
                 (true, false) => "Save",

@@ -1654,6 +1654,18 @@ impl Sidebar {
             .collect()
     }
 
+    /// What the controllers' last replies say of the Kanban's private tasks (P5-253).
+    pub fn said(&self) -> Vec<crate::kanban_private::Said> {
+        let (panel, now) = (&self.listing.panel, now());
+        let controller = |a: &&Agent| a.role() == Some(crate::corral::Role::Controller);
+        let mut said = Vec::new();
+        for agent in panel.agents.iter().filter(controller) {
+            let reply = panel.reply(agent, now).unwrap_or_default();
+            said.extend(crate::kanban_private::said(&agent.name, reply));
+        }
+        said
+    }
+
     /// What needs looking at now, for the tabs' marks.
     pub fn attention(&self) -> Vec<attention::Item> {
         attention::items(&self.listing.panel, self.listing.error.as_deref(), now())
