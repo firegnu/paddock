@@ -637,13 +637,11 @@ pub struct Picture {
     trail: Option<(f32, f32, f64)>,
 }
 
-/// The colours it is made of, the theme's.
+/// The colours it is made of, the page's.
 #[derive(Clone, Copy)]
 pub struct Shades {
-    pub light: bool,
     pub ground: Hsla,
     pub text: Hsla,
-    pub bright: Hsla,
     pub accent: Hsla,
 }
 
@@ -835,42 +833,15 @@ impl Shades {
         let low = (1.0 - (hour - 6.7).abs() / 1.6).max(1.0 - (hour - 17.8).abs() / 1.6);
         let low = low.max(0.0);
         let glow = smooth(0.0, 0.9, low);
-        let ink = if self.light {
-            mix(self.ink(), rgb(150, 84, 40), glow * 0.6)
-        } else {
-            let night = mix(self.text, rgb(178, 202, 223), 0.5);
-            let noon = mix(self.text, rgb(238, 250, 227), 0.5);
-            mix(mix(night, noon, day(hour)), rgb(240, 176, 122), glow)
-        };
+        let night = mix(self.text, rgb(178, 202, 223), 0.5);
+        let noon = mix(self.text, rgb(238, 250, 227), 0.5);
+        let ink = mix(mix(night, noon, day(hour)), rgb(240, 176, 122), glow);
         (ink, low)
     }
 
     /// The land where no line is.
     fn land(&self) -> Hsla {
-        if self.light {
-            mix(self.ground, self.ink(), 0.025)
-        } else {
-            mix(self.ground, gpui::black(), 0.2)
-        }
-    }
-
-    /// A star's colour, `color` as the sidebar has it.
-    fn star(&self, color: Hsla) -> Hsla {
-        if self.light {
-            mix(color, self.bright, 0.35)
-        } else {
-            color
-        }
-    }
-
-    /// The light on a star of `color`.
-    fn lit(&self, color: Hsla) -> Hsla {
-        let to = if self.light {
-            self.bright
-        } else {
-            gpui::white()
-        };
-        mix(color, to, 0.7)
+        mix(self.ground, gpui::black(), 0.2)
     }
 }
 
@@ -1029,18 +1000,13 @@ impl Painting {
     fn sun(&self, pen: Pen, ink: Hsla, low: f32, window: &mut Window) -> (f32, f32) {
         let Model { w, h, .. } = *self.model;
         let Moment { t, open, hour, .. } = self.moment;
-        let light = self.shades.light;
         let day = day(hour);
         let went = ((hour - SUNRISE as f32) / (SUNSET - SUNRISE) as f32).clamp(0.0, 1.0);
         let x = lerp(w * 0.3, w * 0.93, went);
         let y = h * (0.56 - 0.355 * (PI * went).sin().max(0.0).powf(0.8));
         let radius = h * SUN;
         // A little light over the horizon.
-        let glow = if light {
-            0.05 + 0.07 * low
-        } else {
-            0.05 + 0.085 * low + 0.03 * day
-        };
+        let glow = 0.05 + 0.085 * low + 0.03 * day;
         let band = pen.bounds((0.0, h * 0.12, w, h * 0.4));
         let glow = ink.opacity(glow * out(open * 1.9));
         window.paint_quad(fill(band, fade(180.0, ink.opacity(0.0), glow)));
@@ -1051,12 +1017,11 @@ impl Painting {
             }
             let twinkle = 0.55 + 0.45 * (wave(t, 1.5) + phase).sin();
             let shown = dark * open * (0.16 + 0.42 * bright * bright) * twinkle;
-            let shown = shown * if light { 0.7 } else { 1.0 };
             pen.round((x0, y0), radius0, self.shades.ink().opacity(shown), window);
         }
         for (far, shown) in [(3.1, 0.17), (3.18, 0.07)] {
             let far = radius * far + 0.4;
-            let shown = shown * open * if light { 1.6 } else { 1.0 };
+            let shown = shown * open;
             window.paint_quad(quad(
                 pen.bounds((x - far, y - far, 2.0 * far, 2.0 * far)),
                 px(far * pen.s),
@@ -1066,12 +1031,7 @@ impl Painting {
                 BorderStyle::Solid,
             ));
         }
-        let color = if light {
-            mix(rgb(226, 176, 104), rgb(214, 122, 66), low)
-        } else {
-            ink
-        };
-        let color = mix(self.shades.ground, color, if light { 0.9 } else { 0.93 });
+        let color = mix(self.shades.ground, ink, 0.93);
         pen.round((x, y), radius, color.opacity(open), window);
         (x, y)
     }
@@ -1081,7 +1041,7 @@ impl Painting {
     fn halo(&self, pen: Pen, ink: Hsla, (x, y): (f32, f32), window: &mut Window) {
         const SIDES: usize = 72;
         let radius = self.model.h * SUN;
-        let each = if self.shades.light { 0.008_f32 } else { 0.012 };
+        let each = 0.012_f32;
         let mut from = radius;
         for i in 0..10 {
             let to = radius * (1.05 + i as f32 * 0.085);
@@ -1120,9 +1080,8 @@ impl Painting {
                 }
                 // It shows most a little before its middle, and less under the words.
                 let most = lerp(from, to, 0.45);
-                let shown = if self.shades.light { 0.4 } else { 0.34 };
                 let y = h * (high + v * 0.021);
-                let shown = shown * open * (1.0 - 0.45 * v.abs()) * self.model.clear((most, y));
+                let shown = 0.34 * open * (1.0 - 0.45 * v.abs()) * self.model.clear((most, y));
                 let at = |u: f32| {
                     let x = lerp(from, to, u);
                     let sway = 1.6 * (x * 0.013 + j as f32 * 1.3 + wave(t, 0.25)).sin();
@@ -1239,7 +1198,6 @@ impl Painting {
         const TOGETHER: usize = 4;
         let Model { h, ref land, .. } = *self.model;
         let ground = self.shades.land();
-        let least = if self.shades.light { 0.015 } else { 0.02 };
         // While they come, what is behind a line shows through all that are farther off as well.
         let covers = shows.iter().scan(1.0, |through, shown| {
             *through *= 1.0 - shown;
@@ -1260,7 +1218,7 @@ impl Painting {
             let rows = &land.rows[first..next];
             let top = rows.iter().map(|row| row.top).fold(h, f32::min);
             let tall = h + 9.0 - top;
-            let color = mix(ground, ink, least + 0.05 * rows[0].hill).opacity(shown);
+            let color = mix(ground, ink, 0.02 + 0.05 * rows[0].hill).opacity(shown);
             let color = match first < land.meadow {
                 true => linear_gradient(
                     180.0,
@@ -1311,14 +1269,10 @@ impl Painting {
         }
         let Model { h, ref land, .. } = *self.model;
         let columns = land.xs.len();
-        let light = self.shades.light;
         let under = ((sun + 8.0) / STEP / 2.0).round() as usize * 2;
         let under = under.clamp(2, columns - 3);
-        let cold = match light {
-            true => rgb(70, 110, 140),
-            false => rgb(104, 150, 178),
-        };
-        let shown = shown * row.most * if light { 0.56 } else { 0.6 };
+        let cold = rgb(104, 150, 178);
+        let shown = shown * row.most * 0.6;
         let edge = shown * (0.24 + 0.14 * row.hill) * 1.25;
         let [before, after] = self.line(pen, row, sun, under);
         let (first, middle, last) = (land.xs[0], land.xs[under], land.xs[columns - 1]);
@@ -1340,7 +1294,7 @@ impl Painting {
         let (Some(first), Some(last)) = (water.spots.first(), water.spots.last()) else {
             return;
         };
-        let (light, t, z) = (self.shades.light, self.moment.t, f64::from(row.z));
+        let (t, z) = (self.moment.t, f64::from(row.z));
         let foot = (water.y - land.level) / (h - land.level);
         let shown = shown * lerp(1.0, 0.25, smooth(0.66, 1.0, foot));
         let spot = |&(x, wide, under): &(f32, f32, f32)| {
@@ -1368,14 +1322,10 @@ impl Painting {
             }
             before = next;
         }
-        let (tint, most) = match light {
-            true => (rgb(60, 130, 156), 0.6),
-            false => (rgb(140, 204, 226), 0.62),
-        };
-        let glint = mix(ink, gpui::white(), if light { 0.0 } else { 0.25 });
+        let glint = mix(ink, gpui::white(), 0.25);
         let within = (first.0, water.y - 6.0, (last.0 - first.0).max(1.0), 12.0);
         let [thin, bright] = shapes;
-        let color = mix(ink, tint, 0.6).opacity(shown * most);
+        let color = mix(ink, rgb(140, 204, 226), 0.6).opacity(shown * 0.62);
         pen.paint(thin, within, color, window);
         pen.paint(bright, within, glint.opacity(shown * 0.9), window);
     }
@@ -1477,7 +1427,6 @@ impl Painting {
     fn stars(&self, pen: Pen, ink: Hsla, window: &mut Window) {
         let model = &self.model;
         let Moment { t, open, .. } = self.moment;
-        let light = self.shades.light;
         let turn = (t * TURN).rem_euclid(2.0 * std::f64::consts::PI) as f32;
         let grown = out(open);
         // Finer than the screen shows, a line is as thin as it can be and shows less.
@@ -1494,23 +1443,18 @@ impl Painting {
                 long: self.trail * grown,
                 thick: star.thick,
                 tint: star.tint,
-                shown: shown * if light { 0.75 } else { 1.0 },
+                shown,
                 off: OFF_OTHERS,
             };
             self.arc(pen, &mut arcs, arc, finest);
         }
-        let tints = match light {
-            true => [ink; 3],
-            false => [
-                ink,
-                mix(ink, rgb(186, 210, 236), 0.8),
-                mix(ink, rgb(236, 222, 198), 0.8),
-            ],
-        };
+        let tints = [
+            ink,
+            mix(ink, rgb(186, 210, 236), 0.8),
+            mix(ink, rgb(236, 222, 198), 0.8),
+        ];
         self.flush(pen, &mut arcs, &tints, window);
-        let colors: Vec<Hsla> = (self.stars.iter())
-            .map(|(star, _)| self.shades.star(star.color))
-            .collect();
+        let colors: Vec<Hsla> = self.stars.iter().map(|(star, _)| star.color).collect();
         for (nth, (star, come)) in self.stars.iter().enumerate() {
             let arc = Arc {
                 far: star.far,
@@ -1526,7 +1470,7 @@ impl Painting {
         self.flush(pen, &mut arcs, &colors, window);
         for ((star, come), &color) in self.stars.iter().zip(&colors) {
             let nth = hash(i64::from((star.angle * 1000.0) as i32), 7);
-            let lit = self.shades.lit(color);
+            let lit = mix(color, gpui::white(), 0.7);
             let end = star.angle + turn + self.trail * (come - 1.0);
             let place = model.at(star.far, end);
             let thick = star.thick();
@@ -1567,11 +1511,7 @@ impl Painting {
                 pen.paint(shape, within, color.opacity(shown), window);
             }
             let (shape, within) = around(thick * 0.92);
-            let core = if light {
-                color
-            } else {
-                mix(color, gpui::white(), 0.65)
-            };
+            let core = mix(color, gpui::white(), 0.65);
             pen.paint(shape, within, core.opacity(*come), window);
         }
         let mut shape = Shape::new();
@@ -1703,10 +1643,8 @@ mod tests {
 
     fn told(picture: &mut Picture, quiet: &Quiet, now: f64) -> Painting {
         let shades = Shades {
-            light: false,
             ground: gpui::black(),
             text: gpui::white(),
-            bright: gpui::white(),
             accent: gpui::white(),
         };
         picture.tell(quiet, (1440.0, 880.0), |_| gpui::white(), now, false);
@@ -1774,10 +1712,8 @@ mod tests {
         still: bool,
     ) -> Painting {
         let shades = Shades {
-            light: false,
             ground: gpui::black(),
             text: gpui::white(),
-            bright: gpui::white(),
             accent: gpui::white(),
         };
         picture.tell(quiet, size, |_| gpui::white(), now, still);

@@ -747,7 +747,7 @@ impl Painting {
         (sun, shown): ((f32, f32), f32),
         window: &mut Window,
     ) {
-        let (light, base, k) = (self.shades.light, self.shades.land(), mare.k);
+        let (base, k) = (self.shades.land(), mare.k);
         let shown = shown * mare.come;
         if shown <= 0.0 || mare.x < -1.5 * k || mare.x > self.model.w + 1.5 * k {
             return;
@@ -758,8 +758,6 @@ impl Painting {
             let far = (mare.x - sun.0).hypot(mare.y - k * 0.7 - sun.1);
             let lit = smooth(0.75, 1.25, far / (self.model.h * super::SUN));
             mix(base, mix(ink, color, 0.15), lit)
-        } else if light {
-            mix(self.shades.ink(), color, 0.34)
         } else {
             mix(ink, color, if mare.color.is_some() { 0.40 } else { 0.0 })
         };
@@ -785,10 +783,9 @@ impl Painting {
         let near = turned(body.near.into_iter().chain(body.trunk).collect());
         let limbs = near.len() - 2;
         let within = (x - 1.4 * k, y - 2.0 * k, 2.8 * k, 2.6 * k);
-        let shades = match (k < PLAIN, light) {
-            (true, _) => [0.62, 0.9, 0.9],
-            (false, false) => [0.30, 0.40, 0.86],
-            (false, true) => [0.38, 0.34, 0.86],
+        let shades = match k < PLAIN {
+            true => [0.62, 0.9, 0.9],
+            false => [0.30, 0.40, 0.86],
         };
         let [under, over, mane] = shades.map(|share| mix(base, color, share).opacity(shown));
         // Nothing shows through what is all there, so that its parts may lie over one another;

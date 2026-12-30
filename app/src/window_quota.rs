@@ -142,10 +142,10 @@ impl PaddockWindow {
             ways.filter(|&(count, times, gap)| count > 0 && width(count, times, gap) <= room);
         let (count, times, gap) = fits.into_iter().next()?;
         let cells = limits[..count].iter().enumerate().map(|(index, limit)| {
-            let dimmer = self.fg(|t| t.agents_dimmer);
+            let dimmer = self.overview_fg(|t| t.agents_dimmer);
             let later = [&limit.when, &limit.age];
             let later = later.into_iter().filter(|text| times && !text.is_empty());
-            let line = quota_view::line(&self.theme, ui, limit);
+            let line = quota_view::line(self.theme.overview(), ui, limit);
             div()
                 .id(("overview-limit", index))
                 .debug_selector(move || format!("overview-limit-{index}"))
@@ -160,7 +160,7 @@ impl PaddockWindow {
                         .child(limit.label())
                         .child(
                             div()
-                                .text_color(quota_view::tone(&self.theme, limit))
+                                .text_color(quota_view::tone(self.theme.overview(), limit))
                                 .child(limit.amount.clone()),
                         )
                         .children(later.map(|text| div().text_color(dimmer).child(text.clone()))),
@@ -179,7 +179,7 @@ impl PaddockWindow {
                     }
                 }))
                 .when(self.quotas.over == Some(index), |cell| {
-                    cell.child(quota_view::all(&self.theme, ui, limit))
+                    cell.child(quota_view::all(self.theme.overview(), ui, limit))
                 })
         });
         Some(
@@ -192,7 +192,7 @@ impl PaddockWindow {
                 .line_height(ui.px(18.0))
                 .whitespace_nowrap()
                 .font_features(quota_view::even())
-                .text_color(self.fg(|t| t.agents_dim))
+                .text_color(self.overview_fg(|t| t.agents_dim))
                 .children(cells.collect::<Vec<_>>()),
         )
     }

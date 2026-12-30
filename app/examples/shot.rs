@@ -45,12 +45,13 @@ use std::{
     time::{Duration, Instant, UNIX_EPOCH},
 };
 
-const HELP: &str = "shot --out FILE.png [--layer none|overview|menubar|kanban|inbox|settings|look] [--look FOLDER] [--light] \
+const HELP: &str = "shot --out FILE.png [--layer none|overview|menubar|kanban|inbox|settings|look] [--look FOLDER] [--light] [--theme NAME] \
 [--asks command|long|wide|question|questions|nothing] [--limits plenty|low|used-up|old|unknown|missing] [--mouse X,Y] \
 [--chat idle|working|asking|approval|unsupported|typing|merged|long] \
 [--quiet HOURS] [--hour 17:30] [--at SECONDS] [--private new|tasks] \
 [--size WIDTHxHEIGHT] [--ui-size PX] [--sidebar WIDTH] [--workspaces] [--icons FOLDER] [--do 'STEP']...
 --workspaces adds more repositories and agents, in workspaces and in none.
+--theme is any theme by its name in the settings, not Lagoon; --light is Lagoon Light.
 --icons draws the kinds' icons from a folder such as ~/.config/paddock/icons, not the silhouettes;
 pictures with them stay out of the repository.
 --quiet leaves no agents: --layer overview is then a picture, of --hour, --at so long after it began.
@@ -140,7 +141,8 @@ struct Ask {
     limits: String,
     mouse: Option<(f32, f32)>,
     steps: Vec<(String, Step)>,
-    light: bool,
+    /// The theme, by its name in the settings.
+    theme: String,
     size: (f32, f32),
     ui_size: Option<f32>,
     /// The sidebar's width, from the config file.
@@ -170,7 +172,7 @@ fn ask(mut args: impl Iterator<Item = String>) -> Result<Ask> {
         limits: "plenty".into(),
         mouse: None,
         steps: Vec::new(),
-        light: false,
+        theme: "lagoon".into(),
         size: (1440.0, 900.0),
         ui_size: None,
         sidebar: None,
@@ -187,7 +189,8 @@ fn ask(mut args: impl Iterator<Item = String>) -> Result<Ask> {
         match arg.as_str() {
             "--out" => out = Some(std::path::absolute(value()?)?),
             "--look" => ask.look = Some(std::path::absolute(value()?)?),
-            "--light" => ask.light = true,
+            "--light" => ask.theme = "lagoon-light".into(),
+            "--theme" => ask.theme = value()?,
             "--do" => {
                 let n = ask.steps.len() + 1;
                 let text = value().with_context(|| format!("step {n}"))?;
@@ -1250,7 +1253,7 @@ fn main() -> Result<()> {
 }
 
 fn draw(ask: &Ask, stage: &Stage) -> Result<()> {
-    let theme = if ask.light { "lagoon-light" } else { "lagoon" };
+    let theme = &ask.theme;
     let mut text = format!("theme = \"{theme}\"\nmascot_enabled = false\n");
     if let Some(px) = ask.ui_size {
         text += &format!("ui_font_size = {px:?}\n");
