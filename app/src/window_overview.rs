@@ -583,7 +583,7 @@ fn hours(now: f64) -> impl Iterator<Item = f64> {
         .filter(|ago| *ago > 20.0 * 60.0)
 }
 
-/// The colours of the timeline, from the theme's.
+/// The colours of the timeline, from the page's.
 #[derive(Clone, Copy)]
 struct Shades {
     ground: Hsla,
@@ -785,25 +785,19 @@ fn paint_light(
     }
 }
 
-/// How the voice's colours, drawn for a dark ground, look on the theme's: on a light one they go
-/// some way to the colour of its text, this one, the whiter the further.
-#[derive(Clone, Copy)]
-struct Tint(Option<Hsla>);
+/// The light on something of `color`: nearly white.
+fn light(color: Hsla) -> Hsla {
+    crate::motion::mix(color, gpui::white(), 0.7)
+}
 
-impl Tint {
-    fn of(self, Shade { color, shown }: Shade) -> Hsla {
-        let [r, g, b] = color.map(|part| part / 255.0);
-        let color = Hsla::from(gpui::Rgba { r, g, b, a: 1.0 });
-        let color = match self.0 {
-            Some(text) => crate::motion::mix(color, text, 0.35 + 0.6 * r.min(g).min(b)),
-            None => color,
-        };
-        color.opacity(shown)
-    }
+/// One of the voice's colours.
+fn shade(Shade { color, shown }: Shade) -> Hsla {
+    let [r, g, b] = color.map(|part| part / 255.0);
+    Hsla::from(gpui::Rgba { r, g, b, a: 1.0 }).opacity(shown)
 }
 
 /// A piece of the voice's wave, `origin` the left end of its middle.
-fn paint_strip(strip: &Strip, tint: Tint, origin: Point<Pixels>, s: f32, window: &mut Window) {
+fn paint_strip(strip: &Strip, origin: Point<Pixels>, s: f32, window: &mut Window) {
     let mut path = gpui::Path::new(place(origin, strip.points[0].0, strip.points[0].1, s));
     // Not at the edge of a curve: filled evenly.
     let inside = point(0.0, 1.0);
@@ -817,8 +811,8 @@ fn paint_strip(strip: &Strip, tint: Tint, origin: Point<Pixels>, s: f32, window:
     }
     let fade = gpui::linear_gradient(
         90.0,
-        gpui::linear_color_stop(tint.of(strip.from), 0.0),
-        gpui::linear_color_stop(tint.of(strip.to), 1.0),
+        gpui::linear_color_stop(shade(strip.from), 0.0),
+        gpui::linear_color_stop(shade(strip.to), 1.0),
     );
     window.paint_path(path, fade);
 }
@@ -1257,13 +1251,11 @@ impl PaddockWindow {
         });
         let quiet = overview::quiet(seats, now());
         let shades = overview_picture::Shades {
-            light: self.theme.is_light(),
-            ground: hsla(self.theme.bg(|t| t.agents_bg), 1.0),
-            text: self.fg(|t| t.agents_text),
-            bright: self.fg(|t| t.bright),
-            accent: self.fg(|t| t.agents_accent),
+            ground: hsla(self.theme.overview().bg(|t| t.agents_bg), 1.0),
+            text: self.overview_fg(|t| t.agents_text),
+            accent: self.overview_fg(|t| t.agents_accent),
         };
-        let theme = self.theme.clone();
+        let theme = self.theme.overview();
         let color =
             |kind: Option<&str>| hsla(theme.fg(card::brand(kind.unwrap_or_default()).color), 1.0);
         let open = self.overview.as_mut()?;
@@ -1339,8 +1331,8 @@ impl PaddockWindow {
             }
         }
         let open = self.overview.as_ref()?;
-        let ground = hsla(self.theme.bg(|t| t.agents_bg), 1.0);
-        let accent = self.fg(|t| t.agents_accent);
+        let ground = hsla(self.theme.overview().bg(|t| t.agents_bg), 1.0);
+        let accent = self.overview_fg(|t| t.agents_accent);
         let bar = title_bar_height(&base, self.pet.is_some());
         let panel = div()
             .id("overview")
@@ -1353,7 +1345,7 @@ impl PaddockWindow {
             .bg(ground)
             .text_size(ui.px(13.0))
             .line_height(relative(1.45))
-            .text_color(self.fg(|t| t.agents_text))
+            .text_color(self.overview_fg(|t| t.agents_text))
             .on_action(
                 cx.listener(|this, _: &menu::SelectNext, _, cx| this.choose_in_overview(true, cx)),
             )
@@ -1456,8 +1448,8 @@ impl PaddockWindow {
     /// Its title bar, `height` tall as the traffic lights have it: the window is moved by it, and
     /// the way back at its right.
     fn overview_bar(&self, height: f32, ui: &UiFont, cx: &mut Context<Self>) -> Stateful<Div> {
-        let cap = self.fg(|t| t.agents_text).opacity(0.1);
-        let bright = self.fg(|t| t.agents_text);
+        let cap = self.overview_fg(|t| t.agents_text).opacity(0.1);
+        let bright = self.overview_fg(|t| t.agents_text);
         div()
             .id("overview-bar")
             .relative()
@@ -1494,7 +1486,7 @@ impl PaddockWindow {
                     .gap(ui.px(6.0))
                     .cursor_pointer()
                     .text_size(ui.px(11.5))
-                    .text_color(self.fg(|t| t.agents_dimmer))
+                    .text_color(self.overview_fg(|t| t.agents_dimmer))
                     .hover(move |style| style.text_color(bright))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(
@@ -1526,7 +1518,7 @@ impl PaddockWindow {
                 text.push_str(&piece);
                 if let Some(state) = state {
                     let color = HighlightStyle {
-                        color: Some(self.fg(state.color())),
+                        color: Some(self.overview_fg(state.color())),
                         ..HighlightStyle::default()
                     };
                     colored.push((from..text.len(), color));
@@ -1545,7 +1537,7 @@ impl PaddockWindow {
                     .text_size(ui.px(37.0))
                     .line_height(relative(1.18))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(self.fg(|t| t.bright))
+                    .text_color(self.overview_fg(|t| t.bright))
                     .children(parts),
             )
             .child(
@@ -1553,7 +1545,7 @@ impl PaddockWindow {
                     .mt(ui.px(7.0))
                     .min_h(ui.px(21.0))
                     .text_size(ui.px(14.5))
-                    .text_color(self.fg(|t| t.agents_dim))
+                    .text_color(self.overview_fg(|t| t.agents_dim))
                     .child(StyledText::new(under).with_highlights(colored)),
             )
     }
@@ -1566,7 +1558,7 @@ impl PaddockWindow {
         let mut under = page.sentence.under.clone();
         let mut colored = Vec::new();
         let color = HighlightStyle {
-            color: Some(self.fg(State::Error.color())),
+            color: Some(self.overview_fg(State::Error.color())),
             ..HighlightStyle::default()
         };
         for (who, until) in quota::used_up(&page.limits) {
@@ -1610,7 +1602,6 @@ impl PaddockWindow {
         let room = voice_wave::room(words, (states, STATUS_GAP), word, width);
         // The middle of the sentence's line, a little lower.
         let middle = above.max(0.0) + ui.scale(37.0 * 1.18 / 2.0 + 3.0);
-        let tint = self.voice_tint();
         let drawn = room.wave.map(|(left, width)| {
             let strips = wave.strips(width);
             canvas(
@@ -1618,7 +1609,7 @@ impl PaddockWindow {
                 move |bounds, _, window, _| {
                     let origin = bounds.left_center();
                     for strip in &strips {
-                        paint_strip(strip, tint, origin, s, window);
+                        paint_strip(strip, origin, s, window);
                     }
                 },
             )
@@ -1637,15 +1628,11 @@ impl PaddockWindow {
                 .text_size(ui.px(12.5))
                 .line_height(ui.px(18.0))
                 .whitespace_nowrap()
-                .text_color(tint.of(wave.word_shade()))
+                .text_color(shade(wave.word_shade()))
                 .child(wave.word())
                 .into_any_element()
         });
         drawn.into_iter().chain(said).collect()
-    }
-
-    fn voice_tint(&self) -> Tint {
-        Tint(self.theme.is_light().then(|| self.fg(|t| t.bright)))
     }
 
     /// What the keys do, at the foot of a page `width` wide, and right of them the limits.
@@ -1657,7 +1644,7 @@ impl PaddockWindow {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let dim = self.fg(|t| t.agents_dim);
+        let dim = self.overview_fg(|t| t.agents_dim);
         let picture = self
             .overview
             .as_ref()
@@ -1682,7 +1669,7 @@ impl PaddockWindow {
             .pb(ui.px(18.0))
             .px(ui.px(SIDE + PAD))
             .text_size(ui.px(11.5))
-            .text_color(self.fg(|t| t.agents_dimmer))
+            .text_color(self.overview_fg(|t| t.agents_dimmer))
             .children(keys.into_iter().map(|(keys, does)| {
                 div()
                     .flex()
@@ -1765,7 +1752,7 @@ impl PaddockWindow {
                 .py(ui.px(7.0))
                 .rounded(ui.px(16.0))
                 .bg(wash(
-                    self.fg(State::Waiting.color()),
+                    self.overview_fg(State::Waiting.color()),
                     0.13 + glow,
                     0.045 + glow,
                 ))
@@ -1788,7 +1775,7 @@ impl PaddockWindow {
         } else {
             State::Waiting
         };
-        self.fg(state.color())
+        self.overview_fg(state.color())
     }
 
     /// Marks what corral cut short.
@@ -1822,7 +1809,7 @@ impl PaddockWindow {
             .hover(|style| style.opacity(0.88))
             .text_size(ui.px(12.5))
             .font_weight(FontWeight::SEMIBOLD)
-            .text_color(hsla(self.theme.bg(|t| t.agents_bg), 1.0));
+            .text_color(hsla(self.theme.overview().bg(|t| t.agents_bg), 1.0));
         if let Some((folder, _)) = ask.look.clone() {
             let look = cx.listener(move |this, _: &ClickEvent, window, cx| {
                 cx.stop_propagation();
@@ -1862,13 +1849,13 @@ impl PaddockWindow {
                         .rounded(ui.px(14.0))
                         .bg(tone.opacity(0.13))
                         .text_size(ui.px(12.5))
-                        .text_color(self.fg(|t| t.agents_text))
+                        .text_color(self.overview_fg(|t| t.agents_text))
                         .child(option.clone())
                 });
                 let small = ask.look.as_ref().map(|(_, small)| {
                     div()
                         .text_size(ui.px(12.5))
-                        .text_color(self.fg(|t| t.agents_dim))
+                        .text_color(self.overview_fg(|t| t.agents_dim))
                         .child(small.clone())
                 });
                 // With the last question, the command and the way to the pane.
@@ -1912,7 +1899,7 @@ impl PaddockWindow {
                             .mb(ui.px(12.0))
                             .text_size(ui.px(18.0))
                             .line_height(relative(1.35))
-                            .text_color(self.fg(|t| t.bright))
+                            .text_color(self.overview_fg(|t| t.bright))
                             .overflow_hidden()
                             .text_ellipsis()
                             .line_clamp(COMMAND_LINES)
@@ -2020,7 +2007,7 @@ impl PaddockWindow {
                     .flex_shrink(if code.is_some() { 0.0 } else { 1.0 })
                     .truncate()
                     .text_size(ui.px(14.0))
-                    .text_color(self.fg(|t| t.bright))
+                    .text_color(self.overview_fg(|t| t.bright))
                     .child(first),
             )
             .children(code)
@@ -2029,7 +2016,7 @@ impl PaddockWindow {
                     div()
                         .flex_shrink_0()
                         .text_size(ui.px(12.0))
-                        .text_color(self.fg(|t| t.agents_dim))
+                        .text_color(self.overview_fg(|t| t.agents_dim))
                         .child(more),
                 )
             })
@@ -2045,41 +2032,32 @@ impl PaddockWindow {
             .children(self.ask_button(index, ask, ui, cx))
     }
 
+    /// A colour of the page's own (P5-257), not the theme's.
+    pub(super) fn overview_fg(&self, pick: Pick) -> Hsla {
+        hsla(self.theme.overview().fg(pick), 1.0)
+    }
+
     fn shades(&self, ground: Hsla) -> Shades {
-        let toward = |share: f32| ground.blend(self.fg(|t| t.agents_dim).opacity(share));
+        let toward = |share: f32| ground.blend(self.overview_fg(|t| t.agents_dim).opacity(share));
         Shades {
             ground,
             hour: toward(0.13),
             line: toward(0.35),
             fork: toward(0.5),
-            light: self.light(self.fg(State::Working.color())),
+            light: light(self.overview_fg(State::Working.color())),
         }
     }
 
     /// The ground of a group, over the page's: a little lighter than it.
     fn band(&self) -> Hsla {
-        if self.theme.is_light() {
-            gpui::white().opacity(0.4)
-        } else {
-            self.fg(|t| t.agents_accent).opacity(0.055)
-        }
-    }
-
-    /// The light on something of `color`: nearly white, or on a light ground nearly as dark as
-    /// the text.
-    fn light(&self, color: Hsla) -> Hsla {
-        if self.theme.is_light() {
-            crate::motion::mix(color, self.fg(|t| t.bright), 0.55)
-        } else {
-            crate::motion::mix(color, gpui::white(), 0.7)
-        }
+        self.overview_fg(|t| t.agents_accent).opacity(0.055)
     }
 
     /// What someone did before in `state`, fainter than what goes on.
     fn before(&self, state: State, ground: Hsla) -> Hsla {
         let color = match state {
-            State::Working => self.fg(|t| t.agents_accent).opacity(0.45),
-            _ => self.fg(state.color()).opacity(0.5),
+            State::Working => self.overview_fg(|t| t.agents_accent).opacity(0.45),
+            _ => self.overview_fg(state.color()).opacity(0.5),
         };
         ground.blend(color)
     }
@@ -2114,7 +2092,7 @@ impl PaddockWindow {
                     y,
                     thick,
                     color: color.opacity(shown),
-                    end: stretch.now.then(|| self.fg(stretch.state.color())),
+                    end: stretch.now.then(|| self.overview_fg(stretch.state.color())),
                 });
             }
             let did = match stretch.state {
@@ -2161,7 +2139,7 @@ impl PaddockWindow {
         let thick = if lead { THICK } else { THINNER };
         let within = (left.min(track.now), track.now);
         self.overview_stretches(ink, &lane.stretches, within, (y, thick), drawn);
-        let color = self.fg(state.color());
+        let color = self.overview_fg(state.color());
         let radius = if lead { 6.5 } else { 5.0 };
         let (seen, changed) = open.seen.of(&row.who);
         let mut ring = |thick: f32, (large, shown): (f32, f32)| {
@@ -2211,7 +2189,7 @@ impl PaddockWindow {
         let sweep = clock.sweep();
         let mut ink = Ink {
             edge: sweep.map(|swept| swept * (plan.width + SIDE)),
-            working: self.fg(State::Working.color()),
+            working: self.overview_fg(State::Working.color()),
             ..Ink::default()
         };
         // Where the line of the controller above begins.
@@ -2354,12 +2332,12 @@ impl PaddockWindow {
                 .text_size(ui.px(11.0))
                 .line_height(ui.px(16.0))
                 .font_features(even())
-                .text_color(self.fg(|t| t.agents_dimmer))
+                .text_color(self.overview_fg(|t| t.agents_dimmer))
         };
         let marks = hours(time).map(|ago| label(track.at(ago), 2.0).child(clock(time - ago)));
-        let accent = self.fg(|t| t.agents_accent);
+        let accent = self.overview_fg(|t| t.agents_accent);
         let long = plan.height - 24.0;
-        let falling = self.light(accent);
+        let falling = light(accent);
         let fall = open.clock.fall();
         let gaps = ink.horses.iter().map(|horse| {
             let (top, end, hides) = horse.gap(track.now);
@@ -2426,12 +2404,12 @@ impl PaddockWindow {
                         .px(ui.px(10.0))
                         .py(ui.px(4.0))
                         .rounded(ui.px(9.0))
-                        .bg(ground.blend(self.fg(|t| t.agents_text).opacity(0.12)))
+                        .bg(ground.blend(self.overview_fg(|t| t.agents_text).opacity(0.12)))
                         .whitespace_nowrap()
                         .text_size(ui.px(12.0))
                         .line_height(ui.px(17.0))
                         .font_features(even())
-                        .text_color(self.fg(|t| t.bright))
+                        .text_color(self.overview_fg(|t| t.bright))
                         .child(tip.text.clone()),
                 )
         });
@@ -2540,7 +2518,7 @@ impl PaddockWindow {
             What::Machine(name) => {
                 return words_at(SIDE + PAD, line.top + 4.0)
                     .text_size(ui.px(12.0))
-                    .text_color(self.fg(|t| t.agents_dimmer))
+                    .text_color(self.overview_fg(|t| t.agents_dimmer))
                     .child(format!("On {name}"))
                     .into_any_element();
             }
@@ -2551,7 +2529,7 @@ impl PaddockWindow {
         };
         let id = |part: &str| SharedString::from(format!("overview-{part}-{who}"));
         let idle = row.state == State::Idle;
-        let accent = self.fg(|t| t.agents_accent);
+        let accent = self.overview_fg(|t| t.agents_accent);
         let lit = open.lit(&row.who);
         // Lit a while too when its state has changed.
         let resting = if lit { 0.065 } else { 0.0 };
@@ -2566,16 +2544,16 @@ impl PaddockWindow {
         let text = if idle {
             self.soft()
         } else {
-            self.fg(|t| t.agents_text)
+            self.overview_fg(|t| t.agents_text)
         };
-        let dimmer = self.fg(|t| t.agents_dimmer);
+        let dimmer = self.overview_fg(|t| t.agents_dimmer);
         let first = div().flex().items_baseline().gap(ui.px(11.0));
         let first = match name {
             Some(name) => first.child(self.overview_name(name, !idle, plan.room, ui)),
             None => first
                 .text_size(ui.px(if plan.room.lines > 0 { 14.0 } else { 13.5 }))
                 .line_height(ui.px(22.0))
-                .text_color(self.fg(|t| t.agents_dim))
+                .text_color(self.overview_fg(|t| t.agents_dim))
                 .child(
                     div()
                         .flex_shrink_0()
@@ -2615,7 +2593,7 @@ impl PaddockWindow {
                 Some(_) => second
                     .mt(ui.px(1.0))
                     .line_height(ui.px(18.0))
-                    .text_color(self.fg(|t| t.agents_dim))
+                    .text_color(self.overview_fg(|t| t.agents_dim))
                     .line_clamp(said_lines(row, plan.room, plan.width)),
                 None => second
                     .line_height(ui.px(17.0))
@@ -2655,10 +2633,10 @@ impl PaddockWindow {
         let brand = row.kind.as_deref().map(card::brand);
         let face = (brand.as_ref(), row.who.name.as_str());
         let lively = !matches!(row.state, State::Idle | State::Reply);
-        let face = crate::sidebar::face(&self.theme, ui, face, side, lively);
+        let face = crate::sidebar::face(self.theme.overview(), ui, face, side, lively);
         // Where the user came from: the sidebar's light, out before the timeline (P5-247, P5-248).
         let in_front = self.in_front(&row.who);
-        let shine = light_color(&self.theme).a;
+        let shine = light_color(self.theme.overview()).a;
         let lit_at =
             |down| accent.opacity(ROW_SELECTED + (1.0 - ROW_SELECTED) * shine * light_at(down));
         let lights = [lit_at(0.0), lit_at(line.height - 2.0)];
@@ -2673,7 +2651,7 @@ impl PaddockWindow {
             } else {
                 lit_solid
             };
-            crate::sidebar::crown_disc(&self.theme, ui, under)
+            crate::sidebar::crown_disc(self.theme.overview(), ui, under)
                 .left(ui.px(-7.0))
                 .top(ui.px(-8.0))
         });
@@ -2721,7 +2699,7 @@ impl PaddockWindow {
                 .children(row.file.clone().map(|file| {
                     button("file", "Task file")
                         .bg(ground.blend(accent.opacity(0.18)))
-                        .text_color(self.fg(|t| t.agents_text))
+                        .text_color(self.overview_fg(|t| t.agents_text))
                         .on_click(move |_, _, cx| {
                             cx.stop_propagation();
                             cx.open_with_system(&file);
@@ -2757,9 +2735,9 @@ impl PaddockWindow {
                     .whitespace_nowrap()
                     .font_features(even())
                     .text_color(if idle {
-                        self.fg(|t| t.agents_dim)
+                        self.overview_fg(|t| t.agents_dim)
                     } else {
-                        self.fg(row.state.color())
+                        self.overview_fg(row.state.color())
                     })
                     .child(status),
             )
@@ -2768,8 +2746,8 @@ impl PaddockWindow {
 
     /// The names of those with nothing going on: softer than the others, not faint.
     fn soft(&self) -> Hsla {
-        let text = self.fg(|t| t.agents_text);
-        self.fg(|t| t.agents_dim).blend(text.opacity(0.45))
+        let text = self.overview_fg(|t| t.agents_text);
+        self.overview_fg(|t| t.agents_dim).blend(text.opacity(0.45))
     }
 
     /// A repository's name at the head of its lines.
@@ -2786,7 +2764,7 @@ impl PaddockWindow {
             .line_height(ui.px(height))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(if bright {
-                self.fg(|t| t.bright)
+                self.overview_fg(|t| t.bright)
             } else {
                 self.soft()
             })

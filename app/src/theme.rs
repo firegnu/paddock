@@ -10,6 +10,7 @@ use crate::{
     palette::{self, Rgb},
 };
 use anyhow::{Result, anyhow, bail};
+use std::sync::LazyLock;
 
 /// How much of the terminal's background the window's ground around the panes keeps: on a dark
 /// theme, and on a light one (P5-175), where as much would turn it a mid grey; there it lands
@@ -765,6 +766,22 @@ impl Theme {
         self.faded
     }
 
+    /// The Overview's colours (P5-257), the same whatever these are: Tide's, on the midnight blue the
+    /// user chose for its picture. Faded as these are.
+    pub fn overview(&self) -> &'static Theme {
+        static THEMES: LazyLock<[Theme; 2]> = LazyLock::new(|| {
+            let tide = Config {
+                theme: Some(Preset::Tide.name().into()),
+                ..Config::default()
+            };
+            let mut theme = Theme::from_config(&tide).expect("a preset");
+            theme.saddle.agents_bg = Color::Rgb(0x0c, 0x13, 0x24);
+            let faded = theme.faded();
+            [theme, faded]
+        });
+        &THEMES[usize::from(self.faded)]
+    }
+
     /// How the sidebar's column lies over the system's sidebar material: the preset's, whatever
     /// `[colors]` sets.
     pub fn frost(&self) -> Frost {
@@ -1420,6 +1437,53 @@ mod tests {
                 ),
                 "{message}"
             );
+        }
+    }
+
+    /// P5-257: one set of colours whatever the theme and `[colors]` are, faded with the rest.
+    #[test]
+    fn the_overviews_colours_are_the_same_in_every_theme() {
+        type Pick = fn(&crate::preset::Theme) -> Color;
+        let picks: [Pick; 9] = [
+            |t| t.agents_text,
+            |t| t.bright,
+            |t| t.agents_dim,
+            |t| t.agents_dimmer,
+            |t| t.agents_accent,
+            |t| t.agent_working,
+            |t| t.agent_blocked,
+            |t| t.agent_error,
+            |t| t.claude,
+        ];
+        let tide = Preset::Tide.theme();
+        let mut themes: Vec<Theme> = Preset::ALL
+            .map(|p| theme(&format!("theme = \"{}\"", p.name())).unwrap())
+            .into();
+        let colors = "[colors]\nagents_bg = \"#ffffff\"\nagents_text = \"#000000\"";
+        themes.push(theme(colors).unwrap());
+        for theme in themes {
+            let page = theme.overview();
+            assert_eq!(page.bg(|t| t.agents_bg), (0x0c, 0x13, 0x24));
+            assert!(!page.is_light() && !page.is_faded());
+            for pick in picks {
+                assert_eq!(Color::from(page.fg(pick)), pick(&tide));
+            }
+            let away = theme.faded();
+            let away = away.overview();
+            assert!(away.is_faded());
+            assert_eq!(away.bg(|t| t.agents_bg), fade((0x0c, 0x13, 0x24), false));
+        }
+        // What is read on it stands off it.
+        let page = theme("").unwrap();
+        let page = page.overview();
+        let ground = page.bg(|t| t.agents_bg);
+        for pick in picks {
+            let least = if page.fg(pick) == page.fg(|t| t.agents_dimmer) {
+                3.0
+            } else {
+                4.5
+            };
+            assert!(palette::contrast(page.fg(pick), ground) >= least);
         }
     }
 

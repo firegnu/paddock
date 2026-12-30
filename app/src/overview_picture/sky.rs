@@ -15,7 +15,7 @@ impl Painting {
     /// green blue at noon.
     pub(super) fn dome(&self, pen: Pen, low: f32, window: &mut Window) {
         let (w, h) = (self.model.w, self.model.h);
-        let share = self.moment.open * if self.shades.light { 0.85 } else { 1.0 };
+        let share = self.moment.open;
         let (above, below, glow) = if self.moment.hour < 12.0 {
             (rgb(118, 92, 150), rgb(214, 120, 128), rgb(246, 186, 120))
         } else {
@@ -48,7 +48,7 @@ impl Painting {
         const RAYS: i32 = 120;
         let (t, open) = (self.moment.t, self.moment.open);
         let radius = self.model.h * SUN;
-        let shown = open * if self.shades.light { 0.5 } else { 0.46 };
+        let shown = open * 0.46;
         for i in 0..RAYS {
             let odd = i % 2 == 1;
             let turn = i as f32 / RAYS as f32 * 2.0 * PI + wave(t, 0.006);
@@ -134,7 +134,7 @@ impl Painting {
     /// lie close.
     pub(super) fn aurora(&self, pen: Pen, window: &mut Window) {
         let (w, h, open) = (self.model.w, self.model.h, self.moment.open);
-        let (t, light) = (self.moment.t, self.shades.light);
+        let t = self.moment.t;
         let high = rgb(168, 112, 226);
         let curtains = [
             (0.0, 0.02, 0.74, 0.50, 0.36, 1.0),
@@ -171,14 +171,9 @@ impl Painting {
                 let up = h * tall * (0.40 + 0.60 * glow) * (0.72 + 0.28 * ray);
                 let words = smooth(w * 0.36, w * 0.14, x);
                 let words = words * smooth(h * 0.38, h * 0.16, y - up * 0.5);
-                let shown = bright * (1.0 - 0.85 * words) * if light { 0.42 } else { 0.50 };
+                let shown = bright * (1.0 - 0.85 * words) * 0.50;
                 let hue = 0.5 + 0.9 * noise(wide * 2.0 + 4.0, t * 0.05);
                 let low = mix(rgb(124, 240, 178), rgb(108, 206, 220), hue.clamp(0.0, 1.0));
-                let low = if light {
-                    mix(low, rgb(20, 120, 110), 0.55)
-                } else {
-                    low
-                };
                 let between = mix(low, high, 0.6);
                 // From above: it comes up out of the sky, is brightest near its foot, and ends.
                 let stops = [
@@ -202,11 +197,7 @@ impl Painting {
     /// The fireflies in the grass; they go out before they come to the words at the foot.
     pub(super) fn fireflies(&self, pen: Pen, window: &mut Window) {
         let (h, t) = (self.model.h, self.moment.t);
-        let color = if self.shades.light {
-            rgb(170, 130, 30)
-        } else {
-            rgb(236, 222, 140)
-        };
+        let color = rgb(236, 222, 140);
         for i in 0..26_i64 {
             let phase = i as f32;
             let sway = |speed: f64, from: f32| (wave(t, speed) + from).sin();
