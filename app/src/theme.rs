@@ -477,34 +477,33 @@ const KANAGAWA_LOTUS: Terminal = Terminal {
     selection: rgb(0xc9cbd1),
 };
 
-/// Memphis (P5-194), paddock's own, from the Memphis palette the user gave on 10-27 (see
-/// `preset::memphis`) as the sample has it (`docs/设计稿/P5-194-Memphis主题/`, 丙): the bright hues as
-/// they are, coral red, mint green, yellow, sky cyan, pink magenta, lavender bright magenta, and
-/// cobalt lightened to #7a9bf5 for blue; #7d76a8 bright black, the yellow cursor and an indigo
-/// selection #4a3f8a. As Tide lays them out: the selected card #3a3466 as black, the branches'
-/// #c9c3e6 as white, the warm white text as bright white; the other bright colours are the normal
-/// ones mixed 25% toward white.
+/// Memphis (P5-194), paddock's own, from the Memphis palette the user gave on 10-27, as tuned in
+/// P5-260 (see `preset::memphis`): coral red, mint green, yellow, sky cyan, pink magenta, lavender
+/// bright magenta, and cobalt lightened to #84a3f7 for blue; #8b88a4 bright black, the yellow
+/// cursor and an indigo selection #4a4281. As Tide lays them out: the selected card #39365a as
+/// black, the branches' #cbc8dc as white, the warm white text as bright white; the other bright
+/// colours are the normal ones mixed 25% toward white.
 const MEMPHIS: Terminal = Terminal {
     ansi: [
-        rgb(0x3a3466),
-        rgb(0xff5a5f),
-        rgb(0xa9e6c6),
-        rgb(0xffc93c),
-        rgb(0x7a9bf5),
-        rgb(0xff8db5),
-        rgb(0x8dd3f6),
-        rgb(0xc9c3e6),
-        rgb(0x7d76a8),
-        rgb(0xff8387),
-        rgb(0xbfecd4),
-        rgb(0xffd76d),
-        rgb(0x9bb4f8),
-        rgb(0xd3beff),
-        rgb(0xaadef8),
-        rgb(0xfff8ec),
+        rgb(0x39365a),
+        rgb(0xf87271),
+        rgb(0x8dddb5),
+        rgb(0xf5c758),
+        rgb(0x84a3f7),
+        rgb(0xf99fbd),
+        rgb(0x82d0f7),
+        rgb(0xcbc8dc),
+        rgb(0x8b88a4),
+        rgb(0xfa9595),
+        rgb(0xaae6c8),
+        rgb(0xf8d582),
+        rgb(0xa3baf9),
+        rgb(0xc8aefb),
+        rgb(0xa1dcf9),
+        rgb(0xf4eee5),
     ],
-    cursor: rgb(0xffc93c),
-    selection: rgb(0x4a3f8a),
+    cursor: rgb(0xf5c758),
+    selection: rgb(0x4a4281),
 };
 
 /// Memphis Light (P5-194), Memphis's light version from the same palette, as the sample has it
@@ -970,6 +969,61 @@ mod tests {
         }
         let (a, b) = (luminance(a), luminance(b));
         (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    /// How far apart two colours look, as OKLab has it, times a hundred.
+    fn apart(a: Rgb, b: Rgb) -> f64 {
+        fn lab((r, g, b): Rgb) -> [f64; 3] {
+            let linear = |channel: u8| {
+                let value = f64::from(channel) / 255.0;
+                if value <= 0.04045 {
+                    value / 12.92
+                } else {
+                    ((value + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            let (r, g, b) = (linear(r), linear(g), linear(b));
+            let l = (0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b).cbrt();
+            let m = (0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b).cbrt();
+            let s = (0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b).cbrt();
+            [
+                0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s,
+                1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s,
+                0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s,
+            ]
+        }
+        let (a, b) = (lab(a), lab(b));
+        let squares = a.iter().zip(b).map(|(a, b)| (a - b).powi(2));
+        squares.sum::<f64>().sqrt() * 100.0
+    }
+
+    /// Memphis's words (P5-260): the quietest read on the terminal's ground, the four kinds of
+    /// text are each well apart from the next, and a keyword is from the code round it.
+    #[test]
+    fn memphis_words_read_and_stand_apart() {
+        let theme = theme("theme = \"memphis\"").unwrap();
+        let mut short = Vec::new();
+        let quietest = contrast(theme.fg(|t| t.agents_dimmer), theme.terminal().background);
+        if quietest < 4.5 {
+            short.push(format!("quietest: {quietest:.2}:1 < 4.5:1"));
+        }
+        let text = [
+            theme.fg(|t| t.agents_text),
+            theme.fg(|t| t.agents_branch),
+            theme.fg(|t| t.agents_dim),
+            theme.fg(|t| t.agents_dimmer),
+        ];
+        for (nth, pair) in text.windows(2).enumerate() {
+            let apart = apart(pair[0], pair[1]);
+            if apart < 9.0 {
+                short.push(format!("text {nth} and the next: {apart:.1} < 9"));
+            }
+        }
+        let keyword = apart(theme.fg(|t| t.agents_purple), theme.fg(|t| t.agents_branch));
+        if keyword < 8.0 {
+            short.push(format!("keywords and code: {keyword:.1} < 8"));
+        }
+        assert!(short.is_empty(), "{}", short.join("\n"));
     }
 
     /// A workspace's tile (P5-201): its letters read on its tint over the sidebar, in every
