@@ -122,10 +122,20 @@ pub(crate) fn hidden(cx: &App) -> bool {
         .is_some_and(|windows| windows.hidden.is_some())
 }
 
+/// The Dock's icon, or paddock opened again, while the main window is put away: it comes back with
+/// the Overview first (P5-262).
 pub(crate) fn reopen(cx: &mut App) {
-    if hidden(cx)
-        && let Some(main) = main(cx)
-    {
+    if let Some(main) = main(cx).filter(|_| hidden(cx)) {
+        let _ = main.update(cx, |main, window, cx| {
+            bring_forward(window, cx).detach();
+            main.show_overview_first(window, cx);
+        });
+    }
+}
+
+/// Brings the main window back as it was, when it is put away.
+pub(crate) fn bring_back(cx: &mut App) {
+    if let Some(main) = main(cx).filter(|_| hidden(cx)) {
         let _ = main.update(cx, |_, window, cx| bring_forward(window, cx).detach());
     }
 }
