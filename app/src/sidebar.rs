@@ -209,7 +209,7 @@ const ROW_STAR: f32 = 10.0;
 /// share there and out so far down: together they ease out, and an open card's details lie below
 /// (P5-248).
 const ROW_HOVERED: f32 = 0.06;
-pub(crate) const ROW_SELECTED: f32 = 0.09;
+const ROW_SELECTED: f32 = 0.09;
 const ROW_LIGHT: [(f32, f32); 2] = [(0.1, 48.0), (0.1, 96.0)];
 /// As much of it on a light theme, for the words to read.
 const ROW_LIGHT_FAINTER: f32 = 0.55;
@@ -234,7 +234,7 @@ const AVATAR_PICTURE: f32 = 24.0;
 /// A controller's crown (P5-182): the glyph on the avatar's top corner, the ground it is ringed
 /// in, and how far that disc hangs past the avatar's corner.
 const CROWN: f32 = 13.0;
-const CROWN_PAD: f32 = 17.0;
+pub(crate) const CROWN_PAD: f32 = 17.0;
 const CROWN_PAD_RADIUS: f32 = 9.0;
 /// How strongly the kind's colour tints the avatar.
 const AVATAR_TINT: f32 = 0.13;
@@ -4048,7 +4048,7 @@ impl RenderOnce for AgentCard {
 }
 
 /// The light's colour in `theme`.
-pub(crate) fn light_color(theme: &Theme) -> Hsla {
+fn light_color(theme: &Theme) -> Hsla {
     let share = if theme.is_light() {
         ROW_LIGHT_FAINTER
     } else {
@@ -4058,7 +4058,8 @@ pub(crate) fn light_color(theme: &Theme) -> Hsla {
 }
 
 /// How much of its colour the light has `down` from the top edge.
-pub(crate) fn light_at(down: f32) -> f32 {
+#[cfg(test)]
+fn light_at(down: f32) -> f32 {
     ROW_LIGHT
         .iter()
         .map(|(share, end)| share * (1.0 - down / end).max(0.0))

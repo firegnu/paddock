@@ -45,13 +45,14 @@ use std::{
     time::{Duration, Instant, UNIX_EPOCH},
 };
 
-const HELP: &str = "shot --out FILE.png [--layer none|overview|menubar|kanban|inbox|settings|look] [--look FOLDER] [--light] [--theme NAME] \
+const HELP: &str = "shot --out FILE.png [--layer none|overview|menubar|kanban|inbox|settings|look] [--look FOLDER] [--light] [--theme NAME] [--pane AGENT] \
 [--asks command|long|wide|question|questions|nothing] [--limits plenty|low|used-up|old|unknown|missing] [--mouse X,Y] \
 [--chat idle|working|asking|approval|unsupported|typing|merged|long] \
 [--quiet HOURS] [--hour 17:30] [--at SECONDS] [--private new|tasks] \
 [--size WIDTHxHEIGHT] [--ui-size PX] [--sidebar WIDTH] [--workspaces] [--icons FOLDER] [--do 'STEP']...
 --workspaces adds more repositories and agents, in workspaces and in none.
 --theme is any theme by its name in the settings, not Lagoon; --light is Lagoon Light.
+--pane has that agent in the pane, such as paddock/main, not a shell.
 --icons draws the kinds' icons from a folder such as ~/.config/paddock/icons, not the silhouettes;
 pictures with them stay out of the repository.
 --quiet leaves no agents: --layer overview is then a picture, of --hour, --at so long after it began.
@@ -153,6 +154,8 @@ struct Ask {
     icons: Option<PathBuf>,
     /// The chat on show and how its agent stands.
     chat: Option<Scene>,
+    /// The agent in the pane, not a shell.
+    pane: Option<String>,
     /// No agents, and since how many hours; the hour of the Overview's picture then, and how many
     /// seconds into it it is captured.
     quiet: Option<f64>,
@@ -179,6 +182,7 @@ fn ask(mut args: impl Iterator<Item = String>) -> Result<Ask> {
         workspaces: false,
         icons: None,
         chat: None,
+        pane: None,
         quiet: None,
         hour: None,
         at: None,
@@ -214,6 +218,7 @@ fn ask(mut args: impl Iterator<Item = String>) -> Result<Ask> {
             "--sidebar" => ask.sidebar = Some(value()?.parse()?),
             "--workspaces" => ask.workspaces = true,
             "--icons" => ask.icons = Some(value()?.into()),
+            "--pane" => ask.pane = Some(value()?),
             "--chat" => ask.chat = Some(Scene::read(&value()?)?),
             "--quiet" => ask.quiet = Some(value()?.parse()?),
             "--hour" => {
@@ -1028,16 +1033,18 @@ fn layout(stage: &Stage, ask: &Ask) -> Layout {
         tabs: vec![SavedTab {
             tree: SavedNode::Pane { pane: 0 },
             active: 0,
-            panes: vec![match ask.chat {
-                Some(scene) => Content::Agent {
-                    name: scene.agent().into(),
-                    cwd: None,
-                    instance: None,
+            panes: vec![
+                match ask.chat.map(|scene| scene.agent()).or(ask.pane.as_deref()) {
+                    Some(name) => Content::Agent {
+                        name: name.into(),
+                        cwd: None,
+                        instance: None,
+                    },
+                    None => Content::Shell {
+                        cwd: stage.repo().display().to_string(),
+                    },
                 },
-                None => Content::Shell {
-                    cwd: stage.repo().display().to_string(),
-                },
-            }],
+            ],
         }],
         sidebar_collapsed: false,
         right_sidebar: right_panel::Saved {

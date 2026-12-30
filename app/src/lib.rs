@@ -70,6 +70,7 @@ pub mod motion;
 pub mod new_agent;
 pub mod new_agent_view;
 pub mod overview;
+pub mod overview_glow;
 pub mod overview_motion;
 pub mod overview_picture;
 pub mod palette;
