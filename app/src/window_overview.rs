@@ -10,11 +10,10 @@ use crate::{
     corral::{Client, NoHistory},
     gallop, integrations, kind_icon,
     overview::{self, Ask, Away, Done, Files, Page, Past, Row, SPAN, State, Wanted, Who},
+    overview_glow::{Band, Glow},
     overview_motion::{self, CALM, Clock, Pace, QUICK, Seen, TAILS, Way},
     overview_picture::{self, Painting, Picture, Scene},
-    quota, reduce_motion,
-    sidebar::{ROW_SELECTED, light_at, light_color},
-    voice_ui,
+    quota, reduce_motion, voice_ui,
     voice_wave::{self, Shade, Signals, Strip, Wave},
 };
 use gpui::{
@@ -46,6 +45,8 @@ const PAD: f32 = 16.0;
 /// The avatars, a controller's and an agent's: how large, and where across the page.
 const LEAD_FACE: (f32, f32) = (30.0, SIDE + PAD);
 const AGENT_FACE: (f32, f32) = (22.0, SIDE + PAD + 42.0);
+/// Where a controller's crown is on its avatar.
+const CROWN_AT: (f32, f32) = (-7.0, -8.0);
 /// Where a controller's words begin, and an agent's.
 const LEAD_WORDS: f32 = SIDE + PAD + 42.0;
 const AGENT_WORDS: f32 = SIDE + PAD + 74.0;
@@ -56,9 +57,11 @@ const SENT_BEND: f32 = 11.0;
 const SENT_END: f32 = SIDE + PAD + 39.0;
 /// The light's tails on it: how long, how much each shows, and how thick.
 const SENT_TAILS: [(f32, f32, f32); 2] = [(30.0, 0.35, 2.0), (10.0, 1.0, 1.8)];
-/// The ground of a group reaches this far above its first line and below its last.
+/// The ground of a group reaches this far above its first line and below its last; and how round
+/// its corners are.
 const BAND_OVER: f32 = 7.0;
 const BAND_UNDER: f32 = 5.0;
+const BAND_ROUND: f32 = 16.0;
 /// How much of the page the words of a line take, the room between them and the timeline, and
 /// the timeline's right end from the page's.
 const WORDS: f32 = 0.34;
@@ -401,6 +404,27 @@ impl Line<'_> {
             What::Repository(_) | What::Machine(_) => None,
         }
     }
+
+    /// The light behind its avatar, for where the user came from.
+    fn glow(&self, room: &Room) -> Glow {
+        let lead = matches!(self.what, What::Lead(..));
+        let ((side, left), above) = face_place(lead, room);
+        let half = side / 2.0;
+        let middle = (left + half, self.top + self.middle - above + half);
+        // What a controller did may make its line taller than its words.
+        Glow::new(middle, lead, self.height.min(room.lead))
+    }
+}
+
+/// The avatar on a line in `room`, a controller's or an agent's: how large and where across the
+/// page, and how far its top is above the line in the timeline.
+fn face_place(lead: bool, room: &Room) -> ((f32, f32), f32) {
+    match (lead, room.lines) {
+        (true, 0) => (LEAD_FACE, 15.0),
+        (true, _) => (LEAD_FACE, 11.0),
+        (false, 0) => (AGENT_FACE, 11.0),
+        (false, _) => (AGENT_FACE, 10.0),
+    }
 }
 
 /// The lines as they lie, unscaled.
@@ -714,49 +738,6 @@ fn round(origin: Point<Pixels>, (x, y, radius): (f32, f32, f32), color: Hsla, s:
         s,
     );
     fill(bounds, color).corner_radii(px(radius * s))
-}
-
-/// The sidebar's light on a line of `width`, from `top` to `bottom` in one fall, going out to the
-/// right (P5-248): strips, as a gradient goes one way only. One layer of them, as GPUI's gradients
-/// are grainy and more add up.
-fn row_light([top, bottom]: [Hsla; 2], width: f32, ui: &UiFont) -> impl IntoElement + use<> {
-    const STEP: f32 = 4.0;
-    let from = (width * 0.4 / STEP).round() * STEP;
-    let (step, radius) = (ui.px(STEP), ui.px(12.0));
-    let (from, steps) = (ui.px(from), ((width - from) / STEP) as usize);
-    gpui::canvas(
-        |_, _, _| (),
-        move |bounds, _, window, _| {
-            let mut strip = |left: Pixels, right: Pixels, shown: f32, radius: Pixels| {
-                let fall = gpui::linear_gradient(
-                    180.0,
-                    gpui::linear_color_stop(top.opacity(shown), 0.0),
-                    gpui::linear_color_stop(bottom.opacity(shown), 1.0),
-                );
-                let strip = Bounds::from_corners(
-                    point(bounds.left() + left, bounds.top()),
-                    point(bounds.left() + right, bounds.bottom()),
-                );
-                window.paint_quad(fill(strip, fall).corner_radii(gpui::Corners {
-                    top_left: radius,
-                    bottom_left: radius,
-                    ..Default::default()
-                }));
-            };
-            strip(px(0.0), from, 1.0, radius);
-            for nth in 0..steps {
-                let left = from + step * nth as f32;
-                let share = 1.0 - (nth as f32 + 0.5) / steps as f32;
-                // Eased, so that neither end shows.
-                let shown = share * share * (3.0 - 2.0 * share);
-                strip(left, left + step, shown, px(0.0));
-            }
-        },
-    )
-    .absolute()
-    .left_0()
-    .top_0()
-    .size_full()
 }
 
 fn paint_light(
@@ -2303,10 +2284,11 @@ impl PaddockWindow {
                 .right(ui.px(SIDE))
                 .top(ui.px(top))
                 .h(ui.px(end - top))
-                .rounded(ui.px(16.0))
+                .rounded(ui.px(BAND_ROUND))
                 .bg(band)
         });
         let bands: Vec<_> = bands.collect();
+        let glow = self.overview_glow(plan, s);
         // What the lines stand on.
         let within = ground.blend(band);
         let shades = self.shades(within);
@@ -2450,6 +2432,7 @@ impl PaddockWindow {
                         .w_full()
                         .h(ui.px(plan.height))
                         .children(bands)
+                        .children(glow)
                         .children(words)
                         .children(nows)
                         .child(drawn)
@@ -2481,6 +2464,27 @@ impl PaddockWindow {
                     )),
             )
         })
+    }
+
+    /// Where the user came from: a light behind that agent's avatar (P5-247, P5-258), on the ground
+    /// of its group.
+    fn overview_glow(&self, plan: &Plan, s: f32) -> Option<impl IntoElement + use<>> {
+        let came = |line: &&Line| line.who().is_some_and(|who| self.in_front(who));
+        let line = plan.lines.iter().find(came)?;
+        let glow = line.glow(plan.room);
+        let mut bands = plan.bands.iter();
+        let &(top, end) = bands.find(|(top, end)| (*top..*end).contains(&line.top))?;
+        let band = Band {
+            left: SIDE,
+            top,
+            end,
+            round: BAND_ROUND,
+        };
+        let color = self.overview_fg(|t| t.agents_accent);
+        let paint = move |bounds: Bounds<Pixels>, _, window: &mut Window, cx: &mut gpui::App| {
+            glow.paint(band, color, (bounds.origin, s), window, cx)
+        };
+        Some(canvas(|_, _, _| {}, paint).absolute().inset_0())
     }
 
     fn show_overview_tip(&mut self, tip: Option<Tip>, cx: &mut Context<Self>) {
@@ -2624,36 +2628,28 @@ impl PaddockWindow {
                 .child(words)
         };
         let lit_solid = ground.blend(lit_ground);
-        let ((side, left), above) = match (name, plan.room.lines) {
-            (Some(_), 0) => (LEAD_FACE, 15.0),
-            (Some(_), _) => (LEAD_FACE, 11.0),
-            (None, 0) => (AGENT_FACE, 11.0),
-            (None, _) => (AGENT_FACE, 10.0),
-        };
+        let ((side, left), above) = face_place(name.is_some(), plan.room);
         let brand = row.kind.as_deref().map(card::brand);
         let face = (brand.as_ref(), row.who.name.as_str());
         let lively = !matches!(row.state, State::Idle | State::Reply);
         let face = crate::sidebar::face(self.theme.overview(), ui, face, side, lively);
-        // Where the user came from: the sidebar's light, out before the timeline (P5-247, P5-248).
-        let in_front = self.in_front(&row.who);
-        let shine = light_color(self.theme.overview()).a;
-        let lit_at =
-            |down| accent.opacity(ROW_SELECTED + (1.0 - ROW_SELECTED) * shine * light_at(down));
-        let lights = [lit_at(0.0), lit_at(line.height - 2.0)];
-        let light = in_front.then(|| row_light(lights, words_end(plan.width) - SIDE, ui));
         let crown = name.map(|_| {
-            // On the light, as far down as the avatar's top edge.
-            let under = if in_front {
-                let [top, bottom] = lights;
-                let down = (line.middle - above) / (line.height - 2.0);
-                let light = accent.opacity(top.a + (bottom.a - top.a) * down);
-                ground.blend(self.band()).blend(lit_ground).blend(light)
+            // On the light, where there is one.
+            let under = if self.in_front(&row.who) {
+                let glow = line.glow(plan.room);
+                let (x, y) = (
+                    left + CROWN_AT.0,
+                    line.top + line.middle - above + CROWN_AT.1,
+                );
+                let half = crate::sidebar::CROWN_PAD / 2.0;
+                let shown = glow.at((x + half, y + half));
+                ground.blend(accent.opacity(shown)).blend(lit_ground)
             } else {
                 lit_solid
             };
             crate::sidebar::crown_disc(self.theme.overview(), ui, under)
-                .left(ui.px(-7.0))
-                .top(ui.px(-8.0))
+                .left(ui.px(CROWN_AT.0))
+                .top(ui.px(CROWN_AT.1))
         });
         let avatar = words_at(left - SIDE, line.middle - above)
             .child(face)
@@ -2718,7 +2714,6 @@ impl PaddockWindow {
             .when(lit || changed > 0.0, |line| line.bg(lit_ground))
             .on_hover(self.overview_hover(row.who.clone(), cx))
             .on_click(self.overview_go(row.who.clone(), cx))
-            .children(light)
             .child(avatar)
             .child(
                 words_at(start - SIDE, line.middle - half)
