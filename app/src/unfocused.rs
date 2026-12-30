@@ -4,6 +4,8 @@
 //! still known and the text still crisp. One of paddock's own windows over another is not out of
 //! the front. The theme hands its colours out so (`Theme::faded`), and each window draws in that
 //! copy while paddock is not in front ([`Front`]); the terminal fades its cells the same way.
+//! Off since P5-259, as the user asked: nothing calls [`watch`], so paddock always counts as in
+//! front and nothing fades. Called as the app starts, it is on again.
 use crate::palette::Rgb;
 use block2::RcBlock;
 use gpui::{App, Global};
