@@ -1180,63 +1180,65 @@ fn kanagawa_lotus() -> Theme {
 
 /// Memphis (P5-194), paddock's own, from the Memphis palette the user gave on 10-27: yellow
 /// #ffc93c, pink #ff8db5, cobalt #2e5be6, coral #ff5a5f, mint #a9e6c6, sky #8dd3f6, lavender
-/// #d3beff and the deep indigo #25214a of its outlines. Grounds, text, quiet text, accent, status
-/// and terminal colours as the sample has them (`docs/设计稿/P5-194-Memphis主题/`, 丙): #1f1b3d for
-/// the terminal, the indigo for the sidebar, #3a3466 for the selected card, warm white #fff8ec
-/// text, #c9c3e6 branches, #9c95c4 and #7d76a8 quiet text. The bright hues read on the indigo as
-/// they are, so they are the status colours: mint idle (and the sandbox), yellow waiting, coral
-/// error, lavender starting, pink stalled; cobalt alone reads too dark there (2.7:1), so working
-/// and the accent are it lightened to #7a9bf5. Rules lie halfway from the sidebar to the selected
-/// card (#302b58), edges a third and a half of the way from the selected card to the quieter text
-/// (#504a7c, #5c5587). Only colours: Memphis's outlines, hard shadows and dots are not a theme's.
+/// #d3beff and the deep indigo #25214a of its outlines, laid out as the sample has them
+/// (`docs/设计稿/P5-194-Memphis主题/`, 丙). Tuned by the user's eye (P5-260), every hue kept: the
+/// indigo grounds with a good quarter less colour, #1e1c34 for the terminal, #252340 for the
+/// sidebar, #39365a for the selected card; the text a softer warm white #f4eee5, and the three
+/// quieter ones, #cbc8dc, #aaa7c0 and #8b88a4, less purple and an even step apart. The bright hues
+/// are the status colours: mint idle (and the sandbox), deepened as it read as white; yellow
+/// waiting and coral error, both calmer; lavender starting, deepened to stand off the code it
+/// marks keywords in; pink stalled. Cobalt reads too dark on the indigo, so working and the accent
+/// are it lightened to #84a3f7. The rules are a little over halfway from the sidebar to the
+/// selected card (#312f4f), the edges between that card and the quietest text (#504d71, #5c587c).
+/// Only colours: Memphis's outlines, hard shadows and dots are not a theme's.
 fn memphis() -> Theme {
     let rgb = |v: u32| Color::Rgb((v >> 16) as u8, (v >> 8) as u8, v as u8);
     Theme {
-        bg: rgb(0x1f1b3d),
-        text: rgb(0xfff8ec),
-        selected: rgb(0x3a3466),
-        agent_selected: rgb(0x3a3466),
-        agent_working: rgb(0x7a9bf5),
-        agent_idle: rgb(0xa9e6c6),
-        agent_blocked: rgb(0xffc93c),
-        agent_stalled: rgb(0xff8db5),
-        agent_error: rgb(0xff5a5f),
-        agent_starting: rgb(0xd3beff),
-        border: rgb(0x504a7c),
-        bright: rgb(0xfff8ec),
-        muted: rgb(0x9c95c4),
-        dim: rgb(0x7d76a8),
-        focus: rgb(0x7a9bf5),
-        connected: rgb(0x8dd3f6),
-        working: rgb(0x7a9bf5),
-        danger: rgb(0xff5a5f),
-        unread: rgb(0xff8db5),
+        bg: rgb(0x1e1c34),
+        text: rgb(0xf4eee5),
+        selected: rgb(0x39365a),
+        agent_selected: rgb(0x39365a),
+        agent_working: rgb(0x84a3f7),
+        agent_idle: rgb(0x8dddb5),
+        agent_blocked: rgb(0xf5c758),
+        agent_stalled: rgb(0xf99fbd),
+        agent_error: rgb(0xf87271),
+        agent_starting: rgb(0xc8aefb),
+        border: rgb(0x504d71),
+        bright: rgb(0xf4eee5),
+        muted: rgb(0xaaa7c0),
+        dim: rgb(0x8b88a4),
+        focus: rgb(0x84a3f7),
+        connected: rgb(0x82d0f7),
+        working: rgb(0x84a3f7),
+        danger: rgb(0xf87271),
+        unread: rgb(0xf99fbd),
         input_text: rgb(0x110f22),
-        reply_code: rgb(0xffc93c),
-        reply_heading: rgb(0x8dd3f6),
-        agents_bg: rgb(0x25214a),
-        agents_border: rgb(0x5c5587),
-        agents_rule: rgb(0x302b58),
-        agents_faint: rgb(0x3a3466),
-        agents_text: rgb(0xfff8ec),
-        agents_branch: rgb(0xc9c3e6),
-        agents_dim: rgb(0x9c95c4),
-        agents_dimmer: rgb(0x7d76a8),
-        agents_accent: rgb(0x7a9bf5),
-        agents_green: rgb(0xa9e6c6),
-        agents_red: rgb(0xff5a5f),
-        agents_blue: rgb(0x7a9bf5),
-        agents_yellow: rgb(0xffc93c),
-        agents_purple: rgb(0xd3beff),
-        agents_sandbox: rgb(0xa9e6c6),
-        claude: rgb(0xff5a5f),
-        codex: rgb(0x7a9bf5),
-        pi: rgb(0xfff8ec),
-        omp: rgb(0xd3beff),
-        amp: rgb(0xffc93c),
-        agy: rgb(0x8dd3f6),
-        kimi: rgb(0xff8db5),
-        canter: rgb(0xa9e6c6),
+        reply_code: rgb(0xf5c758),
+        reply_heading: rgb(0x82d0f7),
+        agents_bg: rgb(0x252340),
+        agents_border: rgb(0x5c587c),
+        agents_rule: rgb(0x312f4f),
+        agents_faint: rgb(0x39365a),
+        agents_text: rgb(0xf4eee5),
+        agents_branch: rgb(0xcbc8dc),
+        agents_dim: rgb(0xaaa7c0),
+        agents_dimmer: rgb(0x8b88a4),
+        agents_accent: rgb(0x84a3f7),
+        agents_green: rgb(0x8dddb5),
+        agents_red: rgb(0xf87271),
+        agents_blue: rgb(0x84a3f7),
+        agents_yellow: rgb(0xf5c758),
+        agents_purple: rgb(0xc8aefb),
+        agents_sandbox: rgb(0x8dddb5),
+        claude: rgb(0xf87271),
+        codex: rgb(0x84a3f7),
+        pi: rgb(0xf4eee5),
+        omp: rgb(0xc8aefb),
+        amp: rgb(0xf5c758),
+        agy: rgb(0x82d0f7),
+        kimi: rgb(0xf99fbd),
+        canter: rgb(0x8dddb5),
         ..Theme::default()
     }
 }
