@@ -1,0 +1,38 @@
+<!doctype html><meta charset=utf-8><title>总览页：我在哪个 agent 的光</title>
+<style>
+body{margin:0;background:#0c1324;color:#dce4ee;font:13px/1.45 Geist,-apple-system,"PingFang SC",sans-serif;-webkit-font-smoothing:antialiased}
+main{width:1360px;margin:0 auto;padding:4px 0 40px}
+h2{font-size:15px;font-weight:600;margin:30px 0 4px;color:#e8eef6}h2 small{font-weight:400;font-size:13px;color:#8595a9;margin-left:10px}
+.pair{display:grid;gap:16px;margin-top:12px}
+.band{position:relative;border-radius:14px;background:rgba(134,193,230,.055);overflow:hidden}
+.row{position:relative;height:66px}.row.kid{height:46px}
+.lead{margin-top:7px}.band .row:last-child{margin-bottom:5px}
+.av{position:absolute;left:16px;top:10px;width:30px;height:30px;border-radius:8px;background:#77797c;display:grid;place-items:center;color:#d3d6da;font-size:22px;line-height:1}
+.kid .av{left:58px;top:6px;width:22px;height:22px;border-radius:6px;font-size:16px}.live .av{background:#d9734f;color:#fff}
+.crown{position:absolute;left:-5px;top:-7px;width:13px;height:9px;background:#86c1e6;clip-path:polygon(0 15%,27% 55%,50% 0,73% 55%,100% 15%,88% 100%,12% 100%)}
+.t{position:absolute;left:58px;top:5px;width:500px}.kid .t{left:90px;top:6px}
+.t b{display:block;font-size:19px;line-height:26px;font-weight:600;color:#b1bfcf}.kid .t b{display:inline;font-size:14px;line-height:20px;font-weight:500;color:#dce4ee;margin-right:10px}
+.t p{margin:1px 0 0;font-size:12.5px;line-height:18px;color:#8595a9;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}.kid .t p{line-height:17px;color:#6b7a8f}
+.kid .t span{color:#8595a9}
+.line{position:absolute;right:150px;top:20px;width:210px;height:1.5px;background:#3a4659}.dot{position:absolute;right:145px;top:15px;width:8px;height:8px;border:2px solid #8595a9;border-radius:9px;background:#0f1a2c}
+.st{position:absolute;right:40px;width:90px;top:11px;font-size:12.5px;color:#8595a9}
+.glow{position:absolute;pointer-events:none}
+/* 现在 */
+.now .me:before{content:"";position:absolute;inset:0 auto 2px 0;width:490px;border-radius:12px;background:linear-gradient(180deg,rgba(134,193,230,.272),rgba(134,193,230,.13));-webkit-mask:linear-gradient(90deg,#000 40%,transparent)}
+/* 甲：从头像散开 */
+.a .me:before{content:"";position:absolute;left:31px;top:25px;width:0;height:0;box-shadow:0 0 0 0 transparent}
+.a .band{isolation:isolate}
+.a .me .g{position:absolute;left:-329px;top:-95px;width:720px;height:240px;background:radial-gradient(closest-side,rgba(134,193,230,.30),rgba(134,193,230,.215) 18%,rgba(134,193,230,.125) 38%,rgba(134,193,230,.055) 60%,rgba(134,193,230,.015) 82%,transparent)}
+.a .kid.me .g{left:-211px;top:-51px;width:560px;height:136px}
+/* 乙：贴着整块的边 */
+.b .band.on:before,.b .kid.me:before{content:"";position:absolute;inset:0;background:linear-gradient(90deg,rgba(134,193,230,.20),rgba(134,193,230,.17) 12%,rgba(134,193,230,.09) 30%,rgba(134,193,230,.03) 44%,transparent 55%)}
+/* 丙：平的一层 */
+.c .band.on{background:rgba(134,193,230,.13)}
+.c .kid.me:before{content:"";position:absolute;inset:0 8px 0 50px;border-radius:9px;background:rgba(134,193,230,.11)}
+.kid.me{z-index:0}
+</style><main id=m></main><script>
+const kid=(me,g)=>`<div class="row kid live ${me?'me':''}">${me?'<i class=g></i>':''}<div class=av>✳</div><div class=t><b>dev-p1-3-1</b><span>P1-3　订单页：列表可以按日期排</span><p>Bash</p></div><div class=line></div><div class=dot></div><div class=st>Working 8m</div></div>`;
+const lead=me=>`<div class="row lead ${me?'me':''}">${me?'<i class=g></i>':''}<div class=av><i class=crown></i>✳</div><div class=t><b>${me?'orchard':'meadow'}</b><p>P1-2 已合并、安装，也推送了。退出再打开就能看到新的订单页，换什么主题都一样。清理：分支、worktree 和它的编译目录都删了，没有进行中的活。</p></div><div class=line></div><div class=dot></div><div class=st>Idle 1m</div></div>`;
+const V=[['now','现在的样子','框里又套一个框，左边贴着、上下空一条，圆角对不上'],['a','甲　从头像散开','没有框，光从头像后面往四周淡完'],['b','乙　整块从左往右亮','光铺满整块，只有一个外框'],['c','丙　平的一层，不要渐变','整块比别的亮一档']];
+m.innerHTML=V.map(([c,n,w])=>`<section class=${c}><h2>${n}<small>${w}</small></h2><div class=pair><div class="band on">${lead(1)}</div><div class=band>${lead(0)}${kid(1)}</div></div></section>`).join('');
+</script>
