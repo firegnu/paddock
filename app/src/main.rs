@@ -187,15 +187,16 @@ fn main() -> Result<()> {
             agent_shell: false,
         }
     };
-    // Started plainly, paddock opens the saved layout; asked for an agent or a program, it opens
-    // that and leaves the saved layout alone.
+    // Started plainly, paddock opens the saved layout, the Overview over it (P5-262); asked for an
+    // agent or a program, it opens that and leaves the saved layout alone.
     let path = paddock::layout_state::default_path();
     let (store, saved) = Store::open(path.clone());
     let window_size = saved
         .as_ref()
         .map(|layout| layout.window_size)
         .unwrap_or_default();
-    let layout = if matches!(launch, Launch::Shell { .. }) {
+    let plain = matches!(launch, Launch::Shell { .. });
+    let layout = if plain {
         (store, saved)
     } else {
         (Store::skip(path), None)
@@ -300,7 +301,13 @@ fn main() -> Result<()> {
                     let window = main_window;
                     windows::announce(window);
                     cx.new(|cx| {
-                        PaddockWindow::new(&config, theme, options, new_shell, layout, window, cx)
+                        let mut main = PaddockWindow::new(
+                            &config, theme, options, new_shell, layout, window, cx,
+                        );
+                        if plain {
+                            main.show_overview_first(window, cx);
+                        }
+                        main
                     })
                 },
             )

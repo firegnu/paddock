@@ -8,8 +8,10 @@ use crate::{
     activity::local_offset,
     card,
     corral::{Client, NoHistory},
+    diagnostics::Startup,
     gallop, integrations, kind_icon,
-    overview::{self, Ask, Away, Done, Files, Page, Past, Row, SPAN, State, Wanted, Who},
+    launch::LoginPath,
+    overview::{self, Ask, Away, Done, Files, Page, Past, Row, SPAN, Sentence, State, Wanted, Who},
     overview_glow::{Band, Glow},
     overview_motion::{self, CALM, Clock, Pace, QUICK, Seen, TAILS, Way},
     overview_picture::{self, Painting, Picture, Scene},
@@ -944,6 +946,15 @@ impl PaddockWindow {
         cx.notify();
     }
 
+    /// The Overview first, as paddock starts or its window is opened again (P5-262), unless a popup
+    /// was left open. What is behind it is not looked at from now on, not from when it is drawn.
+    pub fn show_overview_first(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.popup.is_none() {
+            self.toggle_overview(window, cx);
+            self.cover_sidebars(cx);
+        }
+    }
+
     /// Where the keyboard goes as the Overview closes: where it was, unless that has gone or
     /// another pane is the active one by now.
     pub(super) fn overview_back(&self) -> Option<FocusHandle> {
@@ -1035,8 +1046,14 @@ impl PaddockWindow {
     /// Reads what each machine's agents have done, off the UI thread: as the page opens, every
     /// minute after, and at once when one has ended.
     fn read_pasts(&mut self, cx: &mut Context<Self>) {
+        let startup = cx.try_global::<Startup>();
+        let loading = startup.is_some_and(|startup| startup.login_path == Some(LoginPath::Loading));
         for seat in 0..self.seats.len() {
             let link = self.machines.link(seat).cloned();
+            // This Mac's corral may not be found before the login shell has said where commands are.
+            if link.is_none() && loading {
+                continue;
+            }
             if link.as_ref().is_some_and(|link| !link.online()) {
                 continue;
             }
@@ -1203,6 +1220,16 @@ impl PaddockWindow {
         }
     }
 
+    /// The page as it is drawn: how it all goes is left out until this Mac's corral has answered
+    /// once, for nobody knows yet (P5-262).
+    pub(super) fn overview_shown(&self, cx: &gpui::App) -> Page {
+        let mut page = self.overview_page(cx);
+        if !self.local_sidebar().read(cx).loaded() {
+            page.sentence = Sentence::default();
+        }
+        page
+    }
+
     /// When the picture came that is there to stay, and how much of one there is.
     #[cfg(test)]
     pub(super) fn overview_pictured(&self) -> (Option<f64>, f32) {
@@ -1279,7 +1306,7 @@ impl PaddockWindow {
             self.read_task_files(cx);
             self.read_pasts(cx);
         }
-        let page = self.overview_page(cx);
+        let page = self.overview_shown(cx);
         self.beat_overview(&page, window, cx);
         let window_size = window.viewport_size().map(f32::from);
         let view = (window_size.width, window_size.height);
@@ -1515,6 +1542,8 @@ impl PaddockWindow {
             .px(ui.px(SIDE + PAD))
             .child(
                 risen(div().flex().flex_wrap(), open.clock.rise(0.0), ui)
+                    // As tall before it says anything.
+                    .min_h(ui.px(37.0 * 1.18))
                     .text_size(ui.px(37.0))
                     .line_height(relative(1.18))
                     .font_weight(FontWeight::SEMIBOLD)

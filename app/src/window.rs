@@ -3614,7 +3614,7 @@ impl PaddockWindow {
         crate::awake::apply(config, cx);
         crate::menubar_item::apply(config, cx);
         if windows::hidden(cx) && crate::menubar_item::state(cx).is_none() {
-            cx.defer(windows::reopen);
+            cx.defer(windows::bring_back);
         }
         self.tell_menubar(cx);
         self.update_menus(cx);
@@ -8996,6 +8996,29 @@ esac
                 name: name.into(),
             })
         };
+        // P5-262: started plainly, paddock opens on the Overview, which says nothing of the agents
+        // before corral has answered; Escape leads to the active pane.
+        root.update_in(cx, |root, window, cx| {
+            assert!(!root.local_sidebar().read(cx).loaded());
+            root.show_overview_first(window, cx);
+            assert_eq!(root.popup, Some(Popup::Overview));
+            assert_eq!(root.overview_shown(cx).sentence, Default::default());
+            // The menu bar's panel says what it did.
+            assert!(!root.overview_page(cx).sentence.pieces.is_empty());
+        });
+        let local = root.read_with(cx, |root, _| root.local_sidebar().clone());
+        local.update(cx, |sidebar, cx| sidebar.poll_listing(vec![], cx));
+        root.read_with(cx, |root, cx| {
+            let said = root.overview_shown(cx).sentence;
+            assert_eq!(said.pieces[0].0, "All quiet.");
+            assert_eq!(said.under, "No agents are running.");
+        });
+        cx.simulate_keystrokes("escape");
+        assert_eq!(shown(cx).0, None);
+        root.update_in(cx, |root, window, cx| {
+            let pane = &root.panes[&root.workspace.active_pane()];
+            assert!(pane.focus_handle(cx).is_focused(window));
+        });
         go(agent(None, "p/dev"), cx);
         assert_eq!(shown(cx), (None, 0, Some("p/dev".into())));
         go(Go::Overview, cx);
@@ -9107,6 +9130,43 @@ esac
             list("idle", cx);
             assert!(!unread(cx));
         }
+        // P5-262: opened again, it shows the Overview, over a reply that stays new until its pane is
+        // looked at; a popup left open is there as it was.
+        let reopen = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| windows::close_main(window, Some(false), cx));
+            list("working", cx);
+            list("idle", cx);
+            assert!(unread(cx));
+            cx.cx.update(|cx| {
+                windows::reopen(cx);
+                // Before anything is drawn again.
+                let agent = Agent {
+                    name: "p/dev".into(),
+                    state: Some("idle".into()),
+                    ..Agent::default()
+                };
+                sidebar.update(cx, |sidebar, cx| sidebar.poll_listing(vec![agent], cx));
+            });
+            cx.run_until_parked();
+            assert!(!cx.cx.read(windows::hidden));
+        };
+        cx.simulate_keystrokes("escape");
+        assert_eq!(shown(cx).0, None);
+        for _ in 0..2 {
+            reopen(cx);
+            assert_eq!(shown(cx).0, Some(Popup::Overview));
+            list("idle", cx);
+            assert!(unread(cx));
+            cx.simulate_keystrokes("escape");
+            assert_eq!(shown(cx), (None, 0, Some("p/dev".into())));
+            list("idle", cx);
+            assert!(!unread(cx));
+        }
+        cx.simulate_keystrokes("cmd-shift-p");
+        let left = shown(cx).0;
+        assert!(left.is_some_and(|left| left != Popup::Overview));
+        reopen(cx);
+        assert_eq!(shown(cx).0, left);
         // No icon was made in this run, even though the default setting is on.
         assert!(!cx.simulate_close());
         assert!(cx.cx.read(windows::quitting));
