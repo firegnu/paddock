@@ -15,7 +15,7 @@ const LEAD: &str = "组长";
 pub enum Scene {
     /// None yet: one can be started.
     New,
-    /// As `New`, and ranch cannot start it.
+    /// As `New`, and ranch can neither start one nor list them.
     Refused,
     First,
     Talk,
@@ -29,6 +29,9 @@ pub enum Scene {
     Lost,
     /// With words this paddock does not know.
     Unknown,
+    /// `Done`, its table not open, after others that are closed; and those alone.
+    Past,
+    PastOnly,
     /// `Talk` with this many at the table beside the leader.
     Many(usize),
 }
@@ -47,6 +50,8 @@ impl Scene {
             "nothing" => Scene::Nothing,
             "lost" => Scene::Lost,
             "unknown" => Scene::Unknown,
+            "past" => Scene::Past,
+            "past-only" => Scene::PastOnly,
             many => match many.parse() {
                 Ok(count @ 2..=60) => Scene::Many(count),
                 _ => bail!("--swarm takes no {many}"),
@@ -56,7 +61,10 @@ impl Scene {
 
     /// Whether its table is open from the start.
     pub fn there(self) -> bool {
-        !matches!(self, Scene::New | Scene::Refused)
+        !matches!(
+            self,
+            Scene::New | Scene::Refused | Scene::Past | Scene::PastOnly
+        )
     }
 }
 
@@ -178,7 +186,7 @@ fn swarm(scene: Scene, cwd: &Path) -> (Value, usize) {
         Scene::Talk | Scene::Many(_) => ("discussing", 10, &["agy"], 322.0),
         Scene::Stuck => ("discussing", 10, &[], 322.0),
         Scene::Review => ("reviewing", 15, &["claude", "agy"], 645.0),
-        Scene::Done => ("ended", 17, &[], 772.0),
+        Scene::Done | Scene::Past | Scene::PastOnly => ("ended", 17, &[], 772.0),
         Scene::Draft => ("ended", 17, &[], 1310.0),
         Scene::Nothing => ("ended", 11, &[], 365.0),
         Scene::Lost => ("discussing", 10, &[], 322.0),
@@ -221,13 +229,14 @@ fn swarm(scene: Scene, cwd: &Path) -> (Value, usize) {
         "instance": "i", "state": "waiting", "turns_left": null, "problem": null}),
     );
     let reason = match scene {
-        Scene::Done => Some("done"),
+        Scene::Done | Scene::Past | Scene::PastOnly => Some("done"),
         Scene::Draft => Some("failed"),
         Scene::Nothing => Some("stopped"),
         _ => None,
     };
-    let draft = matches!(scene, Scene::Review | Scene::Done | Scene::Draft).then_some(DRAFT);
-    let conclusion = (scene == Scene::Done).then(|| {
+    let done = matches!(scene, Scene::Done | Scene::Past | Scene::PastOnly);
+    let draft = (done || matches!(scene, Scene::Review | Scene::Draft)).then_some(DRAFT);
+    let conclusion = done.then(|| {
         let more = "- 后台那些页的消息只认当前页，不会改掉眼前这张。\n- 同名重开算新的";
         let last = DRAFT.replace("- 同名重开算新的", more);
         last.replace("#7、#11", "#7、#11、#15")
@@ -249,6 +258,146 @@ fn head(swarm: &Value) -> String {
     let whole = swarm.to_string();
     let inside = whole.strip_suffix('}').unwrap_or(&whole);
     format!("{inside},\"messages\":[")
+}
+
+/// A topic, how many days ago and at what time of day, for how many minutes, where, with whom, and
+/// why it ended.
+type Was = (
+    &'static str,
+    i64,
+    (i64, i64),
+    f64,
+    &'static str,
+    &'static [&'static str],
+    &'static str,
+);
+
+/// The swarms there were in the mockup of P5-270.
+const PAST: [Was; 7] = [
+    (
+        "看板的任务卡片上怎么开一场商量",
+        0,
+        (14, 6),
+        6.0,
+        "~/paddock",
+        &["claude", "codex", "agy", "canter"],
+        "done",
+    ),
+    (
+        "一个人写代码，养什么动物陪着最好",
+        0,
+        (11, 40),
+        9.0,
+        "~",
+        &["claude", "agy"],
+        "done",
+    ),
+    (
+        "corral 断线重连该谁来重试",
+        1,
+        (21, 12),
+        20.0,
+        "~/ranch",
+        &["claude", "codex"],
+        "timeout",
+    ),
+    (
+        "八个嫌疑人里谁拿走了钥匙",
+        1,
+        (20, 30),
+        3.0,
+        "~/swarm-lab",
+        &["claude", "codex", "agy"],
+        "done",
+    ),
+    (
+        "远程机器上的文件怎么预览",
+        2,
+        (16, 55),
+        2.0,
+        "~/paddock",
+        &["codex", "canter"],
+        "stopped",
+    ),
+    (
+        "声纹误拒太多，先查哪一层",
+        3,
+        (10, 21),
+        17.0,
+        "~/paddock-voice",
+        &["claude", "codex", "agy"],
+        "done",
+    ),
+    (
+        "仓库规矩要不要两边统一",
+        4,
+        (15, 48),
+        14.0,
+        "~/ranch",
+        &["claude", "codex", "canter"],
+        "done",
+    ),
+];
+
+/// Writes [`PAST`] into `home/swarm`: `ls-past`, their lines in `ls`, and a folder for each with
+/// its `head` and its messages, those of the one discussion there is, as far as they go for who
+/// took part.
+fn write_past(home: &Path, cwd: &Path, now: f64) -> Result<()> {
+    let dir = home.join("swarm");
+    let offset = paddock::activity::local_offset(now as i64);
+    let today = paddock::activity::day_of(now as i64, offset);
+    let mut lines = Vec::new();
+    for (nth, (topic, ago, (hour, minute), minutes, place, kinds, reason)) in
+        PAST.into_iter().enumerate()
+    {
+        let id = format!("2612{}-{}", 31 - ago, 9 - nth);
+        let started = ((today - ago) * 86_400 + hour * 3600 + minute * 60 - offset) as f64;
+        let place = place.replacen('~', &home.display().to_string(), 1);
+        let done = reason == "done";
+        let mut ids = kinds.to_vec();
+        ids.push(LEAD);
+        lines.push(
+            json!({"id": id, "topic": topic, "cwd": place, "task": null, "phase": "closed",
+                "end_reason": reason, "postman": "exited", "started_at": started,
+                "ended_at": started + minutes * 60.0, "members": ids, "has_conclusion": done})
+            .to_string(),
+        );
+        let (mut swarm, _) = swarm(if done { Scene::Done } else { Scene::Nothing }, cwd);
+        for (key, value) in [
+            ("id", json!(id)),
+            ("topic", json!(topic)),
+            ("cwd", json!(place)),
+            ("phase", json!("closed")),
+            ("end_reason", json!(reason)),
+            ("elapsed", json!(minutes * 60.0)),
+        ] {
+            swarm[key] = value;
+        }
+        let members = swarm["members"].as_array_mut().context("no members")?;
+        members.retain(|member| ids.iter().any(|id| member["id"] == *id));
+        for member in members {
+            member["state"] = json!("gone");
+        }
+        let own = dir.join(&id);
+        fs::create_dir_all(&own)?;
+        let said = SAID
+            .iter()
+            .filter(|(who, ..)| *who == "用户" || ids.contains(who));
+        let last = said.clone().next_back().map_or(1.0, |(_, at, _)| *at);
+        for (n, (from, at, text)) in said.enumerate() {
+            let role = match *from {
+                LEAD => "leader",
+                "用户" => "user",
+                _ => "member",
+            };
+            let message = json!({"n": n + 1, "from": from, "role": role,
+                "at": started + at / last * minutes * 60.0, "text": text});
+            fs::write(own.join(format!("m-{}", n + 1)), message.to_string())?;
+        }
+        fs::write(own.join("head"), head(&swarm))?;
+    }
+    fs::write(dir.join("ls-past"), lines.join(","))?;
+    Ok(())
 }
 
 /// Writes what the run's `ranch` and `corral` answer with into `home/swarm`: `head`, a file for
@@ -318,7 +467,15 @@ pub fn write(scene: Scene, home: &Path, cwd: &Path, now: f64) -> Result<()> {
         listed.push(agent.to_string());
     }
     fs::write(dir.join("listed"), listed.join(","))?;
-    if scene.there() {
+    if matches!(scene, Scene::Past | Scene::PastOnly) {
+        let line = json!({"id": ID, "topic": TOPIC, "cwd": cwd, "task": null, "phase": "ended",
+            "end_reason": "done", "postman": "exited", "started_at": now - elapsed,
+            "ended_at": now, "members": ["claude", "codex", "agy", "canter", LEAD],
+            "has_conclusion": true});
+        fs::write(dir.join("ls-open"), line.to_string())?;
+        write_past(home, cwd, now)?;
+    }
+    if scene.there() || scene == Scene::Past {
         fs::write(dir.join("open"), "")?;
     }
     if scene == Scene::Refused {
@@ -337,6 +494,7 @@ fi
 shift
 case "$1" in ls|show) ;; *) printf '%s\0' "$(($# + 1))" swarm "$@" >> "$HOME/ranch-calls" ;; esac
 show() {
+    [ -d "$dir/$2" ] && dir="$dir/$2"
     /bin/cat "$dir/head"
     n=$(($1 + 1)) comma=
     while [ -f "$dir/m-$n" ]; do
@@ -348,9 +506,18 @@ show() {
 }
 case "$1" in
 ls)
-    if [ -f "$dir/open" ]; then echo '{"ok":true,"swarms":[{"id":"261231-1","topic":"","phase":"discussing"}]}'
-    else echo '{"ok":true,"swarms":[]}'; fi ;;
-show) show "$4" ;;
+    if [ -f "$dir/refused" ]; then
+        echo '{"ok":false,"error":"io","message":"读不到往期的记录：~/.local/state/ranch/swarm 打不开（Permission denied）。先看看这个目录归谁，再试一次"}'
+        exit 1
+    fi
+    lines=
+    if [ -f "$dir/open" ]; then
+        if [ -f "$dir/ls-open" ]; then lines=$(/bin/cat "$dir/ls-open")
+        else lines='{"id":"261231-1","topic":"","phase":"discussing"}'; fi
+    fi
+    if [ -f "$dir/ls-past" ]; then lines="$lines${lines:+,}$(/bin/cat "$dir/ls-past")"; fi
+    printf '{"ok":true,"swarms":[%s]}\n' "$lines" ;;
+show) show "$4" "$2" ;;
 start)
     /bin/sleep 2
     if [ -f "$dir/refused" ]; then
@@ -358,7 +525,7 @@ start)
         exit 1
     fi
     : > "$dir/open"
-    show 0 ;;
+    show 0 none ;;
 tell)
     n=1
     while [ -f "$dir/m-$n" ]; do n=$((n + 1)); done

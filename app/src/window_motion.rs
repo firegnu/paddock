@@ -35,6 +35,7 @@ fn dims(popup: Popup) -> bool {
             | Popup::NewAgent
             | Popup::RemoteAgent
             | Popup::NewSwarm
+            | Popup::PastSwarms
             | Popup::Overview
             | Popup::Look
     )

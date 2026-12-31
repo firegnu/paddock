@@ -106,6 +106,8 @@ pub enum SidebarEvent {
     },
     /// Show this swarm's table, by its number (P5-265).
     Swarm(String),
+    /// Open the list of every swarm there was (P5-270).
+    PastSwarms,
     /// Open the New Agent panel.
     NewAgent,
     /// Open the New Agent panel from a workspace, starting in `start_in` when it says: the

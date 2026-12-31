@@ -308,7 +308,7 @@ fn matches(row: &Row, needle: &str) -> bool {
 }
 
 /// Every word of `needle` in `text`, ignoring case.
-fn words_in(text: &str, needle: &str) -> bool {
+pub(crate) fn words_in(text: &str, needle: &str) -> bool {
     let text = text.to_lowercase();
     needle
         .split_whitespace()

@@ -1,10 +1,11 @@
 //! The swarms in the window (DESIGN §13 P5-265): what ranch says of each, read in the background
-//! while there is one, the tables in the panes, the rows over the sidebar's list and the dialog
-//! that starts one. Ranch runs them; the window only shows them, so nothing here ends with it.
+//! while there is one, the tables in the panes, the rows over the sidebar's list, the dialog
+//! that starts one and the list of all there were (P5-270). Ranch runs them; the window only shows them, so nothing here ends with it.
 //! They are This Mac's, whichever machine is on show.
 use super::*;
 use crate::{
     new_swarm_view::{NewSwarmEvent, NewSwarmView},
+    past_swarms_view::{PastSwarmsEvent, PastSwarmsView},
     sidebar::SwarmRow,
     swarm::{self, Swarm, Tone},
     swarm_view::{Facts, SwarmEvent, SwarmView, Trouble},
@@ -50,6 +51,8 @@ pub(super) struct Swarms {
     /// The dialog that starts one, kept with what was typed in it: once it has started its swarm
     /// only to fade out.
     pub(super) dialog: Option<Entity<NewSwarmView>>,
+    /// The list of every swarm there was, as last opened: once closed only to fade out.
+    pub(super) past: Option<Entity<PastSwarmsView>>,
 }
 
 impl PaddockWindow {
@@ -498,6 +501,10 @@ impl PaddockWindow {
             let theme = self.theme.clone();
             dialog.update(cx, |dialog, cx| dialog.set_theme(theme, cx));
         }
+        if let Some(past) = &self.swarms.past {
+            let theme = self.theme.clone();
+            past.update(cx, |past, cx| past.set_theme(theme, cx));
+        }
     }
 
     /// `New Swarm…`: the dialog, as it was left.
@@ -531,6 +538,47 @@ impl PaddockWindow {
         let focus = dialog.read(cx).focus_handle(cx);
         window.focus(&focus, cx);
         cx.notify();
+    }
+
+    /// `Past Swarms…`: every swarm there was, read now (P5-270).
+    pub fn past_swarms(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.only_here(Only::PastSwarms, cx) {
+            return;
+        }
+        let theme = self.theme.clone();
+        let past = cx.new(|cx| PastSwarmsView::new(theme, cx));
+        cx.subscribe_in(&past, window, Self::on_past_swarms)
+            .detach();
+        let focus = past.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+        self.let_go(Some(Popup::PastSwarms));
+        self.swarms.past = Some(past);
+        self.palette = None;
+        self.chooser = Chooser::default();
+        self.new_task = None;
+        self.popup = Some(Popup::PastSwarms);
+        cx.notify();
+    }
+
+    fn on_past_swarms(
+        &mut self,
+        past: &Entity<PastSwarmsView>,
+        event: &PastSwarmsEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Not from one fading out.
+        if self.swarms.past.as_ref() != Some(past) || self.popup != Some(Popup::PastSwarms) {
+            return;
+        }
+        match event {
+            PastSwarmsEvent::Open(id) => {
+                self.close_popup(window, cx);
+                self.open_swarm(id, window, cx);
+            }
+            PastSwarmsEvent::New => self.new_swarm(window, cx),
+            PastSwarmsEvent::Close => self.close_popup(window, cx),
+        }
     }
 
     fn on_new_swarm(
@@ -1096,5 +1144,275 @@ esac
         root.read_with(cx, |root, _| {
             assert_eq!(root.workspace.swarms(), [ID]);
         });
+    }
+
+    /// What the run's ranch lists: a number, a topic, how many hours ago it was started and how it
+    /// stands, the newest first.
+    fn lists(swarms: &[(&str, &str, f64, Value)]) {
+        let swarms: Vec<Value> = swarms
+            .iter()
+            .map(|(id, topic, ago, with)| {
+                let started = now() - ago * 3600.0;
+                let mut swarm = json!({"id": id, "topic": topic, "cwd": "/demo", "task": null,
+                    "phase": "closed", "end_reason": "done", "postman": "exited",
+                    "started_at": started, "ended_at": started + 600.0,
+                    "members": ["claude", "codex", "组长"], "has_conclusion": true});
+                for (key, value) in with.as_object().into_iter().flatten() {
+                    swarm[key] = value.clone();
+                }
+                swarm
+            })
+            .collect();
+        write("swarms", &json!({"ok": true, "swarms": swarms}));
+    }
+
+    /// [`ID`]'s swarm closed, between a newer one and one that ended this paddock knows not how.
+    fn past() {
+        let gone = MEMBERS.map(|(id, name)| {
+            let role = if name == "leader" { "leader" } else { "member" };
+            json!({"id": id, "role": role, "agent": format!("swarm/{ID}/{name}"),
+                "state": "gone", "turns_left": null, "problem": null})
+        });
+        runs(
+            "closed",
+            3,
+            json!({"conclusion": "## By pane\nSee #3.", "end_reason": "done",
+                "postman": "exited", "members": gone}),
+        );
+        lists(&[
+            ("261231-2", "Newer", 1.0, json!({"cwd": "/other/place"})),
+            (ID, "Which pane?\nAnd why?", 30.0, json!({})),
+            (
+                "261230-1",
+                "Older",
+                31.0,
+                json!({"end_reason": "eclipse", "has_conclusion": false}),
+            ),
+        ]);
+    }
+
+    fn list(root: &Entity<PaddockWindow>, cx: &mut VisualTestContext) {
+        root.update_in(cx, |root, window, cx| root.past_swarms(window, cx));
+        until(cx, "a list", |cx| there(cx, "past-swarm-261231-1"));
+    }
+
+    fn popup(root: &Entity<PaddockWindow>, cx: &VisualTestContext) -> Option<Popup> {
+        root.read_with(cx, |root, _| root.popup)
+    }
+
+    #[gpui::test]
+    fn past_swarms_are_listed_once_and_found_by_typing(cx: &mut gpui::TestAppContext) {
+        if !at_home("past_swarms_are_listed_once_and_found_by_typing") {
+            return;
+        }
+        past();
+        let (root, cx) = open(cx);
+        until(cx, "listed", |cx| cards(&root, cx) == ["demo/main"]);
+        settle(cx, 30);
+        assert_eq!(written("asked"), "", "not opened, no ranch");
+
+        // From the sidebar's menu.
+        root.update(cx, |root, cx| {
+            root.popup = Some(Popup::Actions);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        click(cx, "menu-past-swarms");
+        until(cx, "a list", |cx| there(cx, "past-swarm-261231-1"));
+        settle(cx, 30);
+        assert_eq!(written("asked").trim_end(), "ls", "read once");
+        // The newest first, with those that are closed.
+        let rows = [
+            "past-swarm-261231-2",
+            "past-swarm-261231-1",
+            "past-swarm-261230-1",
+        ];
+        let tops = rows.map(|row| cx.debug_bounds(row).expect(row).top());
+        assert!(tops[0] < tops[1] && tops[1] < tops[2]);
+        assert!(!there(cx, "swarm-row-261231-1"), "not in the sidebar");
+
+        cx.simulate_input("pane");
+        assert_eq!(rows.map(|row| there(cx, row)), [false, true, false]);
+        cx.simulate_keystrokes("cmd-a");
+        cx.simulate_input("other/pl");
+        assert_eq!(rows.map(|row| there(cx, row)), [true, false, false]);
+        cx.simulate_input("zz");
+        assert!(there(cx, "past-swarms-none"));
+        cx.simulate_keystrokes("enter");
+        assert_eq!(popup(&root, cx), Some(Popup::PastSwarms));
+        cx.simulate_keystrokes("escape");
+        assert_eq!(popup(&root, cx), None);
+
+        // An input method's words are its own until they are picked.
+        list(&root, cx);
+        root.update_in(cx, |root, window, cx| {
+            let input = root.swarms.past.as_ref().unwrap().read(cx).input().clone();
+            input.update(cx, |input, cx| {
+                gpui::EntityInputHandler::replace_and_mark_text_in_range(
+                    input, None, "zz", None, window, cx,
+                );
+            });
+            assert!(input.read(cx).composing());
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("down enter escape");
+        assert_eq!(popup(&root, cx), Some(Popup::PastSwarms));
+        root.read_with(cx, |root, cx| {
+            let input = root.swarms.past.as_ref().unwrap().read(cx).input();
+            assert!(input.read(cx).composing());
+            assert_eq!(root.workspace.tabs.len(), 1);
+        });
+        assert_eq!(
+            rows.map(|row| there(cx, row)),
+            [true; 3],
+            "not found by them"
+        );
+        root.update_in(cx, |root, window, cx| {
+            let input = root.swarms.past.as_ref().unwrap().read(cx).input().clone();
+            input.update(cx, |input, cx| {
+                gpui::EntityInputHandler::replace_text_in_range(input, None, "pane", window, cx);
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(rows.map(|row| there(cx, row)), [false, true, false]);
+        // A click beside it closes it.
+        cx.simulate_click(point(px(20.0), px(700.0)), Modifiers::default());
+        assert_eq!(popup(&root, cx), None);
+        assert_eq!(written("asked").matches("ls").count(), 2);
+        assert!(!written("asked").contains("show"));
+    }
+
+    #[gpui::test]
+    fn a_closed_swarm_opens_to_be_read_and_nothing_more(cx: &mut gpui::TestAppContext) {
+        if !at_home("a_closed_swarm_opens_to_be_read_and_nothing_more") {
+            return;
+        }
+        past();
+        let (root, vcx) = open(cx);
+        list(&root, vcx);
+        vcx.simulate_keystrokes("down enter");
+        assert_eq!(popup(&root, vcx), None);
+        until(vcx, "the list gone", |cx| !there(cx, "past-swarms"));
+        until(vcx, "the conclusion", |cx| there(cx, "swarm-paper"));
+        assert_eq!(numbers(&root, vcx), [1, 2, 3]);
+        for gone in ["swarm-stop", "swarm-close", "swarm-send"] {
+            assert!(!there(vcx, gone), "{gone}");
+        }
+        click(vcx, "swarm-page-table");
+        for seat in ["swarm-seat-codex", "swarm-seat-组长"] {
+            click(vcx, seat);
+        }
+        root.read_with(vcx, |root, _| {
+            assert_eq!(root.workspace.tabs.len(), 2);
+            assert_eq!(root.workspace.tab().panes().len(), 1);
+        });
+        // All of it read, it is read no more, and nothing else is run.
+        settle(vcx, 2);
+        let asked = written("asked").matches("show").count();
+        settle(vcx, 15);
+        assert_eq!(written("asked").matches("show").count(), asked);
+        assert!(
+            written("asked")
+                .lines()
+                .all(|line| line.starts_with("ls") || line.starts_with("show"))
+        );
+        assert_eq!(written("attached"), "");
+        assert!(!there(vcx, "swarm-row-261231-1"));
+
+        // Open already, it is gone to.
+        root.update_in(vcx, |root, window, cx| root.select_tab(0, window, cx));
+        list(&root, vcx);
+        click(vcx, "past-swarm-261231-1");
+        root.read_with(vcx, |root, _| {
+            assert_eq!(
+                (root.workspace.tabs.len(), root.workspace.active_tab),
+                (2, 1)
+            );
+        });
+        assert!(there(vcx, "swarm-board"));
+
+        let (root, cx) = open(cx);
+        until(cx, "read again", |cx| there(cx, "swarm-board"));
+        until(cx, "three", |cx| numbers(&root, cx) == [1, 2, 3]);
+    }
+
+    #[gpui::test]
+    fn a_swarm_not_closed_yet_opens_as_from_its_row(cx: &mut gpui::TestAppContext) {
+        if !at_home("a_swarm_not_closed_yet_opens_as_from_its_row") {
+            return;
+        }
+        std::fs::copy(home("agents"), home("ls")).unwrap();
+        runs("discussing", 2, json!({}));
+        let (root, cx) = open(cx);
+        until(cx, "a row", |cx| there(cx, "swarm-row-261231-1"));
+        // From the clock over the rows.
+        click(cx, "swarm-past");
+        until(cx, "a list", |cx| there(cx, "past-swarm-261231-1"));
+        cx.simulate_keystrokes("enter");
+        until(cx, "a table", |cx| there(cx, "swarm-board"));
+        assert!(there(cx, "swarm-stop") && there(cx, "swarm-send"));
+        assert_eq!(popup(&root, cx), None);
+    }
+
+    #[gpui::test]
+    fn no_past_swarms_or_none_to_be_read_is_said(cx: &mut gpui::TestAppContext) {
+        if !at_home("no_past_swarms_or_none_to_be_read_is_said") {
+            return;
+        }
+        lists(&[]);
+        let (root, cx) = open(cx);
+        let ask = |root: &Entity<PaddockWindow>, cx: &mut VisualTestContext| {
+            root.update_in(cx, |root, window, cx| root.past_swarms(window, cx));
+        };
+        ask(&root, cx);
+        until(cx, "none", |cx| there(cx, "past-swarms-new"));
+        click(cx, "past-swarms-new");
+        assert_eq!(popup(&root, cx), Some(Popup::NewSwarm));
+        cx.simulate_keystrokes("escape");
+
+        let why = |root: &Entity<PaddockWindow>, cx: &VisualTestContext| {
+            root.read_with(cx, |root, cx| {
+                root.swarms.past.as_ref().unwrap().read(cx).trouble()
+            })
+        };
+        let no = json!({"ok": false, "error": "io", "message": "读不到记录"});
+        write("no-ls", &no);
+        ask(&root, cx);
+        until(cx, "why not", |cx| there(cx, "past-swarms-trouble"));
+        assert_eq!(why(&root, cx).as_deref(), Some("读不到记录"));
+        cx.simulate_keystrokes("escape");
+
+        let old =
+            "#!/bin/sh\necho '{\"ok\":false,\"error\":\"usage\",\"message\":\"?\"}'\nexit 2\n";
+        std::fs::write(home("ranch"), old).unwrap();
+        ask(&root, cx);
+        until(cx, "too old", |cx| there(cx, "past-swarms-trouble"));
+        assert!(why(&root, cx).unwrap().contains("no swarm command"));
+    }
+
+    #[gpui::test]
+    fn the_selected_past_swarm_is_in_view(cx: &mut gpui::TestAppContext) {
+        if !at_home("the_selected_past_swarm_is_in_view") {
+            return;
+        }
+        // One a day, more than there is room for.
+        let ids: Vec<String> = (1..=30).map(|n| format!("2611{n:02}-1")).collect();
+        let mut swarms: Vec<_> = (1..=30)
+            .zip(&ids)
+            .map(|(ago, id)| (&**id, "Older", f64::from(ago) * 24.0, json!({})))
+            .collect();
+        swarms.insert(0, (ID, "Which pane?", 1.0, json!({})));
+        lists(&swarms);
+        let (root, cx) = open(cx);
+        list(&root, cx);
+        let panel = cx.debug_bounds("past-swarms").unwrap();
+        cx.simulate_keystrokes(&["down"; 30].join(" "));
+        cx.run_until_parked();
+        let row = cx.debug_bounds("past-swarm-261130-1").unwrap();
+        assert!(row.top() > panel.top() && row.bottom() < panel.bottom());
+        cx.simulate_keystrokes(&["up"; 30].join(" "));
+        cx.run_until_parked();
+        let row = cx.debug_bounds("past-swarm-261231-1").unwrap();
+        assert!(row.top() > panel.top() && row.bottom() < panel.bottom());
     }
 }

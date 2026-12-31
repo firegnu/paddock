@@ -52,6 +52,8 @@ actions!(
         NewAgent,
         /// Open the dialog that starts a swarm (P5-265).
         NewSwarm,
+        /// Open the list of every swarm there was (P5-270).
+        PastSwarms,
         StopAgent,
         /// Start in the New Agent panel.
         CreateAgent,
@@ -285,6 +287,7 @@ pub fn menus(fold: bool, by_name: bool, collapsed: bool, right_open: bool) -> Ve
     let mut agent = Menu::new("Agent").items([
         MenuItem::action("New Agent…", NewAgent),
         MenuItem::action("New Swarm…", NewSwarm),
+        MenuItem::action("Past Swarms…", PastSwarms),
         MenuItem::action("Stop Agent…", StopAgent),
         MenuItem::separator(),
         MenuItem::action("Search…", Search),
@@ -525,6 +528,7 @@ mod tests {
             [
                 "New Agent…",
                 "New Swarm…",
+                "Past Swarms…",
                 "Stop Agent…",
                 "-",
                 "Search…",

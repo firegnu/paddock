@@ -256,6 +256,24 @@ impl Look {
                 .into_any_element(),
         }
     }
+
+    /// [`Self::icon`] at the table, grey once the swarm is closed: nobody sits there any more.
+    fn seated(
+        &self,
+        swarm: &Swarm,
+        id: &str,
+        size: f32,
+        theme: &Theme,
+        color: Option<Hsla>,
+    ) -> AnyElement {
+        if !swarm.closed() {
+            return self.icon(id, size, theme, color);
+        }
+        match kind_icon::of(swarm::kind(id)) {
+            Some(icon) => icon.greyed(true).render(self.ui.px(size), self.ink.dimmer),
+            None => self.icon(id, size, theme, Some(self.ink.dimmer)),
+        }
+    }
 }
 
 impl SwarmView {
@@ -568,7 +586,8 @@ impl SwarmView {
                 },
                 used: ink.ground.blend(ink.text.opacity(0.16)),
             });
-        let ground = match member.leader() {
+        let closed = swarm.closed();
+        let ground = match member.leader() && !closed {
             true => ink.accent,
             false => ink.ground.blend(ink.text.opacity(0.10)),
         };
@@ -605,7 +624,7 @@ impl SwarmView {
             _ => None,
         };
         let icon = member.leader().then(|| on(ink.accent, ink));
-        let icon = look.icon(&member.id, seat * 0.34, &self.theme, icon);
+        let icon = look.seated(swarm, &member.id, seat * 0.34, &self.theme, icon);
         let disc = div()
             .relative()
             .flex_shrink_0()
@@ -681,6 +700,7 @@ impl SwarmView {
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(match table.seats {
                             Seats::Bare => color,
+                            _ if closed => ink.dim,
                             _ => ink.bright,
                         })
                         .whitespace_nowrap()
@@ -774,8 +794,8 @@ impl SwarmView {
                         .gap(ui.px(5.0))
                         .text_size(ui.px(SMALL))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(ink.bright)
-                        .child(look.icon(&member.id, 14.0, &self.theme, None))
+                        .text_color(if swarm.closed() { ink.dim } else { ink.bright })
+                        .child(look.seated(swarm, &member.id, 14.0, &self.theme, None))
                         .child(member.name().to_owned()),
                 )
                 .child(

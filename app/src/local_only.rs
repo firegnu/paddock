@@ -1,7 +1,8 @@
 //! What starts on This Mac alone while another machine is on show (DESIGN §13 P5-90, P5-122): a
-//! shell, a workspace and a swarm (P5-265). The sidebar's menu has them off, `This Mac` at their
-//! right; asked for another way (a shortcut, the menu bar, the new tab panel), the sidebar says so
-//! in neutral words with `Switch to This Mac`, which shows This Mac and then does what was asked. A
+//! shell, a workspace, a swarm (P5-265) and the list of past ones (P5-270). The sidebar's menu has
+//! them off, `This Mac` at their right; asked for another way (a shortcut, the menu bar, the new tab
+//! panel), the sidebar says so in neutral words with `Switch to This Mac`, which shows This Mac and
+//! then does what was asked. A
 //! new agent starts on the machine on show (P5-124), in a slim dialog of its own there, once that
 //! machine answers.
 //! The window does the switching and the doing (`window.rs`); the rules live here.
@@ -14,6 +15,7 @@ pub enum Only {
     NewShell,
     NewWorkspace,
     NewSwarm,
+    PastSwarms,
 }
 
 impl Only {
@@ -23,6 +25,7 @@ impl Only {
             Only::NewShell => "Shells open on This Mac.",
             Only::NewWorkspace => "Workspaces are on This Mac.",
             Only::NewSwarm => "Swarms run on This Mac.",
+            Only::PastSwarms => "Past swarms are on This Mac.",
         }
     }
 }

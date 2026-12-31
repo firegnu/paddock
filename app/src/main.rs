@@ -266,6 +266,7 @@ fn main() -> Result<()> {
             cx.defer(|cx| windows::open_new_agent(paddock::new_agent::Place::Current, cx))
         });
         cx.on_action(|_: &menu::NewSwarm, cx| cx.defer(windows::open_new_swarm));
+        cx.on_action(|_: &menu::PastSwarms, cx| cx.defer(windows::open_past_swarms));
         paddock::voice_ui::install(&config, cx);
         if std::env::var_os("PADDOCK_NO_ACTIVATE").is_none() {
             paddock::awake::install(&config, cx);

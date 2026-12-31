@@ -384,6 +384,49 @@ pub struct Listed {
     pub id: String,
     pub topic: String,
     pub phase: String,
+    /// None where ranch did not keep it.
+    pub cwd: Option<String>,
+    pub end_reason: Option<String>,
+    pub postman: String,
+    /// In Unix seconds.
+    pub started_at: f64,
+    pub ended_at: Option<f64>,
+    /// Who takes part, by their numbers in `show`; the leader too.
+    pub members: Vec<String>,
+    pub has_conclusion: bool,
+}
+
+impl Listed {
+    /// How it ended, or that it did not yet.
+    pub fn end(&self) -> (&str, Tone) {
+        let closed = self.phase == "closed";
+        if !closed && self.phase != "ended" && self.postman != "lost" {
+            return ("Going on", Tone::Work);
+        }
+        if !closed {
+            return ("Still open", Tone::Good);
+        }
+        let tone = match self.has_conclusion {
+            true => Tone::Plain,
+            false => Tone::Bad,
+        };
+        let words = match self.end_reason.as_deref() {
+            None | Some("done") if self.has_conclusion => "Conclusion",
+            Some("done") => "Finished",
+            Some("stopped") => "Stopped",
+            Some("timeout") => "Ran out of time",
+            Some("failed") => "Couldn’t go on",
+            Some(other) => other,
+            None => "Closed",
+        };
+        (words, tone)
+    }
+
+    /// Its minutes by the clock, up to `now` while it goes on; at least one.
+    pub fn took(&self, now: f64) -> u64 {
+        let elapsed = self.ended_at.unwrap_or(now) - self.started_at;
+        ((elapsed / 60.0).round() as u64).max(1)
+    }
 }
 
 /// What an agent is doing and for how long, from what corral says of it: `show` does not.
@@ -597,7 +640,7 @@ fn call<T: DeserializeOwned>(
     })
 }
 
-/// Every swarm there is, the newest first.
+/// Every swarm there is, those closed too, the newest first.
 pub fn list(program: &str, cancel: &AtomicBool) -> Result<Vec<Listed>, Refusal> {
     #[derive(Deserialize)]
     struct Swarms {
@@ -750,6 +793,45 @@ exit {exit}
     }
 
     static NEVER: AtomicBool = AtomicBool::new(false);
+
+    #[test]
+    fn the_list_says_how_each_ended() {
+        let lines = json!([
+            {"id": "a-9", "topic": "t", "cwd": null, "task": null, "phase": "discussing",
+                "end_reason": null, "postman": "running", "started_at": 1000.0, "ended_at": null,
+                "members": ["claude", "组长"], "has_conclusion": false, "mood": 1},
+            {"phase": "voting", "postman": "resting"},
+            {"phase": "discussing", "postman": "lost"},
+            {"phase": "ended", "end_reason": "done", "has_conclusion": true},
+            {"phase": "closed", "end_reason": "done", "has_conclusion": true,
+                "started_at": 1000.0, "ended_at": 1370.0},
+            {"phase": "closed", "end_reason": "timeout"},
+            {"phase": "closed", "end_reason": "stopped"},
+            {"phase": "closed", "end_reason": "failed"},
+            {"phase": "closed", "end_reason": "power_cut"},
+            {"phase": "closed", "end_reason": "eclipse", "has_conclusion": true},
+        ]);
+        let lines: Vec<Listed> = serde_json::from_value(lines).unwrap();
+        let ends: Vec<_> = lines.iter().map(Listed::end).collect();
+        assert_eq!(
+            ends,
+            [
+                ("Going on", Tone::Work),
+                ("Going on", Tone::Work),
+                ("Still open", Tone::Good),
+                ("Still open", Tone::Good),
+                ("Conclusion", Tone::Plain),
+                ("Ran out of time", Tone::Bad),
+                ("Stopped", Tone::Bad),
+                ("Couldn’t go on", Tone::Bad),
+                ("power_cut", Tone::Bad),
+                ("eclipse", Tone::Plain),
+            ]
+        );
+        // Until now while it goes on.
+        assert_eq!((lines[0].took(1600.0), lines[4].took(9e9)), (10, 6));
+        assert_eq!(lines[0].took(1001.0), 1);
+    }
 
     #[test]
     fn what_is_typed_reaches_ranch_as_it_is() {
