@@ -1,16 +1,18 @@
 //! The swarms in the window (DESIGN §13 P5-265): what ranch says of each, read in the background
 //! while there is one, the tables in the panes, the rows over the sidebar's list, the dialog
 //! that starts one, the list of all there were (P5-270) and the panel that sends what one came to
-//! to an agent (P5-268). Ranch runs them; the window only shows them, so nothing here ends with it.
+//! to an agent (P5-268); and those on a task of the board's, each started from its card and shown
+//! on it (P5-266). Ranch runs them; the window only shows them, so nothing here ends with it.
 //! They are This Mac's, whichever machine is on show.
 use super::*;
 use crate::{
+    activity,
     corral::Client,
     inbox::{Notice, Target},
-    new_swarm_view::{NewSwarmEvent, NewSwarmView},
+    new_swarm_view::{self, NewSwarmEvent, NewSwarmView},
     past_swarms_view::{PastSwarmsEvent, PastSwarmsView},
     sidebar::SwarmRow,
-    swarm::{self, Limits, Swarm, Tone},
+    swarm::{self, Limits, Listed, Swarm, Talk, Tone},
     swarm_send_view::{self, How, Paper, SendSwarmEvent, SendSwarmView, Sent},
     swarm_view::{Facts, SwarmEvent, SwarmView, Trouble},
 };
@@ -52,6 +54,9 @@ pub(super) struct Swarms {
     rooms: BTreeMap<String, Room>,
     /// Those ranch listed last that are not closed.
     open: BTreeSet<String>,
+    /// Those on a task, closed or not, by number: as ranch listed them last, or as last read when
+    /// they were followed since. For the cards on the board.
+    on_tasks: BTreeMap<String, Talk>,
     listing: bool,
     list_due: Option<Instant>,
     views: HashMap<String, Entity<SwarmView>>,
@@ -63,6 +68,10 @@ pub(super) struct Swarms {
     /// The dialog that starts one, kept with what was typed in it: once it has started its swarm
     /// only to fade out.
     pub(super) dialog: Option<Entity<NewSwarmView>>,
+    /// The one opened from a card on the board last, kept apart from the menu's; and whether it is
+    /// the one that shows.
+    card_dialog: Option<Entity<NewSwarmView>>,
+    from_card: bool,
     /// What Settings has for a new one (P5-267).
     pub(super) limits: Limits,
     /// The list of every swarm there was, as last opened: once closed only to fade out.
@@ -155,10 +164,63 @@ impl PaddockWindow {
         {
             let _ = swarm::save_read(read);
         }
+        self.show_swarm(id, window, cx);
+    }
+
+    /// The table of `id`, at its conclusion if it has one.
+    pub(super) fn show_swarm(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.open_swarm(id, window, cx);
         if let Some(view) = self.swarms.views.get(id) {
             view.update(cx, |view, cx| view.default_page(cx));
         }
+    }
+
+    /// The swarms on a task, for the cards on the board (P5-266): those followed as last read.
+    pub(super) fn talks(&self) -> Vec<Talk> {
+        let mut talks = self.swarms.on_tasks.clone();
+        for (id, room) in &self.swarms.rooms {
+            if let Some(swarm) = room.swarm.as_ref().filter(|_| room.trouble.is_none()) {
+                match swarm.talk() {
+                    Some(talk) => talks.insert(id.clone(), talk),
+                    None => talks.remove(id),
+                };
+            }
+        }
+        talks.into_values().collect()
+    }
+
+    /// A repository's board came before the user's eyes: ranch is asked once which swarms there
+    /// are, though none is followed.
+    pub(super) fn board_shown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.swarms.listing {
+            self.list_swarms(window, cx);
+        }
+    }
+
+    /// The task `id`'s card on This Mac's board, from the table of its swarm, which reads from
+    /// `cwd`.
+    pub(super) fn show_card(
+        &mut self,
+        id: String,
+        cwd: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let dir = cwd.clone();
+        let repo = cx.background_spawn(async move {
+            activity::main_repository("git", &dir, &AtomicBool::new(false))
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let repo = repo.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.show_board(window, cx);
+                if let Some(repo) = repo {
+                    this.kanban
+                        .update(cx, |board, cx| board.show_card(repo, &cwd, id, cx));
+                }
+            });
+        })
+        .detach();
     }
 
     /// The swarm `id`, as last read.
@@ -234,6 +296,15 @@ impl PaddockWindow {
             return;
         }
         let now = cx.background_executor().now();
+        // One not followed any more is on its card as it was last.
+        for (id, room) in &self.swarms.rooms {
+            if !ids.contains(id)
+                && room.trouble.is_none()
+                && let Some(talk) = room.swarm.as_ref().and_then(|swarm| swarm.talk())
+            {
+                self.swarms.on_tasks.insert(id.clone(), talk);
+            }
+        }
         self.swarms.rooms.retain(|id, _| ids.contains(id));
         for id in &ids {
             if !self.swarms.rooms.contains_key(id) {
@@ -258,8 +329,12 @@ impl PaddockWindow {
         self.tell_swarms(cx);
         self.sync_swarm_notices(window, cx);
         if ids.is_empty() {
-            self.swarms.beat = None;
+            let ended = self.swarms.beat.take().is_some();
             (self.swarms.open, self.swarms.list_due) = (BTreeSet::new(), None);
+            // How the last one ended may not have been read: once more for the cards.
+            if ended && self.kanban.read(cx).on_show() {
+                self.board_shown(window, cx);
+            }
             return;
         }
         if self.swarms.beat.is_some() {
@@ -349,6 +424,17 @@ impl PaddockWindow {
             let listed = read.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.swarms.listing = false;
+                let talks = listed.iter().flatten().filter_map(Listed::talk);
+                let talks = talks.map(|talk| (talk.id.clone(), talk)).collect();
+                if this.swarms.on_tasks != talks {
+                    this.swarms.on_tasks = talks;
+                    cx.notify();
+                }
+                // Read only for the board: none is followed.
+                if this.swarms.beat.is_none() {
+                    this.swarms.list_due = None;
+                    return;
+                }
                 // One that could not be read says so itself; the list is as it was.
                 let Ok(listed) = listed else { return };
                 let open = listed.into_iter().filter(|swarm| swarm.phase != "closed");
@@ -732,9 +818,10 @@ impl PaddockWindow {
             let (theme, mono) = (self.theme.clone(), mono_font(&self.template));
             view.update(cx, |view, cx| view.restyle(theme, mono, cx));
         }
-        if let Some(dialog) = &self.swarms.dialog {
-            let theme = self.theme.clone();
-            dialog.update(cx, |dialog, cx| dialog.set_theme(theme, cx));
+        let dialogs = [&self.swarms.dialog, &self.swarms.card_dialog];
+        for dialog in dialogs.into_iter().flatten() {
+            let (theme, mono) = (self.theme.clone(), mono_font(&self.template));
+            dialog.update(cx, |dialog, cx| dialog.restyle(theme, mono, cx));
         }
         if let Some(past) = &self.swarms.past {
             let theme = self.theme.clone();
@@ -755,20 +842,66 @@ impl PaddockWindow {
         let kept = self.swarms.dialog.clone();
         let dialog = match kept.filter(|dialog| !dialog.read(cx).started()) {
             Some(dialog) => {
-                if self.popup != Some(Popup::NewSwarm) {
+                if self.popup != Some(Popup::NewSwarm) || self.swarms.from_card {
                     dialog.update(cx, |dialog, cx| dialog.reopen(cwd, limits, cx));
                 }
                 dialog
             }
             None => {
                 let theme = self.theme.clone();
-                let dialog = cx.new(|cx| NewSwarmView::new(theme, cwd, limits, cx));
+                let mono = mono_font(&self.template);
+                let dialog = cx.new(|cx| NewSwarmView::new(theme, mono, None, cwd, limits, cx));
                 cx.subscribe_in(&dialog, window, Self::on_new_swarm)
                     .detach();
                 self.swarms.dialog = Some(dialog.clone());
                 dialog
             }
         };
+        self.swarms.from_card = false;
+        self.show_swarm_dialog(&dialog, window, cx);
+    }
+
+    /// `Discuss in swarm` on a card: the dialog filled in for its task (P5-266), or as it was left
+    /// if it was on this card last. The menu's stays as it is.
+    pub(super) fn discuss(
+        &mut self,
+        task: new_swarm_view::Task,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (cwd, limits) = (task.repo.display().to_string(), self.swarms.limits);
+        let kept = self.swarms.card_dialog.clone().filter(|dialog| {
+            let dialog = dialog.read(cx);
+            !dialog.started() && dialog.of_card(&task)
+        });
+        let dialog = match kept {
+            Some(dialog) => {
+                dialog.update(cx, |dialog, cx| {
+                    dialog.retitle(task, cx);
+                    dialog.reopen(cwd, limits, cx);
+                });
+                dialog
+            }
+            None => {
+                let (theme, mono) = (self.theme.clone(), mono_font(&self.template));
+                let dialog =
+                    cx.new(|cx| NewSwarmView::new(theme, mono, Some(task), cwd, limits, cx));
+                cx.subscribe_in(&dialog, window, Self::on_new_swarm)
+                    .detach();
+                self.swarms.card_dialog = Some(dialog.clone());
+                dialog
+            }
+        };
+        self.swarms.from_card = true;
+        self.show_swarm_dialog(&dialog, window, cx);
+    }
+
+    fn show_swarm_dialog(
+        &mut self,
+        dialog: &Entity<NewSwarmView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.let_go(Some(Popup::NewSwarm));
         self.palette = None;
         self.chooser = Chooser::default();
@@ -777,6 +910,14 @@ impl PaddockWindow {
         let focus = dialog.read(cx).focus_handle(cx);
         window.focus(&focus, cx);
         cx.notify();
+    }
+
+    /// The dialog that shows, or showed last: the menu's or a card's.
+    pub(super) fn swarm_dialog(&self) -> Option<&Entity<NewSwarmView>> {
+        match self.swarms.from_card {
+            true => self.swarms.card_dialog.as_ref(),
+            false => self.swarms.dialog.as_ref(),
+        }
     }
 
     /// `Past Swarms…`: every swarm there was, read now (P5-270).
@@ -827,7 +968,7 @@ impl PaddockWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let ours = self.swarms.dialog.as_ref() == Some(dialog);
+        let ours = self.swarm_dialog() == Some(dialog);
         let open = ours && self.popup == Some(Popup::NewSwarm);
         match event {
             NewSwarmEvent::Started(id) => {
@@ -2313,5 +2454,590 @@ esac
                 assert!(part.bottom() <= whole.bottom());
             }
         }
+    }
+
+    /// A repository of tasks in the run's home, by its true path: P9-1 to P9-3 queued, P9-4 under
+    /// way in a worktree, P9-5 done.
+    fn tasks(name: &str) -> PathBuf {
+        let dir = home(name);
+        std::fs::create_dir_all(dir.join("docs/任务")).unwrap();
+        let git = |args: &[&str]| {
+            let done = std::process::Command::new("/usr/bin/git")
+                .args(["-c", "user.name=Sample", "-c", "user.email=s@example.com"])
+                .args(args)
+                .current_dir(&dir)
+                .output()
+                .unwrap();
+            assert!(done.status.success(), "{args:?}: {done:?}");
+        };
+        git(&["init", "-q", "-b", "main"]);
+        for n in 1..=5 {
+            let text = format!("# 任务：Task {n}\n\n依据：样例\n\n## 要做的\n- 样例\n");
+            std::fs::write(dir.join(format!("docs/任务/P9-{n}-a.md")), text).unwrap();
+        }
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", "Tasks"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "收尾: P9-5 done"]);
+        let side = home(&format!("{name}-side")).display().to_string();
+        git(&["worktree", "add", "-q", "-b", "p9-4", &side]);
+        dir.canonicalize().unwrap()
+    }
+
+    /// This Mac's board of `repo` before the user's eyes.
+    fn board(root: &Entity<PaddockWindow>, repo: &std::path::Path, cx: &mut VisualTestContext) {
+        root.update(cx, |root, cx| {
+            root.right.open = true;
+            root.right.tab = RightTab::Kanban;
+            root.kanban
+                .update(cx, |board, cx| board.show_repo(repo.to_owned(), cx));
+            cx.notify();
+        });
+        until(cx, "a board", |cx| there(cx, "kanban-card-P9-1-a.md"));
+    }
+
+    fn over_card(card: &'static str, cx: &mut VisualTestContext) {
+        let at = cx.debug_bounds(card).expect(card).center();
+        cx.simulate_mouse_move(at, None, Modifiers::default());
+        cx.run_until_parked();
+    }
+
+    /// The hive over `card` clicked.
+    fn discuss(card: &'static str, cx: &mut VisualTestContext) {
+        over_card(card, cx);
+        click(cx, "kanban-discuss");
+    }
+
+    /// The topic and the folder in the dialog.
+    fn asked(root: &Entity<PaddockWindow>, cx: &VisualTestContext) -> (String, String) {
+        root.read_with(cx, |root, cx| {
+            root.swarm_dialog().unwrap().read(cx).filled(cx)
+        })
+    }
+
+    /// What the line under the card of `task` says: how its swarm stands, in which tone, and for
+    /// how long.
+    fn line(
+        root: &Entity<PaddockWindow>,
+        task: &str,
+        cx: &VisualTestContext,
+    ) -> Option<(String, Tone, String)> {
+        root.read_with(cx, |root, cx| {
+            let (talk, time) = root.kanban.read(cx).talk(task)?;
+            Some((talk.words.clone(), talk.tone, time.to_owned()))
+        })
+    }
+
+    /// The right sidebar opened or closed, which takes the real clock.
+    fn sidebar(root: &Entity<PaddockWindow>, open: bool, cx: &mut VisualTestContext) {
+        root.update(cx, |root, cx| {
+            root.right.open = open;
+            cx.notify();
+        });
+        until(cx, "opened or closed", |cx| {
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+            there(cx, "kanban-list") == open
+        });
+        settle(cx, 1);
+    }
+
+    /// The dialog gone from in front of the board.
+    fn put_away(cx: &mut VisualTestContext) {
+        cx.simulate_keystrokes("escape");
+        until(cx, "faded out", |cx| {
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+            !there(cx, "new-swarm")
+        });
+    }
+
+    /// `chosen` picked in the system's folder chooser of the dialog.
+    fn folder(chosen: PathBuf, cx: &mut VisualTestContext) {
+        click(cx, "new-swarm-folder");
+        until(cx, "asked for a folder", |cx| cx.did_prompt_for_paths());
+        cx.simulate_path_prompt_response(|_| Some(vec![chosen]));
+    }
+
+    const TOPIC: &str = "P9-1 Task 1\n先读 docs/任务/P9-1-a.md。这件活该怎么做？列出可行的做法和各自的代价，推荐一种。";
+
+    #[gpui::test]
+    fn a_card_starts_a_swarm_on_its_task(cx: &mut gpui::TestAppContext) {
+        if !at_home("a_card_starts_a_swarm_on_its_task") {
+            return;
+        }
+        let repo = tasks("repo");
+        std::fs::create_dir(home("outside")).unwrap();
+        lists(&[]);
+        let (root, cx) = open(cx);
+        // Half a thought in the menu's dialog.
+        root.update_in(cx, |root, window, cx| root.new_swarm(window, cx));
+        cx.run_until_parked();
+        cx.simulate_input("Half a thought");
+        put_away(cx);
+
+        board(&root, &repo, cx);
+        discuss("kanban-card-P9-1-a.md", cx);
+        assert_eq!(popup(&root, cx), Some(Popup::NewSwarm));
+        let place = repo.display().to_string();
+        assert_eq!(asked(&root, cx), (TOPIC.to_owned(), place.clone()));
+        assert!(there(cx, "new-swarm-task"));
+
+        // As it was left on the same card; another's is its own.
+        cx.simulate_keystrokes("cmd-down");
+        cx.simulate_input(" More.");
+        let more = format!("{TOPIC} More.");
+        assert_eq!(asked(&root, cx).0, more);
+        put_away(cx);
+        discuss("kanban-card-P9-1-a.md", cx);
+        assert_eq!(asked(&root, cx).0, more);
+        put_away(cx);
+        discuss("kanban-card-P9-2-a.md", cx);
+        assert!(
+            asked(&root, cx)
+                .0
+                .starts_with("P9-2 Task 2\n先读 docs/任务/P9-2-a.md。")
+        );
+        put_away(cx);
+        discuss("kanban-card-P9-1-a.md", cx);
+        assert_eq!(asked(&root, cx).0, TOPIC, "filled in anew");
+
+        // In another folder it is on no task; in a worktree of the repository it is again.
+        folder(home("outside"), cx);
+        until(cx, "no task", |cx| !there(cx, "new-swarm-task"));
+        folder(home("repo-side"), cx);
+        until(cx, "its task", |cx| there(cx, "new-swarm-task"));
+
+        runs(
+            "discussing",
+            1,
+            json!({"cwd": repo, "task": "P9-1", "started_at": now()}),
+        );
+        click(cx, "new-swarm-start");
+        until(cx, "started", |cx| there(cx, "swarm-table"));
+        assert_eq!(written("topic"), TOPIC);
+        let side = home("repo-side").display().to_string();
+        assert_eq!(
+            written("started"),
+            format!("--with claude,codex,agy --cwd {side} --turns 4 --minutes 20 --task P9-1\n")
+        );
+        until(cx, "its task's id over the table", |cx| {
+            there(cx, "swarm-task")
+        });
+        until(cx, "a line", |cx| line(&root, "P9-1", cx).is_some());
+
+        // The menu's is as it was.
+        faded(cx);
+        root.update_in(cx, |root, window, cx| root.new_swarm(window, cx));
+        cx.run_until_parked();
+        assert_eq!(asked(&root, cx).0, "Half a thought");
+        assert!(!there(cx, "new-swarm-task"));
+    }
+
+    #[gpui::test]
+    fn a_swarm_in_another_folder_is_on_no_task(cx: &mut gpui::TestAppContext) {
+        if !at_home("a_swarm_in_another_folder_is_on_no_task") {
+            return;
+        }
+        let repo = tasks("repo");
+        std::fs::create_dir(home("outside")).unwrap();
+        lists(&[]);
+        let (root, cx) = open(cx);
+        board(&root, &repo, cx);
+        discuss("kanban-card-P9-1-a.md", cx);
+        folder(home("outside"), cx);
+        until(cx, "no task", |cx| !there(cx, "new-swarm-task"));
+        runs("discussing", 1, json!({"cwd": home("outside")}));
+        click(cx, "new-swarm-start");
+        until(cx, "started", |cx| there(cx, "swarm-table"));
+        let place = home("outside").display().to_string();
+        assert_eq!(
+            written("started"),
+            format!("--with claude,codex,agy --cwd {place} --turns 4 --minutes 20\n")
+        );
+        settle(cx, 3);
+        assert!(!there(cx, "swarm-task"));
+        assert_eq!(line(&root, "P9-1", cx), None);
+    }
+
+    #[gpui::test]
+    fn a_card_says_how_its_swarm_stands(cx: &mut gpui::TestAppContext) {
+        if !at_home("a_card_says_how_its_swarm_stands") {
+            return;
+        }
+        let repo = tasks("repo");
+        // One that goes on; two over one task, the later without a conclusion; and one on a task
+        // that is done.
+        lists(&[
+            (
+                "261231-9",
+                "a",
+                0.2,
+                json!({"cwd": repo, "task": "P9-1", "phase": "discussing", "postman": "running",
+                    "end_reason": null, "ended_at": null, "has_conclusion": false}),
+            ),
+            (
+                "261231-8",
+                "b",
+                3.0,
+                json!({"cwd": repo, "task": "P9-2", "end_reason": "stopped",
+                    "has_conclusion": false}),
+            ),
+            ("261231-7", "c", 5.0, json!({"cwd": repo, "task": "P9-2"})),
+            (
+                "261231-6",
+                "d",
+                5.0,
+                json!({"cwd": repo.join("docs"), "task": "P9-3"}),
+            ),
+            ("261231-5", "e", 5.0, json!({"cwd": repo, "task": "P9-5"})),
+            ("261231-4", "f", 5.0, json!({"cwd": repo})),
+        ]);
+        let (root, cx) = open(cx);
+        board(&root, &repo, cx);
+        until(cx, "a line", |cx| there(cx, "kanban-swarm-P9-1-a.md"));
+        let said = |words: &str, tone, time: &str| Some((words.to_owned(), tone, time.to_owned()));
+        assert_eq!(
+            line(&root, "P9-1", cx),
+            said("Discussing", Tone::Work, "12m")
+        );
+        // Only the one started last, from when it ended.
+        assert_eq!(
+            line(&root, "P9-2", cx),
+            said("Stopped", Tone::Plain, "2.8h")
+        );
+        assert_eq!(
+            line(&root, "P9-3", cx),
+            said("Conclusion ready", Tone::Good, "4.8h")
+        );
+        assert!(there(cx, "kanban-swarm-P9-2-a.md") && there(cx, "kanban-swarm-P9-3-a.md"));
+        assert!(!there(cx, "kanban-swarm-P9-4-a.md"));
+        // Done: neither the line nor the hive.
+        let done = crate::kanban::Column::Done;
+        root.update(cx, |root, cx| {
+            root.kanban.update(cx, |board, cx| board.fold(done, cx))
+        });
+        cx.run_until_parked();
+        assert!(!there(cx, "kanban-swarm-P9-5-a.md"));
+        over_card("kanban-card-P9-5-a.md", cx);
+        assert!(there(cx, "kanban-bar") && !there(cx, "kanban-discuss"));
+        // On one under way it is there.
+        over_card("kanban-card-P9-4-a.md", cx);
+        assert!(there(cx, "kanban-discuss"));
+
+        // Read once for all of this, however long the board is there.
+        settle(cx, 30);
+        assert_eq!(written("asked"), "ls  \n");
+    }
+
+    #[gpui::test]
+    fn a_card_says_who_waits_for_the_user(cx: &mut gpui::TestAppContext) {
+        if !at_home("a_card_says_who_waits_for_the_user") {
+            return;
+        }
+        let repo = tasks("repo");
+        std::fs::copy(home("agents"), home("ls")).unwrap();
+        let on = json!({"cwd": repo, "task": "P9-4", "started_at": now() - 360.0});
+        let with = |more: Value| {
+            let mut all = on.clone();
+            for (key, value) in more.as_object().unwrap() {
+                all[key] = value.clone();
+            }
+            all
+        };
+        runs("discussing", 2, on.clone());
+        let (root, cx) = open(cx);
+        board(&root, &repo, cx);
+        let says = |root: &Entity<PaddockWindow>, cx: &VisualTestContext| {
+            line(root, "P9-4", cx).map(|(words, tone, _)| (words, tone))
+        };
+        until(cx, "going on", |cx| {
+            says(&root, cx) == Some(("Discussing".into(), Tone::Work))
+        });
+        let stuck = json!({"id": "codex", "role": "member", "agent": format!("swarm/{ID}/codex"),
+            "state": "needs_you", "turns_left": 2, "problem": "卡在确认框上"});
+        runs("discussing", 2, with(json!({"members": [stuck]})));
+        until(cx, "waiting", |cx| {
+            says(&root, cx) == Some(("codex needs you".into(), Tone::Wait))
+        });
+        // Its hive goes to the table instead of starting another.
+        over_card("kanban-card-P9-4-a.md", cx);
+        click(cx, "kanban-discuss");
+        assert_eq!(popup(&root, cx), None);
+        assert!(there(cx, "swarm-table"));
+
+        runs("discussing", 2, with(json!({"postman": "lost"})));
+        until(cx, "lost", |cx| {
+            says(&root, cx) == Some(("Not running".into(), Tone::Bad))
+        });
+        runs(
+            "ended",
+            2,
+            with(json!({"end_reason": "failed", "postman": "exited"})),
+        );
+        until(cx, "nothing", |cx| {
+            says(&root, cx) == Some(("No conclusion".into(), Tone::Plain))
+        });
+        let done = with(json!({"end_reason": "done", "postman": "exited",
+            "conclusion": "By pane.", "ended_at": now() - 120.0}));
+        runs("ended", 2, done.clone());
+        until(cx, "the conclusion", |cx| {
+            says(&root, cx) == Some(("Conclusion ready".into(), Tone::Good))
+        });
+        assert_eq!(line(&root, "P9-4", cx).unwrap().2, "2m");
+        // Over, the hive starts another.
+        over_card("kanban-card-P9-4-a.md", cx);
+        click(cx, "kanban-discuss");
+        assert_eq!(popup(&root, cx), Some(Popup::NewSwarm));
+        cx.simulate_keystrokes("escape");
+
+        // Its agents gone and its table closed, the line stays, and ranch is left alone.
+        runs("closed", 2, done);
+        lists(&[(ID, "Which pane?", 1.0, json!({"cwd": repo, "task": "P9-4"}))]);
+        std::fs::write(home("ls"), r#"{"ok":true,"agents":[]}"#).unwrap();
+        faded(cx);
+        settle(cx, 5);
+        cx.simulate_keystrokes("cmd-w");
+        settle(cx, 5);
+        until(cx, "nothing to follow", |cx| {
+            root.read_with(cx, |root, cx| root.swarms_there(cx).is_empty())
+        });
+        settle(cx, 2);
+        let asked = written("asked");
+        settle(cx, 30);
+        assert_eq!(written("asked"), asked, "no swarm, no ranch");
+        assert_eq!(line(&root, "P9-4", cx).unwrap().0, "Conclusion ready");
+    }
+
+    #[gpui::test]
+    fn a_swarm_is_on_the_card_of_its_own_repository(cx: &mut gpui::TestAppContext) {
+        if !at_home("a_swarm_is_on_the_card_of_its_own_repository") {
+            return;
+        }
+        let (repo, other) = (tasks("repo"), tasks("other"));
+        lists(&[
+            ("261231-3", "a", 1.0, json!({"cwd": other, "task": "P9-1"})),
+            (
+                "261231-2",
+                "b",
+                2.0,
+                json!({"cwd": home("repo-side"), "task": "P9-2"}),
+            ),
+            ("261231-1", "c", 3.0, json!({"cwd": "/", "task": "P9-3"})),
+        ]);
+        let (root, cx) = open(cx);
+        board(&root, &repo, cx);
+        until(cx, "the worktree's", |cx| {
+            there(cx, "kanban-swarm-P9-2-a.md")
+        });
+        assert!(!there(cx, "kanban-swarm-P9-1-a.md") && !there(cx, "kanban-swarm-P9-3-a.md"));
+        assert_eq!(written("asked").matches("ls").count(), 1);
+        // Turned to the other repository it is read once more.
+        root.update(cx, |root, cx| {
+            root.kanban
+                .update(cx, |board, cx| board.show_repo(other.clone(), cx))
+        });
+        until(cx, "the other's", |cx| there(cx, "kanban-swarm-P9-1-a.md"));
+        assert!(!there(cx, "kanban-swarm-P9-2-a.md"));
+        settle(cx, 20);
+        assert_eq!(written("asked").matches("ls").count(), 2);
+    }
+
+    #[gpui::test]
+    fn the_line_and_the_id_go_there_and_back(cx: &mut gpui::TestAppContext) {
+        if !at_home("the_line_and_the_id_go_there_and_back") {
+            return;
+        }
+        let repo = tasks("repo");
+        past();
+        let on = json!({"cwd": repo, "task": "P9-3"});
+        lists(&[(ID, "Which pane?", 30.0, on.clone())]);
+        let gone = json!({"cwd": repo, "task": "P9-3", "conclusion": "## By pane",
+            "end_reason": "done", "postman": "exited", "started_at": now() - 9e4,
+            "ended_at": now() - 8e4});
+        runs("closed", 3, gone);
+        lists(&[(ID, "Which pane?", 30.0, on)]);
+        let (root, cx) = open(cx);
+        // Too low a window for all the cards.
+        cx.simulate_resize(size(px(1500.0), px(330.0)));
+        board(&root, &repo, cx);
+        until(cx, "a line", |cx| line(&root, "P9-3", cx).is_some());
+        let view_of = |cx: &mut VisualTestContext| cx.debug_bounds("kanban-list").unwrap();
+        let hidden = |cx: &mut VisualTestContext| {
+            let card = cx.debug_bounds("kanban-card-P9-3-a.md").unwrap();
+            card.bottom() > view_of(cx).bottom()
+        };
+        assert!(hidden(cx));
+        let at = view_of(cx).center();
+        cx.simulate_event(gpui::ScrollWheelEvent {
+            position: at,
+            delta: gpui::ScrollDelta::Pixels(point(px(0.0), px(-900.0))),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+        click(cx, "kanban-swarm-P9-3-a.md");
+        until(cx, "the conclusion", |cx| there(cx, "swarm-paper"));
+        for gone in ["swarm-stop", "swarm-close", "swarm-send"] {
+            assert!(!there(cx, gone), "{gone}");
+        }
+
+        // Queued folded and the sidebar on another tab: the id brings its card back.
+        root.update(cx, |root, cx| {
+            root.right.tab = RightTab::Changes;
+            root.kanban.update(cx, |board, cx| {
+                board.fold(crate::kanban::Column::Queued, cx);
+            });
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(!there(cx, "kanban-list"));
+        until(cx, "the id", |cx| there(cx, "swarm-task"));
+        click(cx, "swarm-task");
+        until(cx, "the card", |cx| there(cx, "kanban-card-P9-3-a.md"));
+        until(cx, "in view", |cx| {
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+            let card = cx.debug_bounds("kanban-card-P9-3-a.md").unwrap();
+            let view = view_of(cx);
+            card.top() >= view.top() && card.bottom() <= view.bottom()
+        });
+
+        // From the table's other page the line goes to the conclusion again.
+        click(cx, "swarm-page-table");
+        assert!(!there(cx, "swarm-paper"));
+        click(cx, "kanban-swarm-P9-3-a.md");
+        assert!(there(cx, "swarm-paper"));
+        root.read_with(cx, |root, _| assert_eq!(root.workspace.tabs.len(), 2));
+
+        // Its task file gone, only the board is shown.
+        root.update(cx, |root, cx| {
+            root.right.open = false;
+            cx.notify();
+        });
+        for args in [
+            &["rm", "-q", "docs/任务/P9-3-a.md"][..],
+            &["commit", "-q", "-m", "Gone"],
+        ] {
+            let who = ["-c", "user.name=S", "-c", "user.email=s@example.com"];
+            let mut git = std::process::Command::new("/usr/bin/git");
+            let done = git.args(who).args(args).current_dir(&repo).output();
+            assert!(done.unwrap().status.success());
+        }
+        until(cx, "closed", |cx| !there(cx, "kanban-list"));
+        click(cx, "swarm-task");
+        until(cx, "the board", |cx| there(cx, "kanban-list"));
+        until(cx, "without it", |cx| !there(cx, "kanban-card-P9-3-a.md"));
+    }
+
+    #[gpui::test]
+    fn no_swarm_and_no_board_and_ranch_is_left_alone(cx: &mut gpui::TestAppContext) {
+        if !at_home("no_swarm_and_no_board_and_ranch_is_left_alone") {
+            return;
+        }
+        let repo = tasks("repo");
+        lists(&[("261231-1", "a", 1.0, json!({"cwd": repo, "task": "P9-1"}))]);
+        let no = json!({"ok": false, "error": "io", "message": "读不到记录"});
+        write("no-ls", &no);
+        let (root, cx) = open(cx);
+        settle(cx, 30);
+        assert_eq!(written("asked"), "");
+        // Not to be read, the board is as it was without swarms.
+        board(&root, &repo, cx);
+        until(cx, "asked", |_| written("asked").contains("ls"));
+        settle(cx, 30);
+        assert_eq!(written("asked").matches("ls").count(), 1);
+        assert_eq!(line(&root, "P9-1", cx), None);
+        assert!(there(cx, "kanban-card-P9-1-a.md") && !there(cx, "kanban-swarm-P9-1-a.md"));
+        // Shown again it is read again.
+        std::fs::remove_file(home("no-ls")).unwrap();
+        for open in [false, true] {
+            sidebar(&root, open, cx);
+        }
+        until(cx, "a line", |cx| there(cx, "kanban-swarm-P9-1-a.md"));
+        assert_eq!(written("asked").matches("ls").count(), 2);
+        // No ranch at all.
+        std::fs::remove_file(home("ranch")).unwrap();
+        for open in [false, true] {
+            sidebar(&root, open, cx);
+        }
+        until(cx, "no line", |cx| !there(cx, "kanban-swarm-P9-1-a.md"));
+        assert!(there(cx, "kanban-card-P9-1-a.md"));
+    }
+
+    /// Private tasks have it too, their files by their whole path; and those in the Loop's box have
+    /// the line (P5-266).
+    #[gpui::test]
+    fn private_tasks_and_the_loops_have_it_too(cx: &mut gpui::TestAppContext) {
+        use crate::{kanban_loop, kanban_private};
+        if !at_home("private_tasks_and_the_loops_have_it_too") {
+            return;
+        }
+        let repo = tasks("repo");
+        let mut private = kanban_private::Private::load(kanban_private::kept_path());
+        private.choose(&repo, kanban_private::Choice::Private);
+        let folder = private.folder(&repo).unwrap();
+        std::fs::create_dir_all(&folder).unwrap();
+        for id in ["P9-1", "P9-2", "P9-3"] {
+            let text = format!("# 任务：Mine {id}\n\n## 要做的\n- 样例\n");
+            std::fs::write(folder.join(format!("{id}-a.md")), text).unwrap();
+        }
+        let mut loops = kanban_loop::Loops::load(kanban_loop::kept_path());
+        let queued = kanban_loop::Loop {
+            tasks: vec!["P9-2".into()],
+            sent: Some(kanban_loop::Sent {
+                id: "P9-3".into(),
+                at: now(),
+                nudged: None,
+            }),
+            ..Default::default()
+        };
+        loops.put(&repo, queued);
+        let on = json!({"cwd": repo, "task": "P9-2"});
+        let sent = json!({"cwd": repo, "task": "P9-3"});
+        lists(&[("261231-1", "a", 1.0, on), ("261231-2", "b", 1.0, sent)]);
+        let (root, cx) = open(cx);
+        board(&root, &repo, cx);
+        // Waiting in the Loop's box, and handed over on top of it.
+        until(cx, "a line", |cx| there(cx, "kanban-swarm-P9-2-a.md"));
+        assert!(there(cx, "kanban-now-swarm-P9-3-a.md"));
+        discuss("kanban-card-P9-1-a.md", cx);
+        let file = folder.join("P9-1-a.md").display().to_string();
+        let (topic, place) = asked(&root, cx);
+        assert!(
+            topic.starts_with(&format!("P9-1 Mine P9-1\n先读 {file}。")),
+            "{topic}"
+        );
+        assert_eq!(place, repo.display().to_string());
+    }
+
+    /// One that is ended and closed before it was read so is not left as going on on its card.
+    #[gpui::test]
+    fn a_swarm_closed_elsewhere_is_so_on_its_card(cx: &mut gpui::TestAppContext) {
+        if !at_home("a_swarm_closed_elsewhere_is_so_on_its_card") {
+            return;
+        }
+        let repo = tasks("repo");
+        std::fs::copy(home("agents"), home("ls")).unwrap();
+        let on = json!({"cwd": repo, "task": "P9-1", "started_at": now() - 360.0});
+        runs("discussing", 2, on.clone());
+        let (root, cx) = open(cx);
+        board(&root, &repo, cx);
+        until(cx, "going on", |cx| line(&root, "P9-1", cx).is_some());
+        // What is told of it alone is as before.
+        lists(&[(
+            ID,
+            "Which pane?",
+            0.5,
+            json!({"cwd": repo, "task": "P9-1", "end_reason": "stopped",
+                "has_conclusion": false}),
+        )]);
+        let one = json!({"name": "demo/main", "instance": "i"});
+        write("ls", &json!({"ok": true, "agents": [one]}));
+        until(cx, "stopped", |cx| {
+            line(&root, "P9-1", cx).is_some_and(|(words, ..)| words == "Stopped")
+        });
+        settle(cx, 2);
+        let asked = written("asked");
+        settle(cx, 30);
+        assert_eq!(written("asked"), asked);
     }
 }

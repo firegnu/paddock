@@ -14,7 +14,8 @@
 //! to the repository's controller one after another with `corral send`, read for in the background
 //! whichever repository the tab shows, or none (`kanban_loop`). A repository without task files
 //! asks once who its tasks are for; private ones are kept outside it, and have a board of four
-//! groups and buttons of their own (`kanban_private`, P5-253).
+//! groups and buttons of their own (`kanban_private`, P5-253). A card not merged yet can have its
+//! task discussed in a swarm, and says how the last one on it stands (P5-266).
 use crate::{
     activity,
     agents::Status,
@@ -27,8 +28,9 @@ use crate::{
     kanban_loop::{self, Delivery, Doing, Loop, Loops, Stand, Timing, Top},
     kanban_private::{self, Choice, Found, Private, Said, Tasks},
     kanban_repos::{self, Looking, Row},
-    kind_icon, markdown, markdown_view, menu, popover, raised,
+    kind_icon, markdown, markdown_view, menu, new_swarm_view, popover, raised,
     right_panel::Tip,
+    swarm::{self, Talk},
     text_input::{self, Changed, TextInput},
     theme::Theme,
     view::hsla,
@@ -36,10 +38,10 @@ use crate::{
 use gpui::{
     Animation, AnimationExt, AnyElement, App, BoxShadow, ClickEvent, Context, Div, Entity,
     EventEmitter, FocusHandle, Focusable, Font, FontWeight, Hsla, IntoElement, KeyDownEvent,
-    MouseButton, MouseDownEvent, PathPromptOptions, Pixels, Point, Render, ScrollStrategy,
-    SharedString, Stateful, Subscription, TextRun, Transformation, UniformListScrollHandle, Window,
-    WindowTextSystem, anchored, deferred, div, percentage, point, prelude::*, px, relative, svg,
-    uniform_list,
+    MouseButton, MouseDownEvent, PathPromptOptions, Pixels, Point, Render, ScrollHandle,
+    ScrollStrategy, SharedString, Stateful, Subscription, TextRun, Transformation,
+    UniformListScrollHandle, Window, WindowTextSystem, anchored, canvas, deferred, div, percentage,
+    point, prelude::*, px, relative, svg, uniform_list,
 };
 use objc2_foundation::{NSFileManager, NSString, NSURL};
 use std::{
@@ -116,6 +118,9 @@ const UNDER_SIZE: f32 = 12.0;
 const ARROW: f32 = 10.0;
 /// The link before what a queued card waits for.
 const LINK: f32 = 11.5;
+/// The hive before how a task's swarm stands, in the list and in a column.
+const HIVE: f32 = 15.0;
+const TILE_HIVE: f32 = 13.0;
 const RING: f32 = 13.0;
 const RING_GAP: f32 = 6.0;
 /// A group's name, and how much an empty group's ring is faded.
@@ -171,6 +176,8 @@ pub struct Frame {
     pub looks: Vec<(PathBuf, String, PathBuf)>,
     /// Those whose answer their controller could not take yet: their repository and id (P5-249).
     pub queued_answers: Vec<(PathBuf, String)>,
+    /// The swarms on a task, whichever repository's (P5-266).
+    pub talks: Vec<Talk>,
 }
 
 /// What the tab asks of the window.
@@ -199,6 +206,13 @@ pub enum KanbanEvent {
     Look(PathBuf),
     /// What the Loop tells the Inbox changed ([`KanbanView::loop_notices`]).
     Loop,
+    /// A repository's board came before the user's eyes: which swarms are on its tasks is to be
+    /// read (P5-266).
+    Shown,
+    /// Discuss this task in a new swarm.
+    Discuss(new_swarm_view::Task),
+    /// Show the table of this swarm.
+    Swarm(String),
 }
 
 impl EventEmitter<KanbanEvent> for KanbanView {}
@@ -342,6 +356,19 @@ pub struct KanbanView {
     looks: Vec<(PathBuf, String, PathBuf)>,
     /// Those whose answer waits for the controller, too.
     queued_answers: Vec<(PathBuf, String)>,
+    /// The swarms on a task, as the window gives them; and of those on the board's own tasks, by
+    /// task, the one started last, with its time as the card shows it.
+    told: Vec<Talk>,
+    talks: HashMap<String, (Talk, String)>,
+    /// The repository whose board is before the user's eyes, once the window was told.
+    shown: Option<PathBuf>,
+    /// The task whose card is to be shown once the board has it: its repository and id.
+    wanted: Option<(PathBuf, String)>,
+    /// The card to be brought into view, by task file, and how often that was tried.
+    into_view: Option<(String, u8)>,
+    /// Where the narrow list is scrolled to, and each widened column.
+    list_scroll: ScrollHandle,
+    column_scrolls: [ScrollHandle; Column::ALL.len()],
     /// Whose tasks are private, and how far those are.
     private: Private,
     /// What the controllers last said of them, as the window gives it.
@@ -455,6 +482,13 @@ impl KanbanView {
             corral: "corral".into(),
             looks: Vec::new(),
             queued_answers: Vec::new(),
+            told: Vec::new(),
+            talks: HashMap::new(),
+            shown: None,
+            wanted: None,
+            into_view: None,
+            list_scroll: ScrollHandle::new(),
+            column_scrolls: Default::default(),
             private: Private::load(kanban_private::kept_path()),
             said: Vec::new(),
             loops: Loops::load(kanban_loop::kept_path()),
@@ -486,6 +520,7 @@ impl KanbanView {
                 self.last = None;
             } else {
                 self.cancel();
+                self.shown = None;
             }
         }
         if frame.width != self.width {
@@ -521,6 +556,10 @@ impl KanbanView {
             }
             // The open menu lists their repositories.
             changed |= self.rebuild() || self.menu.is_some();
+        }
+        if frame.talks != self.told {
+            self.told = frame.talks;
+            changed |= self.rebuild();
         }
         if changed {
             cx.notify();
@@ -625,8 +664,8 @@ impl KanbanView {
     }
 
     /// Reads, in the background, which repository each directory not asked about yet is in: the
-    /// focused pane's, the agents' and the open shells' (as the left sidebar's groups are read,
-    /// P5-80).
+    /// focused pane's, the agents', the open shells' (as the left sidebar's groups are read, P5-80)
+    /// and the swarms'.
     fn resolve(&mut self, cx: &mut Context<Self>) {
         if self.resolving {
             return;
@@ -637,6 +676,7 @@ impl KanbanView {
             .flatten()
             .chain(self.agents.iter().filter_map(|agent| agent.cwd.as_ref()))
             .chain(&self.shells)
+            .chain(self.told.iter().map(|talk| &talk.cwd))
             .filter(|cwd| !self.mains.contains_key(*cwd))
             .cloned()
             .collect();
@@ -778,6 +818,7 @@ impl KanbanView {
                 if current && (!read.failed() || self.read.is_none()) && self.accept(read) {
                     cx.notify();
                 }
+                self.find(current, cx);
             }
         }
         // The loops go on whether the tab shows or not.
@@ -788,6 +829,12 @@ impl KanbanView {
         self.resolve(cx);
         if self.rebuild() {
             cx.notify();
+        }
+        if let Some(board) = &self.board
+            && self.shown.as_ref() != Some(&board.repo)
+        {
+            self.shown = Some(board.repo.clone());
+            cx.emit(KanbanEvent::Shown);
         }
         if self.pending.is_some() {
             return;
@@ -856,11 +903,155 @@ impl KanbanView {
         if let Some(board) = &board {
             self.settle_loop(board);
         }
-        if board == self.board {
+        let talks = board.as_ref().map(|board| self.talks_of(&board.repo));
+        let talks = talks.unwrap_or_default();
+        if board == self.board && talks == self.talks {
             return false;
         }
-        self.board = board;
+        (self.board, self.talks) = (board, talks);
         true
+    }
+
+    /// Of the swarms on `repo`'s tasks, wherever in it or its worktrees they read from, each
+    /// task's last: another repository's task of the same id is not it.
+    fn talks_of(&self, repo: &Path) -> HashMap<String, (Talk, String)> {
+        let mut talks: HashMap<String, (Talk, String)> = HashMap::new();
+        for talk in &self.told {
+            let main = self.mains.get(&talk.cwd).and_then(Option::as_deref);
+            let later = talks
+                .get(&talk.task)
+                .is_none_or(|(other, _)| other.started_at < talk.started_at);
+            if main == Some(repo) && later {
+                let time = card::short_time(Some(now() - talk.since));
+                talks.insert(talk.task.clone(), (talk.clone(), time));
+            }
+        }
+        talks
+    }
+
+    /// Whether a repository's board is before the user's eyes.
+    pub fn on_show(&self) -> bool {
+        self.shown.is_some()
+    }
+
+    /// The card of `repo`'s task `id` shown, from the table of a swarm that reads from `cwd`: the
+    /// board turned there, and once it has the card its group opened and the card brought into
+    /// view. Read anew, it may have none any more: then that is all.
+    pub fn show_card(&mut self, repo: PathBuf, cwd: &str, id: String, cx: &mut Context<Self>) {
+        // It follows the table's pane, unless it stays on some repository.
+        let follows = self.looking.chosen().is_none()
+            && (self.focus.iter().flatten().any(|focus| focus == cwd)
+                || self.focus_repo() == Some(&repo));
+        if !follows {
+            self.show_repo(repo.clone(), cx);
+        }
+        self.read_again();
+        self.wanted = Some((repo, id));
+        self.find(false, cx);
+    }
+
+    /// Goes to the card [`Self::show_card`] is after, if the board has it; `read` just now and
+    /// without it, it is given up.
+    fn find(&mut self, read: bool, cx: &mut Context<Self>) {
+        let Some((repo, id)) = &self.wanted else {
+            return;
+        };
+        let board = self.board.as_ref().filter(|board| board.repo == *repo);
+        let mut cards = board
+            .iter()
+            .flat_map(|board| board.columns.iter().flatten());
+        let Some((board, card)) = board.zip(cards.find(|card| card.id == *id)) else {
+            if read {
+                self.wanted = None;
+            }
+            return;
+        };
+        let (file, column) = (card.file.clone(), card.column);
+        let cut = !board
+            .listed(column, self.all_done)
+            .iter()
+            .any(|listed| listed.file == file);
+        // In the Loop's box it is under no group.
+        let group = self.listed(board, column);
+        let folded = group.iter().any(|listed| listed.file == file)
+            && self.width < self.wide_at
+            && self.folded.contains(&column);
+        let asks = column == Column::Queued
+            && queued_groups(&group).iter().any(|row| match row {
+                QueueRow::Group { members } => members.iter().any(|at| group[*at].file == file),
+                QueueRow::Card(_) => false,
+            });
+        self.wanted = None;
+        self.all_done |= cut;
+        self.asks_open |= asks;
+        if folded {
+            self.toggle(column, cx);
+        }
+        self.into_view = Some((file, 0));
+        cx.notify();
+    }
+
+    /// In the card that is to be brought into view: once it is laid out, its list is scrolled to
+    /// it, and again while that moves it.
+    fn finder(
+        &self,
+        card: &Card,
+        boxed: bool,
+        place: Place,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let (file, tries) = self.into_view.as_ref()?;
+        // One under way from the Loop is in the Loop's box once more.
+        if *file != card.file || (boxed && card.column != Column::Queued) {
+            return None;
+        }
+        let scroll = match place {
+            Place::List => self.list_scroll.clone(),
+            Place::Tile => self.column_scrolls[card.column as usize].clone(),
+        };
+        let (view, last) = (cx.weak_entity(), *tries > 8);
+        let look = canvas(
+            move |card, _, cx| {
+                let shown = scroll.bounds();
+                let above = shown.top() - card.top();
+                let below = card.bottom() - shown.bottom();
+                let by = if above > px(0.0) {
+                    above
+                } else if below > px(0.0) {
+                    -below.min(-above)
+                } else {
+                    px(0.0)
+                };
+                let there = by == px(0.0);
+                if !there {
+                    let at = scroll.offset();
+                    scroll.set_offset(point(at.x, at.y + by));
+                }
+                cx.defer(move |cx| {
+                    let _ = view.update(cx, |view, cx| {
+                        match &mut view.into_view {
+                            Some((_, tries)) if !there && !last => *tries += 1,
+                            into_view => *into_view = None,
+                        }
+                        cx.notify();
+                    });
+                });
+            },
+            |_, _, _, _| {},
+        );
+        Some(div().absolute().inset_0().child(look.size_full()))
+    }
+
+    /// The swarm on the board's task `id` started last, and its time as the card shows it: since
+    /// it was started, or ended once it has.
+    pub fn talk(&self, id: &str) -> Option<(&Talk, &str)> {
+        let (talk, time) = self.talks.get(id)?;
+        Some((talk, time))
+    }
+
+    #[cfg(test)]
+    pub fn fold(&mut self, column: Column, cx: &mut Context<Self>) {
+        self.toggle(column, cx);
     }
 
     fn toggle(&mut self, column: Column, cx: &mut Context<Self>) {
@@ -2700,6 +2891,8 @@ impl KanbanView {
         let ids = self.id_width(board, fit, ui);
         let mut list = div()
             .id("kanban-list")
+            .debug_selector(|| "kanban-list".into())
+            .track_scroll(&self.list_scroll)
             .flex_1()
             .min_h(px(0.0))
             .overflow_y_scroll()
@@ -3065,6 +3258,7 @@ impl KanbanView {
         for column in self.groups() {
             let mut body = div()
                 .id(("kanban-column", column as usize))
+                .track_scroll(&self.column_scrolls[column as usize])
                 .flex_1()
                 .min_h(px(0.0))
                 .overflow_y_scroll()
@@ -3535,8 +3729,10 @@ impl KanbanView {
     fn hoverable(&self, card: &Card, now: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let file = card.file.clone();
         let kind = if now { "now" } else { "card" };
+        let id = SharedString::from(format!("kanban-{kind}-{}", card.file));
         div()
-            .id(SharedString::from(format!("kanban-{kind}-{}", card.file)))
+            .id(id.clone())
+            .debug_selector(move || id.to_string())
             .relative()
             .flex_shrink_0()
             .on_hover(cx.listener(move |view, hovered: &bool, window, cx| {
@@ -3744,7 +3940,10 @@ impl KanbanView {
                 .map(IntoElement::into_any_element);
             let answer = self.queued_answer(card, ui);
             let answer = answer.map(IntoElement::into_any_element);
-            answer.into_iter().chain(agent).chain(now.rows).collect()
+            let talk = self.talking(card, true, place, under, fit, ui, cx);
+            let talk = talk.map(IntoElement::into_any_element);
+            let rows = answer.into_iter().chain(agent).chain(now.rows);
+            rows.chain(talk).collect()
         } else {
             [
                 self.waits(card, under, fit, ui)
@@ -3757,6 +3956,8 @@ impl KanbanView {
                     .filter(|_| !compact)
                     .map(IntoElement::into_any_element),
                 self.footer(card, place, hovered, under, ring, fit, ui, cx)
+                    .map(IntoElement::into_any_element),
+                self.talking(card, false, place, under, fit, ui, cx)
                     .map(IntoElement::into_any_element),
                 self.plan(card, under, fit, ui, cx)
                     .map(IntoElement::into_any_element),
@@ -3812,6 +4013,7 @@ impl KanbanView {
             })
             .child(head)
             .children(below)
+            .children(self.finder(card, boxed, place, cx))
             .children(bar)
     }
 
@@ -3904,7 +4106,8 @@ impl KanbanView {
 
     /// The small tray the buttons over a card sit in, at its top right.
     fn tray(&self, bar: Div, ui: &UiFont) -> Div {
-        bar.absolute()
+        bar.debug_selector(|| "kanban-bar".into())
+            .absolute()
             .right(ui.px(BAR_RIGHT))
             .p(ui.px(BAR_PAD))
             .rounded(ui.px(8.0))
@@ -4169,6 +4372,91 @@ impl KanbanView {
                 .child(footer_icon::sized(Icon::Link, c.dim, ui.scale(LINK)))
                 .child(words),
         )
+    }
+
+    /// Whether `card`'s task is one to discuss in a swarm, and has the line of the last one: it
+    /// has an id and is not merged yet.
+    fn discussed(card: &Card) -> bool {
+        !card.id.is_empty() && !matches!(card.column, Column::Merged | Column::Done)
+    }
+
+    /// Under the title of a task a swarm is or was on (P5-266): how that stands and for how long,
+    /// a click on it showing its table. In the Loop's box (`boxed`) under an id of its own.
+    #[allow(clippy::too_many_arguments)]
+    fn talking(
+        &self,
+        card: &Card,
+        boxed: bool,
+        place: Place,
+        room: f32,
+        fit: &Fit,
+        ui: &UiFont,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let (talk, time) = self.talk(&card.id).filter(|_| Self::discussed(card))?;
+        let c = self.colors;
+        let color = match talk.tone {
+            swarm::Tone::Work => c.blue,
+            swarm::Tone::Good => c.green,
+            swarm::Tone::Wait => c.yellow,
+            swarm::Tone::Bad => c.red,
+            swarm::Tone::Plain => c.dim,
+        };
+        let (size, hive) = match place {
+            Place::List => (UNDER_SIZE, HIVE),
+            Place::Tile => (TILE_FOOT_SIZE, TILE_HIVE),
+        };
+        let gap = ui.scale(5.0);
+        // In a narrow column the time goes under the words rather than cut them.
+        let left = room - ui.scale(hive) - gap;
+        let words = card::elide(&talk.words, &|cut| fit.normal(cut, size) <= left);
+        let kind = if boxed { "now-swarm" } else { "swarm" };
+        let id = SharedString::from(format!("kanban-{kind}-{}", card.file));
+        let swarm = talk.id.clone();
+        let line = div()
+            .id(id.clone())
+            .group(id.clone())
+            .debug_selector({
+                let id = id.clone();
+                move || id.to_string()
+            })
+            .flex()
+            .gap(px(gap))
+            .whitespace_nowrap()
+            .text_size(ui.px(size))
+            .line_height(ui.px(TITLE_LINE))
+            .text_color(color)
+            .cursor_pointer()
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .h(ui.px(TITLE_LINE))
+                    .flex()
+                    .items_center()
+                    .child(footer_icon::sized(Icon::Swarm, color, ui.scale(hive))),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_x(px(gap))
+                    .max_w(px(left + SPARE))
+                    .child(
+                        div()
+                            .when(talk.tone == swarm::Tone::Wait, |words| {
+                                words.font_weight(FontWeight::SEMIBOLD)
+                            })
+                            .group_hover(id, |words| words.underline())
+                            .child(words),
+                    )
+                    .child(div().text_color(c.dim).child(time.to_owned())),
+            )
+            .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                cx.stop_propagation();
+                cx.emit(KanbanEvent::Swarm(swarm.clone()));
+            }));
+        // As wide as its words: beside them the card is only a card.
+        Some(div().flex().child(line))
     }
 
     /// Under the title of a task whose pictures the user has answered, while the controller cannot
@@ -4651,7 +4939,8 @@ impl KanbanView {
     /// file, and with an agent, its pane and its changes; on a card its task file says needs the
     /// user, Clear, which asks first; on a queued card, Set priority, which asks which; on a draft,
     /// Delete draft, and on a queued card, a draft too, Drop task, which ask first; on a private
-    /// one queued, Delete task, and not what [`Self::steps`] has.
+    /// one queued, Delete task, and not what [`Self::steps`] has; and on one not merged yet, the
+    /// hive (P5-266).
     fn actions(&self, card: &Card, size: f32, ui: &UiFont, cx: &mut Context<Self>) -> Option<Div> {
         if self.hovered.as_deref() != Some(card.file.as_str()) {
             return None;
@@ -4663,8 +4952,14 @@ impl KanbanView {
         }
         let c = self.colors;
         let theme = self.theme.clone();
-        let drawn =
-            |icon: Icon| footer_icon::icon(icon, c.muted, ui.scale(15.0 / footer_icon::SIZE));
+        let drawn = |icon: Icon| {
+            let color = if icon == Icon::Swarm {
+                c.accent
+            } else {
+                c.muted
+            };
+            footer_icon::icon(icon, color, ui.scale(15.0 / footer_icon::SIZE))
+        };
         let button = |id: &'static str, icon: Icon, words: &'static str| {
             let tip = Tip::new(words, &theme, ui);
             div()
@@ -4680,10 +4975,11 @@ impl KanbanView {
                 .child(drawn(icon))
         };
         let path = self.folder().map(|folder| folder.join(&card.file));
+        let file = path.clone();
         let mut bar = div().flex().gap(ui.px(BAR_GAP)).child(
             button("kanban-open", Icon::Document, "Open task file").on_click(move |_, _, cx| {
                 cx.stop_propagation();
-                if let Some(path) = &path {
+                if let Some(path) = &file {
                     cx.open_with_system(path);
                 }
             }),
@@ -4751,6 +5047,39 @@ impl KanbanView {
                         view.edit(&card, cx);
                     },
                 )),
+            );
+        }
+
+        // Its swarm's table while that goes on, else a new one on it (P5-266).
+        if Self::discussed(card)
+            && let Some(path) = &path
+            && let Some(board) = &self.board
+        {
+            let going = self.talk(&card.id).filter(|(talk, _)| talk.live);
+            let going = going.map(|(talk, _)| talk.id.clone());
+            let words = match going {
+                Some(_) => "Open swarm",
+                None => "Discuss in swarm",
+            };
+            let task = new_swarm_view::Task {
+                id: card.id.clone(),
+                title: card.title.clone(),
+                repo: board.repo.clone(),
+                file: match path.strip_prefix(&board.repo) {
+                    Ok(inside) => inside.display().to_string(),
+                    Err(_) => path.display().to_string(),
+                },
+            };
+            bar = bar.child(
+                button("kanban-discuss", Icon::Swarm, words)
+                    .debug_selector(|| "kanban-discuss".into())
+                    .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                        cx.stop_propagation();
+                        cx.emit(match &going {
+                            Some(id) => KanbanEvent::Swarm(id.clone()),
+                            None => KanbanEvent::Discuss(task.clone()),
+                        });
+                    })),
             );
         }
 
