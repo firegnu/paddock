@@ -3,9 +3,11 @@
 //! something too, and the conclusion. It only shows what the window tells it ([`Facts`]) and asks
 //! the window for the rest ([`SwarmEvent`]); `swarm_draw.rs` draws it.
 use crate::{
+    activity,
     chat_text::{self, Drawn, Selection, Spot},
-    chat_view, markdown, menu,
-    swarm::{self, Doing, Mark, Message, Swarm},
+    chat_view, markdown, menu, past_swarms_view,
+    swarm::{self, Doing, Mark, Message, Swarm, Tone},
+    swarm_send_view::{How, Sent},
     text_input::{self, Changed, TextInput},
     theme::Theme,
     view::hsla,
@@ -64,6 +66,11 @@ pub struct Facts {
     pub doings: HashMap<String, Doing>,
     /// The agents a pane of the tab beside this one shows.
     pub beside: Vec<String>,
+    /// What became of the last time it was sent to an agent (P5-268).
+    pub sent: Option<Sent>,
+    /// Its agents are being ended, and why the last time not all of them were.
+    pub closing: bool,
+    pub unclosed: Option<String>,
     /// Unix seconds.
     pub now: f64,
 }
@@ -75,6 +82,8 @@ pub enum SwarmEvent {
     Tell(String),
     Stop,
     Close,
+    /// Choose an agent to send what it came to.
+    Send,
     /// Look again, after there was nothing to read.
     Again,
 }
@@ -117,9 +126,13 @@ pub struct SwarmView {
     refused: Option<String>,
     names: Option<Names>,
     asking: Option<Ending>,
-    /// What is being done, and why the last one was not.
-    ending: Option<Ending>,
-    unended: Option<String>,
+    /// Whether it is being stopped, and why the last time it was not.
+    stopping: bool,
+    unstopped: Option<String>,
+    /// Whether it was closed while this showed it.
+    closed_here: bool,
+    /// Where the bar under it was last drawn.
+    bar: Rc<Cell<Bounds<Pixels>>>,
     /// What the person turned the page to; by itself it shows the conclusion once it is over.
     page: Option<Page>,
     list: ListState,
@@ -198,8 +211,10 @@ impl SwarmView {
             refused: None,
             names: None,
             asking: None,
-            ending: None,
-            unended: None,
+            stopping: false,
+            unstopped: None,
+            closed_here: false,
+            bar: Rc::default(),
             page: None,
             list,
             listed: 0,
@@ -259,6 +274,13 @@ impl SwarmView {
                 self.page = None;
             }
         }
+        let closed = |swarm: &Option<Rc<Swarm>>| swarm.as_ref().map(|swarm| swarm.closed());
+        if closed(&self.facts.swarm) == Some(false) && closed(&facts.swarm) == Some(true) {
+            self.closed_here = true;
+        }
+        if facts.closing {
+            self.asking = None;
+        }
         self.facts = facts;
         let count = self.messages().len();
         if count != self.listed {
@@ -299,11 +321,62 @@ impl SwarmView {
         cx.notify();
     }
 
-    /// What became of a stop or a close.
-    pub fn ended(&mut self, result: Result<(), String>, cx: &mut Context<Self>) {
-        self.ending = None;
-        self.unended = result.err();
+    /// What became of a stop.
+    pub fn stopped(&mut self, result: Result<(), String>, cx: &mut Context<Self>) {
+        self.stopping = false;
+        self.unstopped = result.err();
         cx.notify();
+    }
+
+    /// Where the bar under the table is, for what hangs from it.
+    pub fn bar_at(&self) -> Rc<Cell<Bounds<Pixels>>> {
+        self.bar.clone()
+    }
+
+    /// What the bar says once it is over, in the first words' tone: what was done last, else how
+    /// it stands.
+    pub fn says(&self) -> (String, String, Tone) {
+        let Some(swarm) = self.swarm() else {
+            return (String::new(), String::new(), Tone::Plain);
+        };
+        if let Some(why) = self.facts.unclosed.as_ref().filter(|_| !swarm.closed()) {
+            return (why.clone(), String::new(), Tone::Bad);
+        }
+        if let Some(Sent { to, at, how }) = &self.facts.sent {
+            return match how {
+                How::Taken => {
+                    let at = *at as i64;
+                    let local = at + activity::local_offset(at);
+                    let time = past_swarms_view::clock(local.rem_euclid(86_400));
+                    (format!("Sent to {to}"), format!(" {time}"), Tone::Good)
+                }
+                How::Unsure => {
+                    let rest = " corral can’t tell if it arrived. Check its pane.";
+                    (format!("Sent to {to}."), rest.into(), Tone::Wait)
+                }
+                How::Not(why) => (format!("Not sent to {to}."), format!(" {why}"), Tone::Bad),
+            };
+        }
+        if swarm.closed() {
+            let rest = match self.closed_here {
+                true => " You can find it again in Past Swarms.",
+                false => " You can still read everything here.",
+            };
+            return ("Closed.".into(), rest.into(), Tone::Plain);
+        }
+        let (strong, rest) = swarm.over();
+        let tone = if swarm.concluded() {
+            Tone::Good
+        } else {
+            Tone::Bad
+        };
+        (strong.into(), rest, tone)
+    }
+
+    /// [`Self::says`], in one line.
+    pub fn stands(&self) -> String {
+        let (strong, rest, _) = self.says();
+        strong + &rest
     }
 
     fn swarm(&self) -> Option<&Swarm> {
@@ -352,15 +425,18 @@ impl SwarmView {
     }
 
     fn ask(&mut self, ending: Option<Ending>, cx: &mut Context<Self>) {
-        (self.asking, self.unended) = (ending, None);
+        (self.asking, self.unstopped) = (ending, None);
         cx.notify();
     }
 
     /// Asked once more, and yes.
     fn end(&mut self, ending: Ending, cx: &mut Context<Self>) {
-        (self.asking, self.unended, self.ending) = (None, None, Some(ending));
+        self.asking = None;
         cx.emit(match ending {
-            Ending::Stop => SwarmEvent::Stop,
+            Ending::Stop => {
+                (self.stopping, self.unstopped) = (true, None);
+                SwarmEvent::Stop
+            }
             Ending::Close => SwarmEvent::Close,
         });
         cx.notify();

@@ -366,6 +366,49 @@ impl Swarm {
         paper.or(self.draft.as_ref().filter(there)).map(|s| &**s)
     }
 
+    /// Whether [`Self::paper`] is a conclusion.
+    pub fn concluded(&self) -> bool {
+        let conclusion = self.conclusion.as_deref().unwrap_or_default();
+        !conclusion.trim().is_empty()
+    }
+
+    /// How many of its agents are still there, in words: `5 agents`.
+    fn agents(&self) -> (usize, String) {
+        let left = self.members.iter().filter(|m| m.state != "gone").count();
+        let plural = if left == 1 { "" } else { "s" };
+        (left, format!("{left} agent{plural}"))
+    }
+
+    /// What closing it does, to be asked about before it is done.
+    pub fn closes(&self) -> String {
+        let kept = match self.concluded() {
+            true => "The board and conclusion are kept.",
+            false => "The board is kept.",
+        };
+        match self.agents() {
+            (0, _) => kept.to_owned(),
+            (_, agents) => format!("Closes its {agents}. {kept}"),
+        }
+    }
+
+    /// How it stands once it is over, for the bar under its table: the first words apart.
+    pub fn over(&self) -> (&'static str, String) {
+        let still = match self.agents() {
+            (0, _) => String::new(),
+            (1, agents) => format!(" Its {agents} is still open."),
+            (_, agents) => format!(" Its {agents} are still open."),
+        };
+        if self.concluded() {
+            return ("Finished.", still);
+        }
+        let why = match self.paper() {
+            Some(_) => "There is a draft.",
+            None => self.why_none(),
+        };
+        let gap = if why.is_empty() { "" } else { " " };
+        ("No conclusion.", format!("{gap}{why}{still}"))
+    }
+
     /// Its minutes, at least one.
     pub fn took(&self) -> u64 {
         ((self.elapsed / 60.0).round() as u64).max(1)

@@ -428,7 +428,7 @@ impl Past {
 }
 
 /// The main worktree of the repository `directory` is in, by Git's own files.
-fn main_worktree(directory: &Path) -> Option<PathBuf> {
+pub(crate) fn main_worktree(directory: &Path) -> Option<PathBuf> {
     let directory = directory.canonicalize().ok()?;
     let (at, git) = directory
         .ancestors()

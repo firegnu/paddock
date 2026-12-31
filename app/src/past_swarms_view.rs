@@ -119,7 +119,7 @@ fn day_name(day: Day, today: Day) -> String {
 }
 
 /// The time of day `seconds` after midnight: `5:19 PM`.
-fn clock(seconds: i64) -> String {
+pub(crate) fn clock(seconds: i64) -> String {
     let (hour, minute) = (seconds / 3600, seconds / 60 % 60);
     let half = if hour < 12 { "AM" } else { "PM" };
     format!("{}:{minute:02} {half}", (hour + 11) % 12 + 1)

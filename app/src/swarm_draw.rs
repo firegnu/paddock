@@ -38,6 +38,13 @@ const HEADS: f32 = 78.0;
 /// The room at the page's sides.
 const SIDE: f32 = 26.0;
 const BOARD_SIDE: f32 = 18.0;
+/// The bar under the page once it is over: its least height, what is under it, the least its words
+/// take beside its buttons, and what it takes in all by how wide the page is, in one row or two.
+const BAR: f32 = 52.0;
+const BAR_UNDER: f32 = 16.0;
+const BAR_WORDS: f32 = 190.0;
+const BAR_ROW: f32 = 500.0;
+const BAR_ROWS: (f32, f32) = (BAR + BAR_UNDER, 112.0);
 /// What is said, and its lines by that size; the conclusion the same.
 const SAID: f32 = 14.0;
 const SAID_LINE: f32 = 1.68;
@@ -115,6 +122,19 @@ fn button(
     pill(id, words, ui, ink)
         .bg(ink.text.opacity(0.08))
         .hover(move |button| button.bg(ink.text.opacity(0.15)))
+}
+
+/// The one button that matters most.
+fn chief(
+    id: impl Into<SharedString>,
+    words: impl Into<SharedString>,
+    ui: &UiFont,
+    ink: Ink,
+) -> Stateful<Div> {
+    pill(id, words, ui, ink)
+        .bg(ink.accent)
+        .text_color(ink.on)
+        .hover(|button| button.opacity(0.9))
 }
 
 /// The horse of one who thinks, galloping unless less motion is asked for.
@@ -1068,71 +1088,151 @@ impl SwarmView {
         )
     }
 
-    /// Stop while it goes on, Close swarm once it is over; asked about once more in its place.
+    /// What asks about `ending` once more: yes, and no.
+    fn asked(
+        &self,
+        ending: Ending,
+        (yes, no): (&'static str, &'static str),
+        look: &Look,
+        cx: &mut Context<Self>,
+    ) -> [Stateful<Div>; 2] {
+        let (ui, ink) = (&look.ui, look.ink);
+        [
+            button("swarm-yes", yes, ui, ink)
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.end(ending, cx))),
+            button("swarm-no", no, ui, ink)
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.ask(None, cx))),
+        ]
+    }
+
+    /// Stop while it goes on; asked about once more in its place.
     fn act(&self, swarm: &Swarm, look: &Look, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let (ui, ink) = (&look.ui, look.ink);
-        if swarm.closed() {
+        if !swarm.live() {
             return Vec::new();
         }
-        let live = swarm.live();
-        if let Some(ending) = self.ending {
-            let words = match ending {
-                Ending::Stop => "Stopping…",
-                Ending::Close => "Closing…",
-            };
-            return vec![
-                div()
-                    .debug_selector(|| "swarm-ending".into())
-                    .text_size(ui.px(SMALL))
-                    .text_color(ink.dim)
-                    .child(words)
-                    .into_any_element(),
-            ];
+        let small = || {
+            let words = div().text_size(ui.px(SMALL));
+            words.line_height(ui.px(15.0)).text_color(ink.dim)
+        };
+        if self.stopping {
+            let words = small().debug_selector(|| "swarm-ending".into());
+            return vec![words.child("Stopping…").into_any_element()];
         }
-        let Some(asking) = self.asking else {
-            let (id, words, ending) = match live {
-                true => ("swarm-stop", "Stop", Ending::Stop),
-                false => ("swarm-close", "Close swarm", Ending::Close),
-            };
+        if self.asking != Some(Ending::Stop) {
             let icon = footer_icon::sized(Icon::Stop, ink.bright, ui.scale(13.0));
-            return vec![
-                button(id, words, ui, ink)
-                    // Before the word.
-                    .when(live, |stop| stop.flex_row_reverse().child(icon))
-                    .on_click(
-                        cx.listener(move |this, _: &ClickEvent, _, cx| this.ask(Some(ending), cx)),
-                    )
-                    .into_any_element(),
-            ];
-        };
-        let (words, yes, no) = match asking {
-            Ending::Stop => (
-                "No conclusion will be written.".to_owned(),
-                "Stop it",
-                "Keep going",
-            ),
-            Ending::Close => (
-                format!("Closes its {} agents.", swarm.members.len()),
-                "Close them",
-                "Cancel",
-            ),
-        };
-        vec![
-            div()
-                .flex_1()
-                .min_w(px(0.0))
-                .text_size(ui.px(SMALL))
-                .line_height(ui.px(15.0))
+            let stop = button("swarm-stop", "Stop", ui, ink)
+                // Before the word.
+                .flex_row_reverse()
+                .child(icon)
+                .on_click(
+                    cx.listener(|this, _: &ClickEvent, _, cx| this.ask(Some(Ending::Stop), cx)),
+                );
+            return vec![stop.into_any_element()];
+        }
+        let words = small().flex_1().min_w(px(0.0));
+        let words = words.child("No conclusion will be written.");
+        let buttons = self.asked(Ending::Stop, ("Stop it", "Keep going"), look, cx);
+        let buttons = buttons.into_iter().map(IntoElement::into_any_element);
+        [words.into_any_element()]
+            .into_iter()
+            .chain(buttons)
+            .collect()
+    }
+
+    /// Under the page once it is over, whatever it shows: how it stands, `Close swarm`, and
+    /// `Send to…` with something to send.
+    fn bar(&self, swarm: &Swarm, look: &Look, cx: &mut Context<Self>) -> Option<Div> {
+        let (ui, ink) = (&look.ui, look.ink);
+        if swarm.live() {
+            return None;
+        }
+        let place = self.bar.clone();
+        let measured = canvas(move |bounds, _, _| place.set(bounds), |_, _, _, _| ());
+        let words = || div().flex_1().min_w(ui.px(BAR_WORDS));
+        let row = div()
+            .debug_selector(|| "swarm-end".into())
+            .relative()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(ui.px(9.0))
+            .min_h(ui.px(BAR))
+            .pl(ui.px(18.0))
+            .pr(ui.px(9.0))
+            .py(ui.px(8.0))
+            .rounded(ui.px(14.0))
+            .bg(ink.text.opacity(0.08))
+            .text_size(ui.px(SAID))
+            .line_height(ui.px(20.0))
+            .text_color(ink.text)
+            .child(measured.absolute().inset_0());
+        let buttons = || div().ml_auto().flex_shrink_0().flex().gap(ui.px(9.0));
+        let closed = swarm.closed();
+        let row = if self.facts.closing && !closed {
+            let words = words().debug_selector(|| "swarm-ending".into());
+            row.child(words.text_color(ink.dim).child("Closing…"))
+        } else if self.asking == Some(Ending::Close) && !closed {
+            let asked = self.asked(Ending::Close, ("Close them", "Cancel"), look, cx);
+            row.child(words().child(swarm.closes()))
+                .child(buttons().children(asked))
+        } else {
+            let (strong, rest, tone) = self.says();
+            let sent = self
+                .facts
+                .sent
+                .as_ref()
+                .is_some_and(|sent| sent.how == How::Taken);
+            // What it says is that it was sent.
+            let tick = (sent && tone == Tone::Good && (closed || self.facts.unclosed.is_none()))
+                .then(|| footer_icon::sized(Icon::Check, ink.green, ui.scale(15.0)));
+            let bold = HighlightStyle {
+                color: Some(match tone {
+                    Tone::Plain => ink.bright,
+                    tone => toned(tone, ink),
+                }),
+                font_weight: Some(FontWeight::SEMIBOLD),
+                ..HighlightStyle::default()
+            };
+            let said = StyledText::new(format!("{strong}{rest}"))
+                .with_highlights([(0..strong.len(), bold)]);
+            let unclosed = self.facts.unclosed.is_some() && !closed;
+            let words = words()
+                .flex()
+                .items_center()
+                .gap(ui.px(7.0))
                 .text_color(ink.dim)
-                .child(words)
-                .into_any_element(),
-            button("swarm-yes", yes, ui, ink)
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.end(asking, cx)))
-                .into_any_element(),
-            button("swarm-no", no, ui, ink)
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.ask(None, cx)))
-                .into_any_element(),
-        ]
+                .when(unclosed, |words| {
+                    words.debug_selector(|| "swarm-unended".into())
+                })
+                .children(tick)
+                .child(div().flex_1().min_w(px(0.0)).child(said));
+            let close = (!closed).then(|| {
+                button("swarm-close", "Close swarm", ui, ink).on_click(
+                    cx.listener(|this, _: &ClickEvent, _, cx| this.ask(Some(Ending::Close), cx)),
+                )
+            });
+            let send = swarm.paper().map(|_| {
+                let words = match swarm.concluded() {
+                    true => "Send to…",
+                    false => "Send draft to…",
+                };
+                let send = match sent {
+                    true => button("swarm-send-to", words, ui, ink),
+                    false => chief("swarm-send-to", words, ui, ink),
+                };
+                send.on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(SwarmEvent::Send)))
+            });
+            row.child(words)
+                .child(buttons().children(close).children(send))
+        };
+        Some(
+            div()
+                .flex_shrink_0()
+                .px(ui.px(SIDE))
+                .pb(ui.px(BAR_UNDER))
+                .child(row),
+        )
     }
 
     /// A line in a box of its own, `strong` before the rest and in `color`.
@@ -1241,7 +1341,7 @@ impl SwarmView {
     fn over_board(&self, swarm: &Swarm, look: &Look, cx: &mut Context<Self>) -> Div {
         let (ui, ink) = (&look.ui, look.ink);
         let narrow = self.narrow(cx);
-        let unended = self.unended.as_ref().map(|why| {
+        let unended = self.unstopped.as_ref().map(|why| {
             div()
                 .debug_selector(|| "swarm-unended".into())
                 .pt(ui.px(6.0))
@@ -1250,8 +1350,8 @@ impl SwarmView {
                 .text_color(ink.red)
                 .child(why.clone())
         });
-        // What Stop or Close asks has the row to itself.
-        let asking = self.asking.is_some();
+        // What Stop asks has the row to itself.
+        let asking = self.asking == Some(Ending::Stop);
         let switch = (!asking).then(|| self.switch(swarm, look, cx));
         div()
             .flex_shrink_0()
@@ -1470,51 +1570,12 @@ impl SwarmView {
         div().children(nothing).children(lines)
     }
 
-    /// Under the board: where the person says something, or why nothing can be said.
+    /// Under the board while it goes on: where the person says something, or why nothing can be
+    /// said.
     fn foot(&self, swarm: &Swarm, look: &Look, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (ui, ink) = (&look.ui, look.ink);
-        let end = |strong: &str, rest: &str, color: Hsla| {
-            let bold = HighlightStyle {
-                color: Some(color),
-                font_weight: Some(FontWeight::SEMIBOLD),
-                ..HighlightStyle::default()
-            };
-            let words = StyledText::new(format!("{strong}{rest}"))
-                .with_highlights([(0..strong.len(), bold)]);
-            div()
-                .debug_selector(|| "swarm-end".into())
-                .min_h(ui.px(46.0))
-                .flex()
-                .items_center()
-                .px(ui.px(16.0))
-                .py(ui.px(10.0))
-                .rounded(ui.px(13.0))
-                .bg(ink.text.opacity(0.08))
-                .text_size(ui.px(13.0))
-                .line_height(ui.px(19.0))
-                .text_color(match strong.is_empty() {
-                    true => ink.dim,
-                    false => ink.text,
-                })
-                .child(div().flex_1().min_w(px(0.0)).child(words))
-                .into_any_element()
-        };
-        if swarm.closed() {
-            let words = "Closed. You can still read everything here.";
-            return Some(end("", words, ink.dim));
-        }
         if !swarm.live() {
-            let still = " The agents are still open.";
-            return Some(match (&swarm.conclusion, swarm.paper()) {
-                (Some(_), _) => end("Finished.", still, ink.green),
-                // Over the draft it says why.
-                (None, Some(_)) => end("No conclusion.", still, ink.red),
-                (None, None) => {
-                    let why = swarm.why_none();
-                    let gap = if why.is_empty() { "" } else { " " };
-                    end("No conclusion.", &format!("{gap}{why}{still}"), ink.red)
-                }
-            });
+            return None;
         }
         if swarm.lost() {
             let rest = " The program behind this swarm quit. Stop it, then close it.";
@@ -1526,7 +1587,20 @@ impl SwarmView {
         }
         if !swarm.takes_words() {
             let words = "The Lead is writing the final version. It’s too late to add anything.";
-            return Some(end("", words, ink.dim));
+            let late = div()
+                .debug_selector(|| "swarm-end".into())
+                .min_h(ui.px(46.0))
+                .flex()
+                .items_center()
+                .px(ui.px(16.0))
+                .py(ui.px(10.0))
+                .rounded(ui.px(13.0))
+                .bg(ink.text.opacity(0.08))
+                .text_size(ui.px(13.0))
+                .line_height(ui.px(19.0))
+                .text_color(ink.dim)
+                .child(div().flex_1().min_w(px(0.0)).child(words));
+            return Some(late.into_any_element());
         }
         Some(self.composer(look, cx).into_any_element())
     }
@@ -1802,7 +1876,7 @@ impl Render for SwarmView {
                         .gap(look.ui.px(12.0))
                         .px(look.ui.px(SIDE))
                         .pt(look.ui.px(18.0))
-                        .pb(look.ui.px(28.0))
+                        .pb(look.ui.px(if swarm.live() { 28.0 } else { 18.0 }))
                         .children(strip)
                         .child(this.paper(&swarm, &look, cx)),
                 );
@@ -1816,38 +1890,54 @@ impl Render for SwarmView {
                 .child(table)
                 .child(div().absolute().top_0().left_0().right_0().child(head))
         };
+        // What it takes from the stage, which is drawn that much smaller.
+        let barred = |wide: f32| match (swarm.live(), wide < BAR_ROW) {
+            (true, _) => 0.0,
+            (_, false) => BAR_ROWS.0,
+            (_, true) => BAR_ROWS.1,
+        };
+        let bar = self.bar(&swarm, &look, cx);
         if narrow {
             let over = self.over_board(&swarm, &look, cx);
             // What it takes, as the steps may wrap: the stage is drawn a little small for it.
-            let left = (tall - 78.0).max(0.0);
+            let left = (tall - 78.0 - barred(wide)).max(0.0);
             let content = match shown {
                 Page::Board => self.board(&swarm, false, &look, cx),
                 _ => stage(self, wide, left, cx),
             };
             return page.child(
-                div().size_full().flex().flex_col().child(over).child(
-                    div()
-                        .relative()
-                        .flex_1()
-                        .min_h(px(0.0))
-                        .overflow_hidden()
-                        .child(content),
-                ),
+                div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .child(over)
+                    .child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_h(px(0.0))
+                            .overflow_hidden()
+                            .child(content),
+                    )
+                    .children(bar),
             );
         }
         let board = (wide * BOARD).clamp(BOARD_WIDTH.0, BOARD_WIDTH.1);
-        let stage = stage(self, wide - board, tall, cx);
+        let wide = wide - board;
+        let stage = stage(self, wide, (tall - barred(wide)).max(0.0), cx);
         page.child(
             div()
                 .size_full()
                 .flex()
                 .child(
                     div()
-                        .relative()
                         .flex_1()
                         .min_w(px(0.0))
                         .h_full()
-                        .child(stage),
+                        .flex()
+                        .flex_col()
+                        .child(div().relative().flex_1().min_h(px(0.0)).child(stage))
+                        .children(bar),
                 )
                 .child(
                     div()
