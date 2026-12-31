@@ -286,6 +286,7 @@ fn kind(model: &Model, pane: PaneId) -> &'static str {
         Shown::Agent(_) => "agent",
         Shown::Shell if model.facts.get(&pane).is_some_and(|f| f.command) => "command",
         Shown::Shell => "shell",
+        Shown::Swarm(_) => "swarm",
     }
 }
 
@@ -296,7 +297,7 @@ fn pane_json(model: &Model, pane: PaneId) -> Value {
         _ => None,
     };
     let shell = matches!(model.workspace.shown(pane), Shown::Shell);
-    json!({
+    let mut value = json!({
         "id": pane,
         "revision": model.workspace.revision(pane),
         "kind": kind(model, pane),
@@ -305,7 +306,11 @@ fn pane_json(model: &Model, pane: PaneId) -> Value {
         "cwd": source_cwd(model, pane),
         "state": facts.state,
         "shell": shell.then(|| json!({"program": facts.program, "exit_code": facts.exit_code})),
-    })
+    });
+    if let Shown::Swarm(id) = model.workspace.shown(pane) {
+        value["swarm"] = json!(id);
+    }
+    value
 }
 
 /// `paddock ctl inspect`.
@@ -343,7 +348,8 @@ pub fn inspect(model: &Model, caller: &Caller) -> Value {
 pub fn source_cwd(model: &Model, pane: PaneId) -> Option<String> {
     let facts = model.facts.get(&pane);
     match model.workspace.shown(pane) {
-        Shown::Empty => None,
+        // Where a swarm reads from is not a directory of its pane's: nothing runs in it.
+        Shown::Empty | Shown::Swarm(_) => None,
         Shown::Shell => facts.and_then(|f| f.cwd.clone()),
         Shown::Agent(name) => facts.and_then(|f| f.cwd.clone()).or_else(|| {
             model

@@ -12,6 +12,9 @@ pub enum Shown {
     Empty,
     Shell,
     Agent(String),
+    /// A swarm's round table (DESIGN §13 P5-265), by its number. Never an empty pane: nothing that
+    /// takes one takes it.
+    Swarm(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -611,7 +614,8 @@ impl Workspace {
         let active = self.active_pane();
         match self.shown(active) {
             Shown::Shell if shell_live(active) => Placement::NewTab,
-            _ => Placement::Pane(active),
+            Shown::Swarm(_) => Placement::NewTab,
+            Shown::Empty | Shown::Shell | Shown::Agent(_) => Placement::Pane(active),
         }
     }
 
@@ -630,6 +634,28 @@ impl Workspace {
             .iter()
             .find(|(_, shown)| **shown == Shown::Agent(agent.to_owned()))
             .map(|(pane, _)| *pane)
+    }
+
+    /// The pane showing the swarm `id`, if any: the active one first, when several do.
+    pub fn find_swarm(&self, id: &str) -> Option<PaneId> {
+        let shows = |pane: &PaneId| matches!(self.shown(*pane), Shown::Swarm(shown) if shown == id);
+        Some(self.active_pane()).filter(shows).or_else(|| {
+            let mut panes = self.tabs.iter().flat_map(Tab::panes);
+            panes.find(shows)
+        })
+    }
+
+    /// The swarms open in any pane, once each.
+    pub fn swarms(&self) -> Vec<String> {
+        let mut ids: Vec<String> = Vec::new();
+        for pane in self.tabs.iter().flat_map(Tab::panes) {
+            if let Shown::Swarm(id) = self.shown(pane)
+                && !ids.contains(id)
+            {
+                ids.push(id.clone());
+            }
+        }
+        ids
     }
 }
 
@@ -751,6 +777,22 @@ mod tests {
             w.place_apart("voice/hub"),
             Placement::Existing { tab: 1, pane: hub }
         );
+    }
+
+    #[test]
+    fn a_swarms_table_is_never_taken_by_an_agent() {
+        let (mut w, table) = Workspace::new(Shown::Swarm("261231-1".into()));
+        for live in [true, false] {
+            assert_eq!(w.place("p/a", |_| live), Placement::NewTab);
+        }
+        assert_eq!(w.find_swarm("261231-1"), Some(table));
+        assert_eq!(w.find_swarm("261231-2"), None);
+        // The one of several that has the keyboard, else the first.
+        let second = w.new_tab(Shown::Swarm("261231-1".into()));
+        assert_eq!(w.find_swarm("261231-1"), Some(second));
+        w.new_tab(Shown::Empty);
+        assert_eq!(w.find_swarm("261231-1"), Some(table));
+        assert_eq!(w.swarms(), ["261231-1"]);
     }
 
     #[test]

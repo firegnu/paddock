@@ -49,6 +49,7 @@ pub fn distinct(subjects: &[Subject], open: &[String]) -> Vec<String> {
                 .to_owned(),
             (Subject::Shell { cwd, .. }, _) => last_part(cwd).to_owned(),
             (Subject::Command(command), _) => command.clone(),
+            (Subject::Swarm { topic, .. }, _) => topic.clone(),
             (Subject::Empty, _) => "empty".into(),
         })
         .collect()

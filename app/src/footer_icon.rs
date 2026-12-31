@@ -204,6 +204,8 @@ pub enum Icon {
     Return,
     /// A brain: a step an agent spent thinking (P5-230).
     Thought,
+    /// Three cells of a comb: a swarm (P5-265).
+    Swarm,
 }
 
 /// How far an icon's parts are from where they rest, for its hover motion (`motion.rs`), in the
@@ -474,6 +476,9 @@ impl Icon {
             }
             Icon::Return => {
                 include_str!("../assets/icons/corner-down-left.svg")
+            }
+            Icon::Swarm => {
+                include_str!("../assets/icons/hive.svg")
             }
             Icon::Thought => {
                 include_str!("../assets/icons/brain.svg")

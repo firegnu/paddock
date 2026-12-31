@@ -50,6 +50,8 @@ actions!(
         /// Closes the find bar.
         CloseFind,
         NewAgent,
+        /// Open the dialog that starts a swarm (P5-265).
+        NewSwarm,
         StopAgent,
         /// Start in the New Agent panel.
         CreateAgent,
@@ -205,6 +207,13 @@ pub fn bindings() -> Vec<KeyBinding> {
         ),
         KeyBinding::new("cmd-w", CloseWindow, Some(crate::new_agent_view::CONTEXT)),
         KeyBinding::new("escape", Cancel, Some(crate::new_agent_view::CONTEXT)),
+        KeyBinding::new(
+            "cmd-enter",
+            CreateAgent,
+            Some(crate::new_swarm_view::CONTEXT),
+        ),
+        KeyBinding::new("cmd-w", CloseWindow, Some(crate::new_swarm_view::CONTEXT)),
+        KeyBinding::new("escape", Cancel, Some(crate::new_swarm_view::CONTEXT)),
         KeyBinding::new("enter", OpenSelected, Some(crate::new_agent_view::FIELD)),
         KeyBinding::new(
             "enter",
@@ -215,6 +224,21 @@ pub fn bindings() -> Vec<KeyBinding> {
             "escape",
             crate::chat_view::Escape,
             Some(crate::chat_view::CONTEXT),
+        ),
+        KeyBinding::new(
+            "enter",
+            crate::chat_view::SendMessage,
+            Some(crate::swarm_view::CONTEXT),
+        ),
+        KeyBinding::new(
+            "escape",
+            crate::chat_view::Escape,
+            Some(crate::swarm_view::CONTEXT),
+        ),
+        KeyBinding::new(
+            "tab",
+            crate::swarm_view::TakeName,
+            Some(crate::swarm_view::NAMES),
         ),
         KeyBinding::new("cmd-l", FocusAddress, Some(BROWSER)),
         KeyBinding::new("cmd-r", ReloadPage, Some(BROWSER)),
@@ -260,6 +284,7 @@ pub fn finds(action: &dyn Action) -> bool {
 pub fn menus(fold: bool, by_name: bool, collapsed: bool, right_open: bool) -> Vec<Menu> {
     let mut agent = Menu::new("Agent").items([
         MenuItem::action("New Agent…", NewAgent),
+        MenuItem::action("New Swarm…", NewSwarm),
         MenuItem::action("Stop Agent…", StopAgent),
         MenuItem::separator(),
         MenuItem::action("Search…", Search),
@@ -499,6 +524,7 @@ mod tests {
             items,
             [
                 "New Agent…",
+                "New Swarm…",
                 "Stop Agent…",
                 "-",
                 "Search…",

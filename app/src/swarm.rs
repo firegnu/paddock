@@ -1,0 +1,1009 @@
+//! A discussion several agents hold (DESIGN §13 P5-265), as `ranch swarm` runs it: paddock only
+//! shows it and passes on what the person says. Everything goes through ranch's public commands,
+//! as ranch's `docs/CONTRACT.md` sets them out (R86): `start`, `tell`, `stop`, `close`, `show` and
+//! `ls`, each one line of JSON. The discussion goes on without paddock. A phase, a role, a state
+//! or a reason ranch adds later is shown by its own name, and a field it adds is left alone.
+//!
+//! What is written goes to ranch as an argument or in a file, never through a shell. Every call
+//! blocks, so call them off the UI thread.
+use crate::corral::Agent;
+use serde::{Deserialize, de::DeserializeOwned};
+use serde_json::Value;
+use std::{
+    collections::HashMap,
+    ffi::OsString,
+    fmt, fs,
+    io::Write,
+    ops::Range,
+    os::unix::fs::OpenOptionsExt,
+    path::PathBuf,
+    sync::atomic::{AtomicBool, AtomicU64, Ordering},
+    time::Duration,
+};
+
+/// The command, found on PATH.
+pub const PROGRAM: &str = crate::dispatch::PROGRAM;
+/// The label corral lists a swarm's agents with, its value the swarm's number.
+pub const LABEL: &str = "swarm";
+/// Who can take part, as ranch names them.
+pub const KINDS: [&str; 4] = ["claude", "codex", "agy", "canter"];
+/// How many of them.
+pub const PICK: std::ops::RangeInclusive<usize> = 2..=4;
+/// The one that runs it, as ranch names it: `@组长` reaches it.
+pub const LEADER: &str = "组长";
+
+/// How long a call may take: reading or writing a small file, and one that ends its agents.
+const TIMEOUT: Duration = Duration::from_secs(15);
+const CLOSING: Duration = Duration::from_secs(180);
+/// Opening the agents one after another; ended midway, ranch would leave those it opened.
+const OPENING: Duration = Duration::from_secs(900);
+
+/// A number ranch can be asked about: `261231-1`. Nothing that would read as an option.
+pub fn valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && !id.starts_with('-')
+        && !id.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
+/// The number of the swarm corral says `agent` is in.
+pub fn of(agent: &Agent) -> Option<&str> {
+    agent.labels.get(LABEL)?.as_str().filter(|id| valid_id(id))
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Member {
+    pub id: String,
+    /// `member` or `leader`.
+    pub role: String,
+    /// Its name in corral.
+    pub agent: String,
+    pub instance: Option<String>,
+    /// `waiting`, `thinking`, `needs_you`, `failed` or `gone`.
+    pub state: String,
+    /// None for the leader.
+    pub turns_left: Option<usize>,
+    /// Why, for the last three states.
+    pub problem: Option<String>,
+}
+
+impl Member {
+    pub fn leader(&self) -> bool {
+        self.role == "leader"
+    }
+
+    pub fn thinking(&self) -> bool {
+        self.state == "thinking"
+    }
+
+    pub fn stuck(&self) -> bool {
+        self.state == "needs_you"
+    }
+
+    pub fn name(&self) -> &str {
+        name(&self.id)
+    }
+
+    pub fn kind(&self) -> &str {
+        kind(&self.id)
+    }
+}
+
+/// How a participant is called on the page.
+pub fn name(id: &str) -> &str {
+    if id == LEADER { "Lead" } else { id }
+}
+
+/// Its kind of agent, whose icon it has: the leader is a Claude Code.
+pub fn kind(id: &str) -> &str {
+    if id == LEADER {
+        return "claude";
+    }
+    // `claude-2`, should ranch ever let a kind take part twice.
+    match id.rsplit_once('-') {
+        Some((kind, n)) if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => kind,
+        _ => id,
+    }
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Message {
+    pub n: usize,
+    pub from: String,
+    /// `member`, `leader`, `user` or `opener`.
+    pub role: String,
+    /// In Unix seconds.
+    pub at: f64,
+    pub text: String,
+}
+
+/// `ranch swarm show`.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Swarm {
+    pub id: String,
+    pub topic: String,
+    pub cwd: String,
+    pub phase: String,
+    pub end_reason: Option<String>,
+    /// `running`, `lost` or `exited`.
+    pub postman: String,
+    /// Seconds gone by, those the Mac slept left out.
+    pub elapsed: f64,
+    pub minutes: f64,
+    /// How many times each may speak.
+    pub turns: usize,
+    pub members: Vec<Member>,
+    pub messages: Vec<Message>,
+    pub draft: Option<String>,
+    pub conclusion: Option<String>,
+}
+
+/// The phases a discussion goes through, in order, and how each is called.
+pub const PHASES: [(&str, &str); 5] = [
+    ("first_round", "First round"),
+    ("discussing", "Discussion"),
+    ("concluding", "Draft"),
+    ("reviewing", "Review"),
+    ("revising", "Final"),
+];
+
+/// What a word about a swarm is drawn in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tone {
+    Plain,
+    Work,
+    Wait,
+    Bad,
+    Good,
+}
+
+/// A step of the row that says how far the discussion is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Step {
+    Was(String),
+    Now(String),
+    Next(String),
+    /// It ended: as it should, or not.
+    End(String, bool),
+}
+
+impl Swarm {
+    /// Takes in what a later `show --after` said: all of it is as it says, and its messages come
+    /// after those there are. One read already is not taken twice.
+    pub fn take(&mut self, next: Swarm) {
+        let mut messages = std::mem::take(&mut self.messages);
+        let last = messages.last().map_or(0, |message| message.n);
+        messages.extend(next.messages.into_iter().filter(|message| message.n > last));
+        *self = Swarm {
+            messages: Vec::new(),
+            ..next
+        };
+        self.messages = messages;
+    }
+
+    /// What to ask `show` for next: the messages after this one.
+    pub fn read(&self) -> usize {
+        self.messages.last().map_or(0, |message| message.n)
+    }
+
+    pub fn closed(&self) -> bool {
+        self.phase == "closed"
+    }
+
+    /// Neither ended nor closed. A phase ranch added since is one of a discussion that goes on.
+    pub fn live(&self) -> bool {
+        !self.closed() && self.phase != "ended"
+    }
+
+    /// The program that calls the agents quit: nobody is called any more.
+    pub fn lost(&self) -> bool {
+        self.live() && self.postman == "lost"
+    }
+
+    pub fn member(&self, id: &str) -> Option<&Member> {
+        self.members.iter().find(|member| member.id == id)
+    }
+
+    /// The seats round the table: the leader's first, the others' as ranch lists them.
+    pub fn seats(&self) -> Vec<&Member> {
+        let (mut seats, others): (Vec<_>, Vec<_>) =
+            self.members.iter().partition(|member| member.leader());
+        seats.extend(others);
+        seats
+    }
+
+    pub fn thinking(&self) -> Vec<&Member> {
+        let live = self.live() && !self.lost();
+        let members = self.members.iter();
+        members.filter(|m| live && m.thinking()).collect()
+    }
+
+    pub fn stuck(&self) -> Vec<&Member> {
+        let live = self.live();
+        self.members.iter().filter(|m| live && m.stuck()).collect()
+    }
+
+    /// The word for what `member` is doing.
+    pub fn word<'a>(&self, member: &'a Member) -> &'a str {
+        match member.state.as_str() {
+            _ if self.closed() => "Closed",
+            "waiting" if !self.live() => "Done",
+            "waiting" => "Waiting",
+            "thinking" => "Thinking",
+            "needs_you" => "Needs you",
+            "failed" => "Stopped working",
+            "gone" => "Gone",
+            other => other,
+        }
+    }
+
+    /// The tone of `member`'s state; plain once the swarm is closed.
+    pub fn tone(&self, member: &Member) -> Tone {
+        match member.state.as_str() {
+            _ if self.closed() => Tone::Plain,
+            "thinking" if self.live() => Tone::Work,
+            "needs_you" => Tone::Wait,
+            "failed" | "gone" => Tone::Bad,
+            _ => Tone::Plain,
+        }
+    }
+
+    /// The tone of the one among the agents that matters most, for the tab's dot.
+    pub fn worst(&self) -> Tone {
+        let tones: Vec<Tone> = self.members.iter().map(|m| self.tone(m)).collect();
+        let first = [Tone::Wait, Tone::Bad, Tone::Work];
+        let found = first.into_iter().find(|tone| tones.contains(tone));
+        found.unwrap_or(Tone::Plain)
+    }
+
+    /// How the sidebar's row says it stands.
+    pub fn summary(&self) -> (String, Tone) {
+        if self.closed() {
+            return ("Closed".into(), Tone::Plain);
+        }
+        if !self.live() {
+            return match self.conclusion {
+                Some(_) => ("Conclusion ready".into(), Tone::Good),
+                None => ("No conclusion".into(), Tone::Bad),
+            };
+        }
+        if self.lost() {
+            return ("Not running".into(), Tone::Bad);
+        }
+        let (who, rest, tone) = self.now();
+        (format!("{who}{rest}"), tone)
+    }
+
+    /// Who the discussion is at, what about them, and the tone of the first.
+    fn now(&self) -> (String, &'static str, Tone) {
+        let one = |member: &Member| member.name().to_owned();
+        match (self.stuck().as_slice(), self.thinking().as_slice()) {
+            ([first, ..], _) => (one(first), " needs you", Tone::Wait),
+            (_, [first]) => (one(first), " is thinking", Tone::Work),
+            (_, []) => ("Waiting".into(), "", Tone::Plain),
+            (_, all) => (all.len().to_string(), " are thinking", Tone::Work),
+        }
+    }
+
+    /// The large words over the table: those in the tone, and the rest.
+    pub fn headline(&self) -> (String, String, Tone) {
+        let plain = |words: &str| (String::new(), words.to_owned(), Tone::Plain);
+        if self.closed() {
+            return plain("Closed.");
+        }
+        if !self.live() {
+            return match self.conclusion {
+                Some(_) => plain("The conclusion is ready."),
+                None => plain("It ended without a conclusion."),
+            };
+        }
+        if self.lost() {
+            return plain("Nobody will be called any more.");
+        }
+        let (who, rest, tone) = self.now();
+        (who, format!("{rest}."), tone)
+    }
+
+    /// The phase as it is called.
+    pub fn phase_name(&self) -> &str {
+        let known = PHASES.iter().find(|(phase, _)| *phase == self.phase);
+        known.map_or(&self.phase, |(_, name)| name)
+    }
+
+    /// The steps over the board; one alone for a phase this paddock does not know.
+    pub fn steps(&self) -> Vec<Step> {
+        let names = PHASES.map(|(_, name)| name.to_owned());
+        if !self.live() {
+            let done = self.end_reason.as_deref() == Some("done");
+            let end = Step::End(self.why().to_owned(), done);
+            let was = names.into_iter().filter(|_| done).map(Step::Was);
+            return was.chain([end]).collect();
+        }
+        let Some(now) = PHASES.iter().position(|(phase, _)| *phase == self.phase) else {
+            return vec![Step::Now(self.phase.clone())];
+        };
+        let steps = names.into_iter().enumerate();
+        steps
+            .map(|(at, name)| match at.cmp(&now) {
+                std::cmp::Ordering::Less => Step::Was(name),
+                std::cmp::Ordering::Equal => Step::Now(name),
+                std::cmp::Ordering::Greater => Step::Next(name),
+            })
+            .collect()
+    }
+
+    /// Why it ended, in a word or two.
+    pub fn why(&self) -> &str {
+        match self.end_reason.as_deref() {
+            Some("done") => "Finished",
+            Some("stopped") => "You stopped it",
+            Some("timeout") => "Ran out of time",
+            Some("failed") => "It couldn’t go on",
+            Some(other) => other,
+            None => "Ended",
+        }
+    }
+
+    /// Why there is no conclusion, in a sentence.
+    pub fn why_none(&self) -> &str {
+        match self.end_reason.as_deref() {
+            Some("stopped") => "You stopped it before it had one.",
+            Some("timeout") => "Time ran out before the Lead handed one in.",
+            Some("failed") => {
+                "The Lead never handed in the final version, or too few agents were left."
+            }
+            Some(other) => other,
+            None => "",
+        }
+    }
+
+    /// The conclusion, or the draft until there is one.
+    pub fn paper(&self) -> Option<&str> {
+        let there = |text: &&String| !text.trim().is_empty();
+        let paper = self.conclusion.as_ref().filter(there);
+        paper.or(self.draft.as_ref().filter(there)).map(|s| &**s)
+    }
+
+    /// Its minutes, at least one.
+    pub fn took(&self) -> u64 {
+        ((self.elapsed / 60.0).round() as u64).max(1)
+    }
+
+    /// Whether something can be said now, and why not once it is too late.
+    pub fn takes_words(&self) -> bool {
+        self.live() && !self.lost() && self.phase != "revising"
+    }
+}
+
+/// `ls`' line for a swarm, as far as paddock goes by it.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Listed {
+    pub id: String,
+    pub topic: String,
+    pub phase: String,
+}
+
+/// What an agent is doing and for how long, from what corral says of it: `show` does not.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Doing {
+    pub since: Option<f64>,
+    pub what: Option<String>,
+}
+
+/// What each of `agents` that works is doing, by its name.
+pub fn doings(agents: &[Agent]) -> HashMap<String, Doing> {
+    let works = agents
+        .iter()
+        .filter(|agent| of(agent).is_some() && agent.state.as_deref() == Some("working"));
+    works
+        .map(|agent| {
+            let doing = Doing {
+                since: agent.state_started.or(agent.turn_started),
+                what: agent.last_tool.clone(),
+            };
+            (agent.name.clone(), doing)
+        })
+        .collect()
+}
+
+/// `41s`, `1m 11s`.
+pub fn seconds(seconds: f64) -> String {
+    let seconds = seconds.max(0.0) as u64;
+    match seconds / 60 {
+        0 => format!("{seconds}s"),
+        minutes => format!("{minutes}m {}s", seconds % 60),
+    }
+}
+
+/// What a stretch of a message is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mark {
+    /// `@codex`: one of them.
+    Name,
+    /// `#7`: that message.
+    Message(usize),
+    /// `window.rs:9244-48`: a place in a file.
+    Place,
+}
+
+/// Files whose names are places without a line after them.
+const SOURCES: [&str; 23] = [
+    "rs", "md", "toml", "ts", "tsx", "js", "jsx", "py", "swift", "html", "css", "json", "sh",
+    "yml", "yaml", "txt", "c", "h", "cpp", "go", "java", "kt", "sql",
+];
+
+/// The marks in `text`, in order: names of `members`, `#n` up to `last`, and places in files.
+pub fn marks(text: &str, members: &[Member], last: usize) -> Vec<(Range<usize>, Mark)> {
+    let mut marks = Vec::new();
+    let mut at = 0;
+    while let Some(letter) = text[at..].chars().next() {
+        let rest = &text[at..];
+        let found = match letter {
+            '@' => {
+                let named = members.iter().filter(|m| rest[1..].starts_with(&m.id));
+                let longest = named.map(|member| member.id.len()).max();
+                longest.map(|len| (1 + len, Mark::Name))
+            }
+            '#' => {
+                let digits = digits(&rest[1..]);
+                let n = rest[1..1 + digits].parse().ok();
+                n.filter(|n| (1..=last).contains(n))
+                    .map(|n| (1 + digits, Mark::Message(n)))
+            }
+            _ if in_path(letter) => {
+                let word = rest.find(|c| !in_path(c)).unwrap_or(rest.len());
+                match place(rest, word) {
+                    Some(len) => Some((len, Mark::Place)),
+                    // On past the whole word, so that its tail is not looked at alone.
+                    None => {
+                        at += word;
+                        continue;
+                    }
+                }
+            }
+            _ => None,
+        };
+        match found {
+            Some((len, mark)) => {
+                marks.push((at..at + len, mark));
+                at += len;
+            }
+            None => at += letter.len_utf8(),
+        }
+    }
+    marks
+}
+
+fn in_path(letter: char) -> bool {
+    letter.is_ascii_alphanumeric() || matches!(letter, '_' | '/' | '.' | '-' | '~')
+}
+
+fn digits(text: &str) -> usize {
+    text.bytes().take_while(u8::is_ascii_digit).count()
+}
+
+/// How much of `text` is a file's name, `word` bytes of it, with the lines after it if any.
+fn place(text: &str, word: usize) -> Option<usize> {
+    let name = text[..word].trim_end_matches('.');
+    let (stem, extension) = name.rsplit_once('.')?;
+    let starts = extension.starts_with(|c: char| c.is_ascii_alphabetic());
+    if stem.is_empty() || !starts || !extension.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return None;
+    }
+    let after = &text[name.len()..];
+    let first = after.strip_prefix(':').map_or(0, digits);
+    if first == 0 {
+        return SOURCES.contains(&extension).then_some(name.len());
+    }
+    let mut len = name.len() + 1 + first;
+    // `9244-48`, `9244–48`.
+    for dash in ["-", "–"] {
+        let more = text[len..].strip_prefix(dash).map_or(0, digits);
+        if more > 0 {
+            len += dash.len() + more;
+            break;
+        }
+    }
+    Some(len)
+}
+
+/// Why a call did not do what it was asked: ranch's own words and its code, empty when ranch could
+/// not be run or its answer could not be read.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Refusal {
+    pub code: String,
+    pub message: String,
+    pub exit: Option<i32>,
+    /// `close`: the agents, by their names in corral, that could not be ended.
+    pub failed: Vec<String>,
+}
+
+impl Refusal {
+    /// To a question put as this ranch should take it: it knows no `swarm`.
+    pub fn no_swarm(&self) -> bool {
+        self.exit == Some(2) && self.code == "usage"
+    }
+
+    /// There is no such swarm.
+    pub fn no_such(&self) -> bool {
+        self.exit == Some(3)
+    }
+}
+
+impl fmt::Display for Refusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+/// The names the agents ranch could not end are called by on the page: `swarm/261231-1/leader`.
+pub fn called(agents: &[String], members: &[Member]) -> String {
+    let names: Vec<&str> = agents
+        .iter()
+        .map(|agent| {
+            let member = members.iter().find(|member| member.agent == *agent);
+            member.map_or(agent.as_str(), Member::name)
+        })
+        .collect();
+    names.join(", ")
+}
+
+fn call<T: DeserializeOwned>(
+    program: &str,
+    args: &[&str],
+    timeout: Duration,
+    cancel: &AtomicBool,
+) -> Result<T, Refusal> {
+    let all: Vec<&str> = [&["swarm"], args].concat();
+    // Started from an agent, paddock has its name; what the person says here is the person's.
+    let theirs = ["CORRAL_NAME", "CORRAL_INSTANCE"].map(OsString::from);
+    let output = crate::command::run_without_env(program, &all, None, &theirs, timeout, cancel)
+        .map_err(|error| Refusal {
+            message: format!("ranch did not run: {error:#}"),
+            ..Refusal::default()
+        })?;
+    let exit = output.status.code();
+    let unreadable = |why: String| Refusal {
+        message: match why.trim() {
+            "" => "ranch's answer could not be read".into(),
+            why => format!("ranch's answer could not be read: {why}"),
+        },
+        exit,
+        ..Refusal::default()
+    };
+    let said = || String::from_utf8_lossy(&output.stderr).trim().to_owned();
+    let value: Value = serde_json::from_slice(&output.stdout).map_err(|_| unreadable(said()))?;
+    if output.status.success() && value.get("ok") == Some(&Value::Bool(true)) {
+        return serde_json::from_value(value).map_err(|error| unreadable(error.to_string()));
+    }
+    let text = |key| value.get(key).and_then(Value::as_str).map(str::to_owned);
+    let (code, message) = (text("error"), text("message"));
+    if code.is_none() && message.is_none() {
+        return Err(unreadable(said()));
+    }
+    let failed = value.get("failed").and_then(Value::as_array);
+    Err(Refusal {
+        message: message.or_else(|| code.clone()).unwrap_or_default(),
+        code: code.unwrap_or_default(),
+        exit,
+        failed: failed
+            .into_iter()
+            .flatten()
+            .filter_map(|agent| agent.as_str().map(str::to_owned))
+            .collect(),
+    })
+}
+
+/// Every swarm there is, the newest first.
+pub fn list(program: &str, cancel: &AtomicBool) -> Result<Vec<Listed>, Refusal> {
+    #[derive(Deserialize)]
+    struct Swarms {
+        swarms: Vec<Listed>,
+    }
+    call(program, &["ls"], TIMEOUT, cancel).map(|all: Swarms| all.swarms)
+}
+
+/// How the swarm `id` stands, with its messages after the one numbered `after`.
+pub fn show(program: &str, id: &str, after: usize, cancel: &AtomicBool) -> Result<Swarm, Refusal> {
+    let after = after.to_string();
+    call(program, &["show", id, "--after", &after], TIMEOUT, cancel)
+}
+
+/// What a swarm is started with.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Start {
+    pub topic: String,
+    pub with: Vec<String>,
+    pub cwd: String,
+}
+
+/// A file with what was typed in it, only the person's to read, gone once it is dropped.
+struct Topic(PathBuf);
+
+impl Topic {
+    fn new(text: &str) -> std::io::Result<Topic> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let name = format!("paddock-swarm-{}-{n}.md", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        let mut options = fs::OpenOptions::new();
+        let mut file = options
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)?;
+        // Dropped from here on, so gone too when it could not be written.
+        let topic = Topic(path);
+        file.write_all(text.as_bytes())?;
+        Ok(topic)
+    }
+}
+
+impl Drop for Topic {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+/// Opens the agents and starts them on the topic; back once all are there. The topic goes in a
+/// file: as an argument ranch would take one that begins with `-` for an option.
+pub fn start(program: &str, start: &Start, cancel: &AtomicBool) -> Result<Swarm, Refusal> {
+    let topic = Topic::new(&start.topic).map_err(|error| Refusal {
+        message: format!("The topic could not be passed on: {error}"),
+        ..Refusal::default()
+    })?;
+    let file = topic.0.to_string_lossy();
+    let with = start.with.join(",");
+    let args = [
+        "start", "--file", &file, "--with", &with, "--cwd", &start.cwd,
+    ];
+    call(program, &args, OPENING, cancel)
+}
+
+/// Puts `text` on the board as it is.
+pub fn tell(program: &str, id: &str, text: &str, cancel: &AtomicBool) -> Result<(), Refusal> {
+    call::<Value>(program, &["tell", id, text], TIMEOUT, cancel).map(|_| ())
+}
+
+/// Calls nobody any more; there will be no conclusion.
+pub fn stop(program: &str, id: &str, cancel: &AtomicBool) -> Result<(), Refusal> {
+    call::<Value>(program, &["stop", id], TIMEOUT, cancel).map(|_| ())
+}
+
+/// Ends its agents. Those it could not end are in the refusal, and it can be asked again.
+pub fn close(program: &str, id: &str, cancel: &AtomicBool) -> Result<(), Refusal> {
+    call::<Value>(program, &["close", id], CLOSING, cancel).map(|_| ())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::{os::unix::fs::PermissionsExt, path::Path};
+
+    fn swarm(value: Value) -> Swarm {
+        serde_json::from_value(value).unwrap()
+    }
+
+    fn sample() -> Swarm {
+        swarm(json!({
+            "ok": true, "id": "261231-1", "topic": "Which pane?", "cwd": "/demo",
+            "phase": "discussing", "end_reason": null, "postman": "running",
+            "opened_by": "用户", "started_at": 1798690000.0, "ended_at": null,
+            "elapsed": 372, "minutes": 20, "turns": 4,
+            "members": [
+                {"id": "claude", "role": "member", "agent": "swarm/261231-1/claude",
+                 "instance": "68fce5f1984e", "state": "waiting", "turns_left": 2, "problem": null},
+                {"id": "codex", "role": "member", "agent": "swarm/261231-1/codex",
+                 "instance": "0c1d2e3f4a5b", "state": "thinking", "turns_left": 2, "problem": null},
+                {"id": "组长", "role": "leader", "agent": "swarm/261231-1/leader",
+                 "instance": "1a2b3c4d5e6f", "state": "waiting", "turns_left": null, "problem": null}],
+            "messages": [
+                {"n": 1, "from": "claude", "role": "member", "at": 1798690100.0, "text": "one"},
+                {"n": 2, "from": "组长", "role": "leader", "at": 1798690120.0, "text": "two"}],
+            "last_n": 2, "draft": null, "conclusion": null
+        }))
+    }
+
+    /// A `ranch` that keeps each argument it was given, whole, and the file after `--file`, then
+    /// answers with `answer`.
+    fn fake(name: &str, answer: &str, exit: i32) -> (PathBuf, String) {
+        let dir = std::env::temp_dir().join(format!("paddock-swarm-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("answer"), answer).unwrap();
+        let script = format!(
+            r#"#!/bin/sh
+cd '{}'
+n=0
+last=
+for a in "$@"; do
+  n=$((n+1))
+  printf '%s' "$a" > "arg$n"
+  [ "$last" = --file ] && cp "$a" topic && printf '%s' "$a" > topic-path
+  last=$a
+done
+printf '%s' "$n" > count
+printf '%s/%s' "$CORRAL_NAME" "$CORRAL_INSTANCE" > who
+/bin/cat answer
+exit {exit}
+"#,
+            dir.display()
+        );
+        let program = dir.join("ranch");
+        fs::write(&program, script).unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        (dir.clone(), program.display().to_string())
+    }
+
+    fn args(dir: &Path) -> Vec<String> {
+        let count: usize = fs::read_to_string(dir.join("count"))
+            .unwrap()
+            .parse()
+            .unwrap();
+        (1..=count)
+            .map(|n| fs::read_to_string(dir.join(format!("arg{n}"))).unwrap())
+            .collect()
+    }
+
+    static NEVER: AtomicBool = AtomicBool::new(false);
+
+    #[test]
+    fn what_is_typed_reaches_ranch_as_it_is() {
+        let texts = [
+            "-n 先不管远端",
+            "--after 3",
+            "它说 \"别抢\"，'真的'？ $(touch oops) `id` $HOME \\n",
+            "first line\nsecond line\n\n  last, indented ",
+        ];
+        for (n, text) in texts.into_iter().enumerate() {
+            let (dir, ranch) = fake(&format!("tell{n}"), r#"{"ok":true,"id":"a-1","n":3}"#, 0);
+            tell(&ranch, "a-1", text, &NEVER).unwrap();
+            assert_eq!(args(&dir), ["swarm", "tell", "a-1", text]);
+            assert_eq!(fs::read_to_string(dir.join("who")).unwrap(), "/");
+
+            let answer = sample();
+            let shown = json!({"ok": true, "id": answer.id, "topic": text});
+            let (at, ranch) = fake(&format!("start{n}"), &shown.to_string(), 0);
+            let asked = Start {
+                topic: text.into(),
+                with: vec!["claude".into(), "agy".into()],
+                cwd: "/a folder/it's".into(),
+            };
+            assert_eq!(start(&ranch, &asked, &NEVER).unwrap().topic, text);
+            let args = args(&at);
+            assert_eq!(args[..3], ["swarm", "start", "--file"]);
+            assert_eq!(
+                args[4..],
+                ["--with", "claude,agy", "--cwd", "/a folder/it's"]
+            );
+            assert_eq!(fs::read_to_string(at.join("topic")).unwrap(), text);
+            // The file it went in is gone.
+            assert!(!Path::new(&args[3]).exists());
+            for dir in [dir, at] {
+                assert!(!dir.join("oops").exists());
+                fs::remove_dir_all(dir).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn what_ranch_refuses_comes_back_in_its_words() {
+        let refused = r#"{"ok":false,"error":"denied","message":"组长已开始改定，不能再插话"}"#;
+        let (dir, ranch) = fake("refused", refused, 4);
+        let why = tell(&ranch, "a-1", "wait", &NEVER).unwrap_err();
+        assert_eq!(why.to_string(), "组长已开始改定，不能再插话");
+        assert!(!why.no_swarm() && !why.no_such());
+        assert_eq!(stop(&ranch, "a-1", &NEVER).unwrap_err(), why);
+        fs::remove_dir_all(dir).unwrap();
+
+        let part = r#"{"ok":false,"error":"close_failed","message":"还有 agent 没关掉，请重试解散","id":"261231-1","closed":["swarm/261231-1/claude"],"failed":["swarm/261231-1/codex","swarm/261231-1/leader"]}"#;
+        let (dir, ranch) = fake("part", part, 1);
+        let why = close(&ranch, "261231-1", &NEVER).unwrap_err();
+        assert_eq!(called(&why.failed, &sample().members), "codex, Lead");
+        fs::remove_dir_all(dir).unwrap();
+
+        // An older ranch knows no such command; one that is not there is told apart from it.
+        let old = r#"{"ok":false,"error":"usage","message":"unknown command"}"#;
+        let (dir, ranch) = fake("old", old, 2);
+        assert!(list(&ranch, &NEVER).unwrap_err().no_swarm());
+        fs::remove_dir_all(dir).unwrap();
+        let why = list("/nowhere/ranch", &NEVER).unwrap_err();
+        assert!(!why.no_swarm() && why.message.starts_with("ranch did not run"));
+        let (dir, ranch) = fake("noise", "not json", 0);
+        let why = show(&ranch, "a-1", 0, &NEVER).unwrap_err();
+        assert_eq!(why.message, "ranch's answer could not be read");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn messages_only_come_after_those_there_are() {
+        let mut now = sample();
+        assert_eq!(now.read(), 2);
+        // One it asked for again, one that is new, and everything else as it is now.
+        let mut next = sample();
+        next.phase = "concluding".into();
+        next.elapsed = 400.0;
+        next.messages = vec![
+            Message {
+                n: 2,
+                text: "two".into(),
+                ..Message::default()
+            },
+            Message {
+                n: 3,
+                text: "three".into(),
+                ..Message::default()
+            },
+        ];
+        now.take(next);
+        let told: Vec<_> = now.messages.iter().map(|m| (m.n, &*m.text)).collect();
+        assert_eq!(told, [(1, "one"), (2, "two"), (3, "three")]);
+        assert_eq!(
+            (&*now.phase, now.elapsed, now.read()),
+            ("concluding", 400.0, 3)
+        );
+        // Nothing new.
+        now.take(Swarm {
+            messages: Vec::new(),
+            ..sample()
+        });
+        assert_eq!(now.messages.len(), 3);
+    }
+
+    #[test]
+    fn what_ranch_adds_later_is_shown_by_its_own_name() {
+        let mut later = serde_json::to_value(json!({
+            "ok": true, "id": "270101-1", "topic": "t", "cwd": "/d", "phase": "voting",
+            "end_reason": null, "postman": "resting", "elapsed": 61.5, "minutes": 20, "turns": 4,
+            "ballots": {"claude": 1},
+            "members": [
+                {"id": "codex", "role": "member", "agent": "swarm/270101-1/codex",
+                 "state": "splitting_work", "turns_left": 1, "mood": "fine"},
+                {"id": "judge", "role": "judge", "agent": "swarm/270101-1/judge",
+                 "state": "waiting", "turns_left": null}],
+            "messages": [{"n": 1, "from": "judge", "role": "judge", "at": 1.0, "text": "vote", "to": []}],
+            "last_n": 1
+        }))
+        .unwrap();
+        let now = swarm(later.clone());
+        assert!(now.live() && now.takes_words());
+        assert_eq!(now.steps(), [Step::Now("voting".into())]);
+        assert_eq!(now.phase_name(), "voting");
+        assert_eq!(now.word(&now.members[0]), "splitting_work");
+        assert_eq!(now.tone(&now.members[0]), Tone::Plain);
+        assert_eq!(
+            (now.members[1].name(), now.members[1].kind()),
+            ("judge", "judge")
+        );
+        assert_eq!(now.headline().1, ".");
+        assert_eq!(now.summary().0, "Waiting");
+        assert_eq!(now.messages[0].role, "judge");
+
+        later["phase"] = json!("ended");
+        later["end_reason"] = json!("power_cut");
+        let now = swarm(later);
+        assert_eq!(now.steps(), [Step::End("power_cut".into(), false)]);
+        assert_eq!(now.why_none(), "power_cut");
+        assert_eq!(now.headline().1, "It ended without a conclusion.");
+    }
+
+    #[test]
+    fn how_it_stands_is_said_in_a_few_words() {
+        let mut now = sample();
+        let said = |now: &Swarm| {
+            let (who, rest, tone) = now.headline();
+            (format!("{who}{rest}"), tone, now.summary().0)
+        };
+        let is = |words: &str, tone, row: &str| (words.to_owned(), tone, row.to_owned());
+        assert_eq!(
+            said(&now),
+            is("codex is thinking.", Tone::Work, "codex is thinking")
+        );
+        assert_eq!(now.worst(), Tone::Work);
+        now.members[0].state = "thinking".into();
+        assert_eq!(
+            said(&now),
+            is("2 are thinking.", Tone::Work, "2 are thinking")
+        );
+        now.members[2].state = "needs_you".into();
+        assert_eq!(
+            said(&now),
+            is("Lead needs you.", Tone::Wait, "Lead needs you")
+        );
+        assert_eq!(now.worst(), Tone::Wait);
+        now.postman = "lost".into();
+        assert_eq!(
+            said(&now),
+            is(
+                "Nobody will be called any more.",
+                Tone::Plain,
+                "Not running"
+            )
+        );
+        assert!(!now.takes_words());
+        now.phase = "ended".into();
+        now.end_reason = Some("failed".into());
+        assert_eq!(
+            said(&now),
+            is(
+                "It ended without a conclusion.",
+                Tone::Plain,
+                "No conclusion"
+            )
+        );
+        assert_eq!(now.paper(), None);
+        now.draft = Some("## a".into());
+        assert_eq!(now.paper(), Some("## a"));
+        now.conclusion = Some("## b".into());
+        now.end_reason = Some("done".into());
+        assert_eq!(now.paper(), Some("## b"));
+        assert_eq!(
+            said(&now),
+            is("The conclusion is ready.", Tone::Plain, "Conclusion ready")
+        );
+        assert_eq!(now.steps().len(), 6);
+        now.phase = "closed".into();
+        assert_eq!(said(&now), is("Closed.", Tone::Plain, "Closed"));
+        assert_eq!(now.word(&now.members[0]), "Closed");
+        assert_eq!(now.worst(), Tone::Plain);
+        // The leader sits first, whatever its place in the list.
+        let seats: Vec<_> = now.seats().iter().map(|seat| seat.name()).collect();
+        assert_eq!(seats, ["Lead", "claude", "codex"]);
+    }
+
+    #[test]
+    fn names_messages_and_places_are_found_in_the_words() {
+        let mut members = sample().members;
+        members.push(Member {
+            id: "codex-2".into(),
+            ..Member::default()
+        });
+        let found = |text: &str| -> Vec<(String, Mark)> {
+            let marks = marks(text, &members, 12);
+            let words = |(range, mark): (Range<usize>, Mark)| (text[range].to_owned(), mark);
+            marks.into_iter().map(words).collect()
+        };
+        let named = |text: &str, mark| (text.to_owned(), mark);
+        assert_eq!(
+            found(
+                "@组长 看 #7、#99：（viewer.rs:47-52），@codex-2 和@codex 见 app/src/layout.rs。"
+            ),
+            [
+                named("@组长", Mark::Name),
+                named("#7", Mark::Message(7)),
+                named("viewer.rs:47-52", Mark::Place),
+                named("@codex-2", Mark::Name),
+                named("@codex", Mark::Name),
+                named("app/src/layout.rs", Mark::Place),
+            ]
+        );
+        assert_eq!(
+            found("See Makefile.am:12, window.rs:9244–48."),
+            [
+                named("Makefile.am:12", Mark::Place),
+                named("window.rs:9244–48", Mark::Place)
+            ]
+        );
+        assert!(found("v1.5 at 11:47, e.g. a.m. or 3/4; @nobody #0 #x ...").is_empty());
+    }
+
+    #[test]
+    fn a_number_is_nothing_ranch_could_take_for_an_option() {
+        assert!(valid_id("261231-1"));
+        for bad in ["", "-1", "--file", "a b", "a\nb"] {
+            assert!(!valid_id(bad), "{bad:?}");
+        }
+        assert_eq!(
+            (kind("组长"), kind("agy-2"), kind("canter")),
+            ("claude", "agy", "canter")
+        );
+        assert_eq!(
+            (seconds(9.9), seconds(71.0)),
+            ("9s".into(), "1m 11s".into())
+        );
+    }
+}

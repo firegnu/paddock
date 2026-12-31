@@ -69,15 +69,18 @@ impl PaddockWindow {
     /// The ground of `pane`'s panel and of the tab joined to it: its terminal's, or while it shows
     /// its chat that one's.
     pub(super) fn pane_ground(&self, pane: PaneId) -> Hsla {
-        match self.chat_in(pane) {
-            Some(_) => chat_view::ground(&self.theme),
-            None => hsla(self.theme.terminal().background, 1.0),
+        match self.chat_in(pane).is_some() || self.swarm_in(pane).is_some() {
+            true => chat_view::ground(&self.theme),
+            false => hsla(self.theme.terminal().background, 1.0),
         }
     }
 
     /// What has the keyboard in `pane`: its chat while it shows it, so that nothing typed there
-    /// reaches the terminal under it, else its terminal.
+    /// reaches the terminal under it, or its swarm's table, else its terminal.
     pub(super) fn pane_focus(&self, pane: PaneId, cx: &gpui::App) -> Option<FocusHandle> {
+        if let Some(table) = self.swarm_in(pane) {
+            return Some(table.read(cx).focus_handle(cx));
+        }
         match self.chat_in(pane) {
             Some(chat) => Some(chat.read(cx).focus_handle(cx)),
             None => Some(self.panes.get(&pane)?.read(cx).focus_handle(cx)),
@@ -86,8 +89,9 @@ impl PaddockWindow {
 
     /// Whether the keyboard is in `pane`, in its terminal or in its chat.
     pub(super) fn pane_focused(&self, pane: PaneId, window: &Window, cx: &gpui::App) -> bool {
-        let chat = self.chat_in(pane);
+        let (chat, table) = (self.chat_in(pane), self.swarm_in(pane));
         chat.is_some_and(|chat| chat.read(cx).focused(window, cx))
+            || table.is_some_and(|table| table.read(cx).focused(window, cx))
             || self.panes.get(&pane).is_some_and(|view| {
                 let focus = view.read(cx).focus_handle(cx);
                 focus.contains_focused(window, cx)
@@ -220,19 +224,24 @@ impl PaddockWindow {
     /// The agents whose chats are before the user's eyes: in the panes drawn of the tab on show,
     /// with the window neither hidden nor in the Dock nor behind the Overview.
     fn chats_on_show(&self, window: &Window, cx: &gpui::App) -> Vec<Who> {
+        let panes = self.panes_on_show(window, cx).into_iter();
+        let agents = panes.filter_map(|pane| self.chat_who(pane));
+        agents
+            .filter(|who| self.chats.chosen.contains(who))
+            .collect()
+    }
+
+    /// The panes before the user's eyes, by the same.
+    pub(super) fn panes_on_show(&self, window: &Window, cx: &gpui::App) -> Vec<PaneId> {
         let seen = native_window(window)
             .is_none_or(|native| native.isVisible() && !native.isMiniaturized());
         if !seen || windows::hidden(cx) || self.popup == Some(Popup::Overview) {
             return Vec::new();
         }
-        let panes = match self.workspace.zoomed() {
+        match self.workspace.zoomed() {
             Some(pane) => vec![pane],
             None => self.workspace.tab().panes(),
-        };
-        let agents = panes.into_iter().filter_map(|pane| self.chat_who(pane));
-        agents
-            .filter(|who| self.chats.chosen.contains(who))
-            .collect()
+        }
     }
 
     /// Tells each chat how things stand with its agent and whether it is on show.

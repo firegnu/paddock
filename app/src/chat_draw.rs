@@ -92,29 +92,29 @@ pub fn ground(theme: &Theme) -> Hsla {
 
 /// The chat's colours.
 #[derive(Clone, Copy)]
-struct Ink {
-    ground: Hsla,
-    text: Hsla,
-    bright: Hsla,
-    dim: Hsla,
-    dimmer: Hsla,
-    accent: Hsla,
+pub(crate) struct Ink {
+    pub(crate) ground: Hsla,
+    pub(crate) text: Hsla,
+    pub(crate) bright: Hsla,
+    pub(crate) dim: Hsla,
+    pub(crate) dimmer: Hsla,
+    pub(crate) accent: Hsla,
     /// What is written on the accent.
-    on: Hsla,
+    pub(crate) on: Hsla,
     /// The ground of the list of messages, a panel like the others.
-    up: Hsla,
+    pub(crate) up: Hsla,
     /// That of the box and of what floats over the conversation.
-    float: Hsla,
+    pub(crate) float: Hsla,
     /// Of what the user said, of code in the words and of a block of it.
-    said: Hsla,
-    word: Hsla,
-    code: Hsla,
-    line: Hsla,
-    green: Hsla,
-    blue: Hsla,
-    yellow: Hsla,
-    red: Hsla,
-    selected: Hsla,
+    pub(crate) said: Hsla,
+    pub(crate) word: Hsla,
+    pub(crate) code: Hsla,
+    pub(crate) line: Hsla,
+    pub(crate) green: Hsla,
+    pub(crate) blue: Hsla,
+    pub(crate) yellow: Hsla,
+    pub(crate) red: Hsla,
+    pub(crate) selected: Hsla,
 }
 
 fn rgb(color: Hsla) -> Rgb {
@@ -126,7 +126,7 @@ fn rgb(color: Hsla) -> Rgb {
 impl Ink {
     /// The theme's own, what is written moved only as far as it has to be to read on the chat's
     /// ground: small words too.
-    fn of(theme: &Theme) -> Ink {
+    pub(crate) fn of(theme: &Theme) -> Ink {
         let ground = ground(theme);
         let on = rgb(ground);
         let ink = |pick: fn(&preset::Theme) -> preset::Color, least| {
@@ -248,7 +248,7 @@ impl Page {
 }
 
 /// The local clock at `time`, Unix seconds: `09:05`.
-fn clock(time: f64) -> String {
+pub(crate) fn clock(time: f64) -> String {
     let time = time as i64;
     let minute = (time + activity::local_offset(time)).rem_euclid(86400) / 60;
     format!("{:02}:{:02}", minute / 60, minute % 60)

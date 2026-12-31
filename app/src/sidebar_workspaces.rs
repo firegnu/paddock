@@ -21,7 +21,7 @@ const TRAY_RADIUS: f32 = 14.0;
 pub(super) const TRAY_X: f32 = 4.0;
 /// The title's height in an open tray, one opened with no agent, and a folded tray's; the Idle
 /// shelf's title's, and the room the shelf keeps at its sides.
-const TITLE: f32 = 25.0;
+pub(super) const TITLE: f32 = 25.0;
 const RAISED_TITLE: f32 = 30.0;
 const FOLDED: f32 = 38.0;
 const SHELF_TITLE: f32 = 32.0;
@@ -62,7 +62,7 @@ const PILE_LIT: f32 = 0.04;
 /// A workspace's name in the field that renames it.
 const NAME: f32 = 13.0;
 /// A workspace's name on its title, and the Idle shelf's (P5-243); and on a folded one's (P5-201).
-const TITLE_NAME: f32 = 11.5;
+pub(super) const TITLE_NAME: f32 = 11.5;
 const FOLDED_NAME: f32 = 13.5;
 /// How strongly the star after it shows.
 const STAR: f32 = 0.75;
@@ -562,7 +562,7 @@ impl Sidebar {
     }
 
     /// A ground in the list for the rows laid on it (P5-227): no edge, no light.
-    fn ground(&self, first: bool) -> Div {
+    pub(super) fn ground(&self, first: bool) -> Div {
         div()
             .relative()
             .flex()

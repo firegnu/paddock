@@ -1061,9 +1061,10 @@ fn listed(
         .map(|e| Line::Error(e.to_owned()))
         .into_iter()
         .collect();
-    // A tucked voice hub has no card and no group (P5-209).
+    // A tucked voice hub has no card and no group (P5-209), nor have a swarm's agents while a row
+    // stands for them (P5-265).
     let ordered: Vec<&Agent> = (panel.ordered(now).into_iter())
-        .filter(|a| panel.listed(a))
+        .filter(|a| panel.listed(a) && !panel.gathered.contains(&a.name))
         .collect();
     let mut short_counts = std::collections::HashMap::new();
     for agent in &ordered {

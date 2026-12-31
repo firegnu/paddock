@@ -386,6 +386,18 @@ impl TextInput {
         self.edit.selected_range.end == self.edit.content.len()
     }
 
+    /// Where the cursor is, by the byte.
+    pub fn cursor(&self) -> usize {
+        self.cursor_offset()
+    }
+
+    /// `text` in place of `range`, the cursor after it, as if it was typed.
+    pub fn put(&mut self, range: Range<usize>, text: &str, cx: &mut Context<Self>) {
+        self.edit.replace(range, text, Instant::now());
+        cx.emit(Changed);
+        cx.notify();
+    }
+
     /// Replaces the text without telling listeners: for loading a value, not for typing.
     pub fn set_text(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
         self.edit.set_text(text.into());
