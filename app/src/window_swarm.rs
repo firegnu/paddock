@@ -1620,6 +1620,7 @@ esac
     }
 
     const READ: &str = "Just read it for now. I’ll tell you what to do next.";
+    const MORE: &str = "To read the whole discussion, run: ranch swarm show 261231-1";
 
     #[gpui::test]
     fn a_conclusion_goes_to_its_repositorys_controller_as_it_is(cx: &mut gpui::TestAppContext) {
@@ -1657,7 +1658,7 @@ esac
         let lead = format!("From swarm {ID}, “-n Which `id` pane?\nAnd why?”:");
         assert_eq!(
             written("sent"),
-            format!("demo/main|{lead}\n\n{conclusion}\n\n{READ}|")
+            format!("demo/main|{lead}\n\n{conclusion}\n\n{MORE}\n\n{READ}|")
         );
         assert!(!home("oops").exists());
         assert!(stands(&root, cx).starts_with("Sent to demo/main "));
@@ -1680,7 +1681,9 @@ esac
         });
         assert_eq!(
             written("sent"),
-            format!("other/main|{lead}\n\n{conclusion}\n\n-n 照这个写\n  `id` \"$HOME\"|")
+            format!(
+                "other/main|{lead}\n\n{conclusion}\n\n{MORE}\n\n-n 照这个写\n  `id` \"$HOME\"|"
+            )
         );
     }
 
@@ -1818,7 +1821,7 @@ esac
             written("sent"),
             format!(
                 "demo/main|From swarm {ID}, “Which pane?\nAnd why?”. This is a draft, it was \
-                 never finished:\n\nBy pane?\n\n{READ}|"
+                 never finished:\n\nBy pane?\n\n{MORE}\n\n{READ}|"
             )
         );
     }
