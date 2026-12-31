@@ -1655,7 +1655,7 @@ esac
         assert_eq!(written("sent"), "");
         cx.simulate_keystrokes("enter");
         until(cx, "sent", |cx| stands(&root, cx).starts_with("Sent to"));
-        let lead = format!("From swarm {ID}, “-n Which `id` pane?\nAnd why?”:");
+        let lead = format!("From swarm {ID} in ~/side/deep, “-n Which `id` pane?\nAnd why?”:");
         assert_eq!(
             written("sent"),
             format!("demo/main|{lead}\n\n{conclusion}\n\n{MORE}\n\n{READ}|")
@@ -1804,7 +1804,7 @@ esac
         runs(
             "closed",
             3,
-            json!({"end_reason": "failed", "draft": "By pane?", "cwd": home("side")}),
+            json!({"end_reason": "failed", "draft": "By pane?", "cwd": home("side/deep")}),
         );
         click(cx, "swarm-close");
         assert!(!written("asked").contains("close"));
@@ -1820,8 +1820,8 @@ esac
         assert_eq!(
             written("sent"),
             format!(
-                "demo/main|From swarm {ID}, “Which pane?\nAnd why?”. This is a draft, it was \
-                 never finished:\n\nBy pane?\n\n{MORE}\n\n{READ}|"
+                "demo/main|From swarm {ID} in ~/side/deep, “Which pane?\nAnd why?”. This is a \
+                 draft, it was never finished:\n\nBy pane?\n\n{MORE}\n\n{READ}|"
             )
         );
     }

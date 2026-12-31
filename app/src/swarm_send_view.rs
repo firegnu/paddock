@@ -46,6 +46,9 @@ const GLIMPSE: usize = 76;
 pub struct Paper {
     id: String,
     topic: String,
+    /// Where it was held, `~` for the home folder: the files a conclusion names are from there.
+    /// Empty when not known.
+    place: String,
     text: String,
     draft: bool,
 }
@@ -55,6 +58,7 @@ impl Paper {
         Some(Paper {
             id: swarm.id.clone(),
             topic: swarm.topic.trim().to_owned(),
+            place: card::tilde(&swarm.cwd, std::env::var("HOME").ok().as_deref()),
             text: swarm.paper()?.to_owned(),
             draft: !swarm.concluded(),
         })
@@ -64,13 +68,17 @@ impl Paper {
         if self.draft { "draft" } else { "conclusion" }
     }
 
-    /// Its first line: which swarm, on what, and that it is a draft if it is one.
+    /// Its first line: which swarm, where, on what, and that it is a draft if it is one.
     fn lead(&self) -> String {
         let draft = match self.draft {
             true => ". This is a draft, it was never finished",
             false => "",
         };
-        format!("From swarm {}, “{}”{draft}:", self.id, self.topic)
+        let place = match self.place.as_str() {
+            "" => String::new(),
+            place => format!(" in {place}"),
+        };
+        format!("From swarm {}{place}, “{}”{draft}:", self.id, self.topic)
     }
 
     /// Where the rest of it is: what was said does not go (P5-272).
@@ -734,6 +742,7 @@ mod tests {
         Paper::of(&Swarm {
             id: "261231-1".into(),
             topic: " Which pane? \n".into(),
+            cwd: "/demo/repo".into(),
             conclusion: conclusion.map(str::to_owned),
             draft: draft.map(str::to_owned),
             ..Swarm::default()
@@ -747,11 +756,15 @@ mod tests {
         let done = paper(Some(whole), Some("old")).unwrap();
         assert_eq!(
             done.message(" \n"),
-            format!("From swarm 261231-1, “Which pane?”:\n\n{whole}\n\n{more}\n\n{WAIT}")
+            format!(
+                "From swarm 261231-1 in /demo/repo, “Which pane?”:\n\n{whole}\n\n{more}\n\n{WAIT}"
+            )
         );
         assert_eq!(
             done.message("-n do it\n  so "),
-            format!("From swarm 261231-1, “Which pane?”:\n\n{whole}\n\n{more}\n\n-n do it\n  so ")
+            format!(
+                "From swarm 261231-1 in /demo/repo, “Which pane?”:\n\n{whole}\n\n{more}\n\n-n do it\n  so "
+            )
         );
         // An empty conclusion is none.
         for conclusion in [None, Some("  \n")] {
@@ -759,11 +772,20 @@ mod tests {
             assert_eq!(
                 draft.message("Go on"),
                 format!(
-                    "From swarm 261231-1, “Which pane?”. This is a draft, it was never \
-                     finished:\n\nBy pane?\n\n{more}\n\nGo on"
+                    "From swarm 261231-1 in /demo/repo, “Which pane?”. This is a draft, it was \
+                     never finished:\n\nBy pane?\n\n{more}\n\nGo on"
                 )
             );
         }
+        // Where it was held is left out when that is not known.
+        let nowhere = Swarm {
+            id: "a-1".into(),
+            topic: "Why?".into(),
+            conclusion: Some("So.".into()),
+            ..Swarm::default()
+        };
+        let nowhere = Paper::of(&nowhere).unwrap().message("");
+        assert!(nowhere.starts_with("From swarm a-1, “Why?”:\n\nSo."));
         assert_eq!(paper(None, None), None);
         assert_eq!(paper(Some(""), Some(" ")), None);
     }
