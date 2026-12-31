@@ -301,6 +301,18 @@ pub fn open_new_swarm(cx: &mut App) {
     }
 }
 
+/// The list of every swarm there was over the main window (P5-270).
+pub fn open_past_swarms(cx: &mut App) {
+    if let Some(main) = cx.default_global::<Windows>().main {
+        let _ = main.update(cx, |main, window, cx| {
+            if hidden(cx) {
+                bring_forward(window, cx).detach();
+            }
+            main.past_swarms(window, cx)
+        });
+    }
+}
+
 /// A quit is waiting on its questions.
 pub fn quitting(cx: &App) -> bool {
     cx.try_global::<Windows>()

@@ -206,6 +206,8 @@ pub enum Icon {
     Thought,
     /// Three cells of a comb: a swarm (P5-265).
     Swarm,
+    /// A clock turned back: the swarms there were (P5-270).
+    Past,
 }
 
 /// How far an icon's parts are from where they rest, for its hover motion (`motion.rs`), in the
@@ -479,6 +481,9 @@ impl Icon {
             }
             Icon::Swarm => {
                 include_str!("../assets/icons/hive.svg")
+            }
+            Icon::Past => {
+                include_str!("../assets/icons/history.svg")
             }
             Icon::Thought => {
                 include_str!("../assets/icons/brain.svg")

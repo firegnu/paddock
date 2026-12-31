@@ -75,6 +75,7 @@ pub mod overview_glow;
 pub mod overview_motion;
 pub mod overview_picture;
 pub mod palette;
+pub mod past_swarms_view;
 pub mod pause;
 pub mod pet;
 pub mod pony;

@@ -45,21 +45,47 @@ impl Sidebar {
         }
     }
 
-    /// The rows on one ground, under a title as a workspace's.
+    /// The rows on one ground, under a title as a workspace's with the way to past ones (P5-270).
     pub(super) fn swarm_rows(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if self.swarms.is_empty() {
             return None;
         }
         let ui = UiFont::get(cx);
+        let (dimmer, bright) = (
+            hsla(self.theme.fg(|t| t.agents_dimmer), 1.0),
+            hsla(self.theme.fg(|t| t.bright), 1.0),
+        );
+        let lit = self.grounds().row_hovered;
+        let tip = Tip {
+            text: "Past swarms".into(),
+            size: ui.px(NOTE_SIZE),
+            color: hsla(self.given.fg(|t| t.agents_text), 1.0),
+            background: hsla(self.given.bg(|t| t.agents_bg), 1.0),
+            border: hsla(self.given.fg(|t| t.agents_rule), 1.0),
+        };
+        let past = div()
+            .id("swarm-past")
+            .debug_selector(|| "swarm-past".into())
+            .flex_shrink_0()
+            .p(ui.px(3.0))
+            .rounded(ui.px(6.0))
+            .cursor_pointer()
+            .text_color(dimmer)
+            .hover(move |past| past.bg(lit).text_color(bright))
+            .tooltip(move |_, cx| cx.new(|_| tip.clone()).into())
+            .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(SidebarEvent::PastSwarms)))
+            .child(footer_icon::as_text(Icon::Past, ui.scale(14.0)));
         let title = div()
             .flex()
             .items_center()
+            .justify_between()
             .h(ui.px(workspaces_view::TITLE))
             .px(px(ROW_X))
             .text_size(ui.px(workspaces_view::TITLE_NAME))
             .font_weight(FontWeight::MEDIUM)
-            .text_color(hsla(self.theme.fg(|t| t.agents_dimmer), 1.0))
-            .child("Swarm");
+            .text_color(dimmer)
+            .child("Swarm")
+            .child(past);
         let rows: Vec<AnyElement> = self
             .swarms
             .iter()

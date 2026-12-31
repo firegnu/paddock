@@ -168,6 +168,8 @@ enum Popup {
     RemoteAgent,
     /// The dialog that starts a swarm over the dimmed window (P5-265).
     NewSwarm,
+    /// Every swarm there was, over the dimmed window (P5-270).
+    PastSwarms,
     /// A terminal's selection to send to an agent, from the selection's bar (P5-148c).
     Send,
     /// Every agent at a glance, over the whole window (P5-216).
@@ -2343,6 +2345,7 @@ impl PaddockWindow {
                 Step::Then(Only::NewShell) => self.new_shell(window, cx),
                 Step::Then(Only::NewWorkspace) => self.new_workspace(window, cx),
                 Step::Then(Only::NewSwarm) => self.new_swarm(window, cx),
+                Step::Then(Only::PastSwarms) => self.past_swarms(window, cx),
             }
         }
     }
@@ -2922,6 +2925,7 @@ impl PaddockWindow {
                 self.show_at(name, metadata.clone(), placement, window, cx)
             }
             SidebarEvent::Swarm(id) => self.open_swarm(id, window, cx),
+            SidebarEvent::PastSwarms => self.past_swarms(window, cx),
             SidebarEvent::NewAgent => self.open_new_agent(Place::Current, window, cx),
             SidebarEvent::NewAgentIn {
                 workspace,
@@ -4007,6 +4011,7 @@ impl PaddockWindow {
                 | Popup::NewAgent
                 | Popup::RemoteAgent
                 | Popup::NewSwarm
+                | Popup::PastSwarms
                 | Popup::Send
                 | Popup::Overview
                 | Popup::Look,
@@ -4822,6 +4827,13 @@ impl PaddockWindow {
             }),
             Popup::NewSwarm => self.swarms.dialog.clone().map(|view| {
                 view.update(cx, |view, _| view.set_rise(rise));
+                view.into_any_element()
+            }),
+            Popup::PastSwarms => self.swarms.past.clone().map(|view| {
+                // Where the command palette is.
+                let ui = UiFont::get(cx);
+                let top = title_bar_height(&ui, self.pet.is_some()) + ui.scale(44.0);
+                view.update(cx, |view, _| view.set_top(top + rise));
                 view.into_any_element()
             }),
             Popup::Send => self
@@ -6666,6 +6678,23 @@ impl PaddockWindow {
                 .when(on, |row| {
                     row.on_click(
                         cx.listener(|this, _: &ClickEvent, window, cx| this.new_swarm(window, cx)),
+                    )
+                }),
+            )
+            .child(
+                only(
+                    "menu-past-swarms",
+                    Icon::Past,
+                    "Past Swarms…",
+                    None,
+                    (on, aside.clone()),
+                )
+                .debug_selector(|| "menu-past-swarms".into())
+                .when(on, |row| {
+                    row.on_click(
+                        cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.past_swarms(window, cx)
+                        }),
                     )
                 }),
             )

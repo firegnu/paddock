@@ -51,7 +51,7 @@ use std::{
 const HELP: &str = "shot --out FILE.png [--layer none|overview|menubar|kanban|inbox|settings|look] [--look FOLDER] [--light] [--theme NAME] [--pane AGENT] \
 [--asks command|long|wide|question|questions|nothing] [--limits plenty|low|used-up|old|unknown|missing] [--mouse X,Y] \
 [--chat idle|working|asking|approval|unsupported|typing|merged|long] \
-[--swarm new|refused|first|talk|stuck|review|done|draft|nothing|lost|unknown|HOW-MANY] \
+[--swarm new|refused|first|talk|stuck|review|done|draft|nothing|lost|unknown|past|past-only|HOW-MANY] \
 [--quiet HOURS] [--hour 17:30] [--at SECONDS] [--private new|tasks] \
 [--size WIDTHxHEIGHT] [--ui-size PX] [--sidebar WIDTH] [--workspaces] [--icons FOLDER] [--do 'STEP']...
 --workspaces adds more repositories and agents, in workspaces and in none.
@@ -59,6 +59,8 @@ const HELP: &str = "shot --out FILE.png [--layer none|overview|menubar|kanban|in
 --pane has that agent in the pane, such as paddock/main, not a shell.
 --icons draws the kinds' icons from a folder such as ~/.config/paddock/icons, not the silhouettes;
 pictures with them stay out of the repository.
+--swarm past has one open in the sidebar after others that are closed, for Past Swarms…; past-only has
+the closed ones alone, and new has none.
 --quiet leaves no agents: --layer overview is then a picture, of --hour, --at so long after it began.
 --private new is a repository with no tasks, not asked yet who they are for; its controller works a
 few seconds on what it is sent, then says it is done. --private tasks has some in every group.
@@ -1348,6 +1350,7 @@ fn draw(ask: &Ask, stage: &Stage) -> Result<()> {
             cx.defer(|cx| windows::open_new_agent(paddock::new_agent::Place::Current, cx))
         });
         cx.on_action(|_: &menu::NewSwarm, cx| cx.defer(windows::open_new_swarm));
+        cx.on_action(|_: &menu::PastSwarms, cx| cx.defer(windows::open_past_swarms));
         cx.observe_new::<TerminalView>(|_, _, cx| {
             cx.subscribe_self(|_, _: &OpenLink, cx| {
                 cx.set_global(Blocked("cannot open terminal links in shot"));
