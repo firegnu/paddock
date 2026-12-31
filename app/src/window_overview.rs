@@ -1449,7 +1449,8 @@ impl PaddockWindow {
                     self.overview_day(&plan, open, ground, &ui, cx)
                         .opacity(1.0 - open.pictured()),
                 )
-                .child(self.overview_foot(&page, plan.width, &ui, window, cx)),
+                .child(self.overview_foot(&page, plan.width, &ui, window, cx))
+                .child(cover()),
         )
     }
 

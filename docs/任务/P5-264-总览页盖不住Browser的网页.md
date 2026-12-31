@@ -29,3 +29,17 @@ Browser 的网页是压在界面上面的系统原生视图，界面自己画的
 
 ## 怎么算做完
 - 用户截图里的情况不再出现：总览页开着时看不到网页，关掉后网页还在。自动测试看不到真网页，装上后请用户看一眼。
+
+## 完成记录（2026-12-31，paddock/main）
+
+做了什么：
+- `window_overview.rs`：总览页像别的弹层一样登记自己盖住的范围，Browser 的网页就藏起来。
+- `docs/DESIGN.md` 的 P5-216「进出」补了一句。
+
+验证了什么：
+- 在 `under_the_overview_nothing_is_drawn_once_it_is_all_there` 里加了一段：只画总览页，看它登记了什么。没修复时登记是空的，修复后正好是整个窗口。
+- `cargo test --all-targets`、`cargo clippy --all-targets -- -D warnings`、`cargo fmt --check`、`git diff --check` 都过。
+- 用假 corral、临时 HOME 和一份右侧栏开着网页的布局真启动，只截自己的窗口：P5-262 的现装版网页压在总览页上，和用户截图一样；这一版看不到网页。
+
+没做的事：
+- 关掉总览页后网页回来、键盘在网页里时打开再关掉总览页，没有真按键试，留给用户装上后看。走的是命令面板那条现成的路。
