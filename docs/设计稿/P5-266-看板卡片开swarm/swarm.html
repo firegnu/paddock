@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="zh"><meta charset="utf-8"><title>P5-266 看板卡片上开 swarm 样稿</title>
+<!-- Icons follow Lucide (ISC) as in app/assets/icons; kind marks are app/assets/kinds; the hive is drawn here. -->
+<style>
+*{box-sizing:border-box}
+body{margin:0;font:14px/1.5 -apple-system,"SF Pro Text","PingFang SC",sans-serif;-webkit-font-smoothing:antialiased;background:var(--top);color:var(--text)}
+body{--top:#070c0c;--page:#0d1616;--card:#182221;--good:#a7cf80;--ask:#dcb866;--red:#ea7a72;--ctl:#1d2826;--float:#13201f;--field:#0c1514;--bright:#eef4f2;--text:#cbd8d4;--dim:#8ea29c;--faint:#6d817b;--line:#ffffff14;--line2:#ffffff24;--acc:#7fd4bf;--on:#0b1716;--work:#86aef5;--left:#b9c9c4;--used:#ffffff1f;--seat:#2a3634;--claude:#e8835f;--codex:#5fc7ae;--agy:#6aa6f2;--canter:#a7cf80;color-scheme:dark}
+body.light{--top:#dbe0dd;--page:#f3f7f5;--card:#fdfefd;--good:#4c7a22;--ask:#8f6400;--red:#c23f38;--ctl:#eef3f1;--float:#fff;--field:#f3f7f5;--bright:#16211e;--text:#3b4945;--dim:#5f716b;--faint:#7c8d87;--line:#0000001a;--line2:#0000002e;--acc:#1f7f6b;--on:#fff;--work:#2f66c4;--left:#4f625c;--used:#0000001f;--seat:#e3ece8;--claude:#c4633f;--codex:#1f8a72;--agy:#2c6fbd;--canter:#5d8a30;color-scheme:light}
+button,textarea{font:inherit;color:inherit;background:none;border:0;padding:0}button{cursor:pointer;text-align:left}
+button:focus-visible{outline:2px solid var(--acc);outline-offset:2px}button[disabled]{opacity:.35;cursor:default}
+svg{display:block;flex:none}.g{flex:1}.row{display:flex;align-items:center;gap:8px}.dim{color:var(--dim)}.faint{color:var(--faint)}.num{font-variant-numeric:tabular-nums}
+main{max-width:1320px;margin:0 auto;padding:24px 24px 60px}
+h1{font-size:22px;color:var(--bright);margin:0 0 4px}h2.s{font-size:17px;color:var(--bright);margin:38px 0 4px}main>p{margin:0 0 14px;color:var(--dim);max-width:860px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,408px);gap:26px 40px;align-items:start}
+.cap{margin:0 0 10px;min-height:66px}.cap b{color:var(--bright);font-size:15px}.cap i{font-style:normal;color:var(--acc);font-weight:600;margin-left:8px}.cap span{display:block;color:var(--dim)}
+/* the dialog, as it is now */
+.dlg{width:600px;background:var(--float);border:1px solid var(--line2);border-radius:18px;padding:20px 24px 18px;box-shadow:0 20px 50px #0007;display:grid;gap:16px;position:relative}
+.light .dlg{box-shadow:0 20px 50px #0003}
+.dlg h3{margin:0;font-size:18px;color:var(--bright);font-weight:600}.lb{display:block;font-size:12.5px;line-height:17px;color:var(--dim);margin-bottom:6px}
+.dlg textarea{width:100%;height:104px;background:var(--field);border:1px solid var(--line2);border-radius:12px;padding:10px 13px;font-size:14.5px;line-height:23px;resize:none;outline:0;color:var(--bright);display:block}.dlg textarea:focus{border-color:var(--acc)}
+.ib{width:28px;height:28px;border-radius:7px;display:grid;place-items:center;color:var(--dim)}.ib:hover{background:var(--line)}
+.who{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}.who span{display:flex;align-items:center;gap:9px;padding:10px 12px;border-radius:12px;border:1px solid var(--line2);color:var(--dim);font-weight:500}.who .on{border-color:var(--acc);color:var(--bright);background:color-mix(in srgb,var(--acc) 11%,transparent)}
+.dir{display:flex;align-items:center;gap:9px;background:var(--field);border:1px solid var(--line2);border-radius:12px;padding:9px 12px;color:var(--bright)}
+.foot{display:flex;align-items:center;gap:16px}.foot p{margin:0;flex:1;font-size:12.5px;line-height:18px;color:var(--dim)}
+.pri{height:32px;padding:0 14px;border-radius:9px;background:var(--acc);color:var(--on);font-weight:600;white-space:nowrap}
+/* new: the stepper is Settings' own */
+.st{display:inline-flex;align-items:center;height:32px;border-radius:8px;background:var(--ctl);border:1px solid var(--line);flex:none}
+.st button{width:30px;height:30px;display:grid;place-items:center;color:var(--dim)}.st button:not([disabled]):hover{color:var(--bright)}
+.st output{min-width:52px;text-align:center;color:var(--bright);font-variant-numeric:tabular-nums}.st output small{font-size:inherit;color:var(--faint);margin-left:4px}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:8px}.two>div{display:flex;align-items:center;gap:8px;border:1px solid var(--line2);border-radius:12px;padding:5px 6px 5px 12px;color:var(--text)}.two .st{border-color:transparent}
+.pre{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}.pre button{border:1px solid var(--line2);border-radius:12px;padding:8px 12px;color:var(--dim)}.pre button b{display:block;color:inherit;font-weight:500}.pre button small{font-size:12.5px;color:var(--faint)}.pre .on{border-color:var(--acc);background:color-mix(in srgb,var(--acc) 11%,transparent);color:var(--bright)}.pre .on small{color:var(--dim)}
+.ln{color:var(--bright);border-bottom:1px dashed var(--faint);line-height:16px}.ln:hover{border-color:var(--acc);color:var(--acc)}
+.pop{position:absolute;left:24px;bottom:80px;background:var(--float);border:1px solid var(--line2);border-radius:12px;box-shadow:0 12px 34px #0009;padding:8px 8px 8px 14px;display:grid;gap:4px;width:270px}.pop div{display:flex;align-items:center}
+/* the board, as it is now */
+.open{display:grid;grid-template-columns:408px 600px;gap:40px;align-items:start}.grid{gap:26px 60px}.cap{min-height:90px}
+.kb{width:408px;background:var(--page);border-radius:12px;padding:10px 8px 14px}.gh{display:flex;align-items:center;gap:8px;font-weight:600;color:var(--text);padding:8px 6px 8px 8px}.gh em{font-style:normal;font-weight:400;font-size:12px;color:var(--dim);background:var(--line);border-radius:10px;padding:0 8px}
+.box{background:var(--card);border:1px solid var(--line2);border-radius:10px;padding:3px}.card{position:relative;padding:8px 9px 8px 11px;border-radius:8px;font-size:13px}.card+.card:before{content:"";position:absolute;left:11px;right:9px;top:0;height:1px;background:var(--line)}
+.card:hover,.card.show{background:var(--line)}.hd{display:flex;gap:8px;align-items:center;line-height:18px}.tt{flex:1;color:var(--bright);font-weight:500;min-width:0}.id{font:12px/18px ui-monospace,Menlo,monospace;color:var(--dim);margin-left:-1px}
+.rg{width:11px;height:11px;border-radius:6px;border:1.6px solid var(--dim);flex:none}.rg.red{border-color:var(--red)}.rg.half{border-color:var(--work);background:linear-gradient(90deg,transparent 50%,var(--work) 50%)}
+.tag{font-size:10.5px;font-weight:500;line-height:14px;border:1px solid transparent;border-radius:5px;padding:0 5px}.tag.High{color:var(--red);background:color-mix(in srgb,var(--red) 14%,transparent)}.tag.Draft{border:1px dashed var(--dim);color:var(--dim)}
+.un{display:flex;align-items:center;gap:6px;margin:4px 0 0 55px;font-size:12.5px;line-height:18px;color:var(--dim)}.un .txt{color:var(--text)}.av{width:18px;height:18px;border-radius:5px;display:grid;place-items:center;background:var(--line)}
+.work{color:var(--work)}.good{color:var(--good)}.ask{color:var(--ask);font-weight:600}.off{color:var(--dim)}.sw{border-radius:5px}.sw:hover span:first-of-type{text-decoration:underline;text-underline-offset:3px}.sw .faint{font-weight:400}
+.mk{display:flex;align-items:center;gap:4px;font-size:11px;font-weight:600;line-height:16px;border-radius:8px;padding:0 7px 0 5px;background:color-mix(in srgb,currentColor 14%,transparent);white-space:nowrap}
+.bar{display:none;position:absolute;right:7px;top:5px;background:var(--top);border-radius:7px;padding:2px;gap:2px;color:var(--dim)}.card:hover .bar,.card.show .bar{display:flex}.bar button{width:22px;height:22px;border-radius:5px;display:grid;place-items:center}.bar button:hover{background:var(--line2)}.bar .hv{color:var(--acc)}
+.chip{font:600 12px/20px ui-monospace,Menlo,monospace;color:var(--acc);background:color-mix(in srgb,var(--acc) 13%,transparent);border-radius:6px;padding:0 7px}.st i{width:30px;display:grid;place-items:center;color:var(--dim)}.pri{line-height:32px}.dlg textarea{height:104px}
+.pane{max-width:1048px;background:var(--card);border:1px solid var(--line2);border-radius:14px;padding:12px 18px 18px}.ph{display:flex;align-items:center;gap:8px}.ph b{color:var(--bright)}.pane h3{font-size:22px;color:var(--bright);margin:16px 0 2px}.pane p{margin:0;color:var(--dim)}
+#theme{padding:6px 12px;border-radius:8px;background:var(--ctl);color:var(--text)}
+#toast{position:fixed;left:50%;bottom:28px;transform:translateX(-50%);background:var(--bright);color:var(--top);border-radius:9px;padding:8px 16px;opacity:0;pointer-events:none;transition:opacity .15s}#toast.on{opacity:1}
+</style>
+<body><main>
+<div class="row"><h1>P5-266 看板卡片上开 swarm</h1><span class="g"></span><button id="theme">看浅色</button></div>
+<p>鼠标移到卡片上，点蜂巢就能开。讨论中和谈完后，卡片上有两种画法，选一种。其余的两种都一样。</p>
+<h2 class="s">一、从卡片开</h2><p>鼠标移到 Queued 的卡片上，按钮里多一个蜂巢。点它打开现在的开场窗口，题目和目录已经填好，都能改。</p>
+<div class="open"><div id="b0"></div><div id="dlg"></div></div>
+<h2 class="s">二、讨论中和谈完后，卡片上的样子</h2><p>点它就到圆桌，有结论的直接停在结论。几种情况都画在一起了。</p>
+<div class="grid"><section><div class="cap"><b>甲　标题下面一行</b><i>建议选这个</i><span>和现在 agent 那一行是同一种写法，写得清是谈到哪、有没有结论。谈过的卡片高出一行。</span></div><div id="b1"></div></section>
+<section><div class="cap"><b>乙　行尾一个小标记</b><span>卡片不变高，但占标题的地方。鼠标移上去会被按钮盖住，要改点按钮里的蜂巢。</span></div><div id="b2"></div></section></div>
+<h2 class="s">三、圆桌上写着是哪件任务</h2><p>标题栏里编号前面多了任务编号，点它回到看板上那张卡片。从菜单开的没有。</p>
+<div class="pane" id="pane"></div>
+<div id="toast" role="status"></div>
+</main>
+<script>
+const T='fill="currentColor" fill-opacity=".16"',L=(d,s=16)=>`<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
+const I={x:'<path d="M18 6 6 18M6 6l12 12"/>',down:'<path d="m6 9 6 6 6-6"/>',minus:'<path d="M5 12h14"/>',plus:'<path d="M5 12h14M12 5v14"/>',
+doc:`<path ${T} d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8l6 6v12a2 2 0 0 1-2 2z"/><path d="M14 2v6h6M8 13h8M8 17h8"/>`,sort:'<path d="m21 16-4 4-4-4M17 20V4M3 8l4-4 4 4M7 4v16"/>',pen:'<path d="M21.2 6.8a2.8 2.8 0 0 0-4-4L4 16l-2 6 6-2zM15 5l4 4"/>',loop:'<path d="M3 12a9 9 0 0 1 15-6.7L21 8M21 3v5h-5M21 12a9 9 0 0 1-15 6.7L3 16M8 16H3v5"/>',back:`<path ${T} d="M5 22a1 1 0 0 1-1-1V4a2 2 0 0 1 2-2h8l6 6v12a2 2 0 0 1-2 2h-6"/><path d="M14 2v6h6M4 17l5-5 3 3-5 5H4z"/>`,ban:'<circle cx="12" cy="12" r="10"/><path d="m4.9 4.9 14.2 14.2"/>',link:'<path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.700 1.700M14 11a5 5 0 0 0-7.500-.5l-3 3a5 5 0 0 0 7 7l1.700-1.700"/>',folder:`<path ${T} d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.7-.9L9.6 3.9A2 2 0 0 0 7.9 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>`,
+hive:`<path ${T} d="M8 2.8l4 2.3v4.6l-4 2.3-4-2.3V5.1z"/><path ${T} d="M16 2.8l4 2.3v4.6l-4 2.3-4-2.3V5.1z"/><path ${T} d="M12 9.7l4 2.3v4.6l-4 2.3-4-2.3V12z" transform="translate(0 2.3)"/>`};
+const K={claude:'<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M8 1.75V14.25M2.59 4.88L13.41 11.12M2.59 11.12L13.41 4.88"/></g>',codex:'<g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="1.3" y="1.3" width="13.4" height="13.4" rx="3.6"/><path d="M4.9 5.4L7.4 8L4.9 10.6M8.9 10.6H11.3"/></g>',agy:'<g fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 9L8 4.5L12.5 9M4 13.25H12"/></g>',canter:'<path fill="none" stroke="currentColor" stroke-width="3" d="M12.6 4.1H7.6a3.9 3.9 0 0 0 0 7.8h5" transform="rotate(-14 8 8)"/>'};
+const kind=(k,s=18)=>`<svg width="${s}" height="${s}" viewBox="0 0 16 16" style="color:var(--${k})">${K[k]}</svg>`;
+// id, title, tag, waits, swarm: [tone, words, time, short]
+const Q=[['P1-3','Read replies aloud','High'],['P1-4',"Remember the window's place",'',''],['P1-5','Export the timeline','','P1-3']];
+const R=[['P1-3','Read replies aloud','High','',['work','Discussing','6m','6m']],['P1-4',"Remember the window's place",'','',['good','Conclusion ready','12m','Ready']],['P1-6','Move the timeline to its own window','','',['ask','agy needs you','3m','Needs you']],['P1-7','Search old sessions','Draft','',['off','No conclusion','1h','None']],['P1-5','Export the timeline','','P1-3']];
+const P=[['P1-1','New icons','','',['good','Conclusion ready','2h','Ready']]];
+let theme=0,sel=null,topic='';
+const btn=(i,t,x='')=>`<button title="${t}" aria-label="${t}" ${x}>${L(I[i],15)}</button>`;
+const bar=(id,run,q)=>`<div class="bar">${btn('doc','Open task file')}${q?btn('sort','Set priority')+btn('pen','Edit task'):''}${btn('hive',run?'Open swarm':'Discuss in swarm',`class="hv" data-${run?'go':'new'}="${id}"`)}${q?btn('loop','Add to loop')+btn('back','Move to draft')+btn('ban','Drop task'):''}</div>`;
+function card([id,title,tag,waits,sw],mode,show,q=1){const m=sw&&mode;
+ return`<div class="card ${show?'show':''}"><div class="hd"><span class="rg ${q?'':'half'} ${tag=='High'?'red':''}"></span><span class="id">${id}</span><span class="tt">${title}</span>${m==2?`<button class="mk ${sw[0]}" data-go="${id}">${L(I.hive,13)}${sw[3]}</button>`:''}${tag?`<span class="tag ${tag}">${tag}</span>`:''}${q?'':'<span class="faint">4m</span>'}</div>
+ ${waits?`<div class="un">${L(I.link,13)}Waits for ${waits}</div>`:''}${q?'':`<div class="un"><span class="av">${kind('codex',14)}</span><span class="txt">icons</span><span class="work">Working</span></div>`}${m==1?`<button class="un sw ${sw[0]}" data-go="${id}">${L(I.hive,15)}<span>${sw[1]}</span><span class="faint">${sw[2]}</span></button>`:''}${bar(id,!!m&&(mode==2||sw[0]=="work"||sw[0]=="ask"),q)}</div>`}
+const board=(q,p,mode,show)=>`<div class="kb"><div class="gh"><span class="faint">${L(I.down,13)}</span><span class="rg"></span>Queued<em>${q.length}</em></div><div class="box">${q.map(c=>card(c,mode,c[0]==show)).join('')}</div>${p?`<div class="gh"><span class="faint">${L(I.down,13)}</span><span class="rg half"></span>In progress<em>1</em></div><div class="box">${p.map(c=>card(c,mode,0,0)).join('')}</div>`:''}</div>`;
+const files={'P1-3':'P1-3-read-replies.md','P1-4':'P1-4-window-place.md','P1-5':'P1-5-export.md'};
+const st=(v,u='')=>`<span class="st"><i>${L(I.minus,14)}</i><output>${v}${u}</output><i>${L(I.plus,14)}</i></span>`;
+function dlg(id){const t=Q.find(c=>c[0]==id);return`<div class="dlg"><div class="row" style="color:var(--bright)">${L(I.hive,20)}<h3>New swarm</h3><span class="chip" title="${t[1]}">${id}</span><span class="g"></span><span class="ib">${L(I.x)}</span></div>
+<div><span class="lb">What should they work out?</span><textarea aria-label="Topic">${id} ${t[1]}
+先读 docs/任务/${files[id]}。这件活该怎么做？列出可行的做法和各自的代价，推荐一种。</textarea></div>
+<div><span class="lb">Who takes part <span class="faint">· pick 2 to 4</span></span><div class="who">${['claude','codex','agy','canter'].map((k,i)=>`<span class="${i<3?'on':''}">${kind(k)}${k}</span>`).join('')}</div></div>
+<div><span class="lb">Folder they read from</span><div class="dir"><span class="dim">${L(I.folder)}</span>~/paddock<span class="g"></span><span class="dim">${L(I.down,15)}</span></div></div>
+<div><span class="lb">How long they talk</span><div class="two"><div><span class="g">Turns each</span>${st(4)}</div><div><span class="g">Discussion</span>${st(20,' <small>min</small>')}</div></div></div>
+<div class="foot"><p>A Lead (Claude Code) joins to run it, and wraps up when time is out. They’re asked not to change any files, but nothing stops them.</p><span class="pri">Start swarm</span></div></div>`}
+sel='P1-4';
+function draw(){b0.innerHTML=board(Q,null,0,sel);document.getElementById('dlg').innerHTML=dlg(sel);b1.innerHTML=board(R,P,1);b2.innerHTML=board(R,P,2);
+pane.innerHTML=`<div class="ph">${L(I.hive,15)}<b>Swarm</b><button class="chip" data-card="P1-4">P1-4</button><span class="faint">261231-1 · ~/paddock</span></div><h3>The conclusion is ready.</h3><p>P1-4 Remember the window's place</p>`}
+let timer;const say=t=>{toast.textContent=t;toast.className='on';clearTimeout(timer);timer=setTimeout(()=>toast.className='',2200)};
+document.onclick=e=>{const q=s=>e.target.closest(s);let t;
+ if(t=q('[data-new]')){const id=t.dataset.new;if(Q.some(c=>c[0]==id)){sel=id;draw();document.getElementById('dlg').scrollIntoView({block:'nearest'})}else say('打开开场窗口，填好 '+id)}
+ else if(t=q('[data-go]')){const s=[...R,...P].find(c=>c[0]==t.dataset.go)[4][0];say(s=='good'?'打开圆桌，停在结论':'打开圆桌')}
+ else if(t=q('[data-card]'))say('右侧栏打开看板，亮出 '+t.dataset.card);
+ else if(t=q('#theme'))t.textContent=document.body.classList.toggle('light')?'看深色':'看浅色'};
+draw();if(location.hash.includes('light'))document.getElementById('theme').click();
+</script>
+</body></html>
