@@ -8713,6 +8713,23 @@ esac
         assert!(!there(cx, "inbox-asked") && !there(cx, "inbox-open-prompt"));
     }
 
+    /// The Overview without the window under it, and what it notes as covered.
+    struct OverviewAlone(Entity<PaddockWindow>, Rc<Cell<Vec<Bounds<Pixels>>>>);
+
+    impl Render for OverviewAlone {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let panel = self
+                .0
+                .update(cx, |root, cx| root.overview_panel(window, cx));
+            let covers = self.1.clone();
+            let read = canvas(
+                |_, _, _| {},
+                move |_, _, window, _| covers.set(browser::covers(window)),
+            );
+            div().size_full().children(panel).child(read)
+        }
+    }
+
     /// Under the Overview nothing is drawn once it is all there, but a pane that never was
     /// (P5-206); closing, all is back at once. In a child process, as the test above.
     #[gpui::test]
@@ -8784,6 +8801,14 @@ esac
             std::thread::sleep(Duration::from_millis(20));
             draw(cx);
         }
+        // The Browser's page, which nothing drawn can cover, knows all of the window is (P5-264).
+        let view = cx.update(|window, _| window.viewport_size());
+        let covers = Rc::default();
+        cx.draw(Point::default(), view, |_, cx| {
+            let alone = OverviewAlone(root.clone(), Rc::clone(&covers));
+            cx.new(|_| alone).into_any_element()
+        });
+        assert_eq!(covers.take(), [Bounds::new(Point::default(), view)]);
         // Where a pane is drawn is noted as it is.
         let pane = root.update(cx, |root, _| {
             let pane = root.workspace.tab().active;
