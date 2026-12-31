@@ -1591,7 +1591,7 @@ impl PaddockWindow {
             open_files_with: config.open_files_with.clone(),
             asking: false,
             chats: chat_part::Chats::of(saved.as_ref()),
-            swarms: swarm_part::Swarms::default(),
+            swarms: swarm_part::Swarms::new(config),
             inbox: inbox_panel::Inbox::default(),
             chooser: Chooser::default(),
             send: None,
@@ -3701,6 +3701,7 @@ impl PaddockWindow {
             self.share_theme(shown, cx);
         }
         self.open_files_with = config.open_files_with.clone();
+        self.swarms.limits = crate::swarm::Limits::of(config);
         let cursor = (config.blink_cursor, config.animate_cursor);
         if cursor != (self.template.blink_cursor, self.template.animate_cursor) {
             (self.template.blink_cursor, self.template.animate_cursor) = cursor;

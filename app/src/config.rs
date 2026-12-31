@@ -45,6 +45,10 @@ pub struct Config {
     pub corral: String,
     /// Prevent idle system sleep while local agents work (P5-228).
     pub keep_awake: bool,
+    /// How often each member of a new swarm may speak, and how many minutes they talk, unless its
+    /// dialog says otherwise (P5-267).
+    pub swarm_turns: u32,
+    pub swarm_minutes: u32,
     /// Settings > Voice, and the command receiving each reply on stdin (P5-205a).
     pub read_replies_aloud: bool,
     pub voice_summary_command: String,
@@ -223,6 +227,8 @@ impl Default for Config {
             refresh_ms: 1000,
             corral: "corral".into(),
             keep_awake: true,
+            swarm_turns: crate::swarm::Limits::default().turns,
+            swarm_minutes: crate::swarm::Limits::default().minutes,
             read_replies_aloud: false,
             voice_summary_command: crate::voice::DEFAULT_COMMAND.into(),
             voice_engine: String::new(),
@@ -269,6 +275,17 @@ impl Config {
             ensure!(
                 value.is_none_or(|percent| percent <= 100),
                 "{key} must be from 0 to 100"
+            );
+        }
+        for (key, value, range) in [
+            ("swarm_turns", config.swarm_turns, crate::swarm::TURNS),
+            ("swarm_minutes", config.swarm_minutes, crate::swarm::MINUTES),
+        ] {
+            ensure!(
+                range.contains(&value),
+                "{key} must be from {} to {}",
+                range.start(),
+                range.end()
             );
         }
         let mut problems = Vec::new();
@@ -465,6 +482,22 @@ font_size = 15
             "refresh_ms = -5",
             "refresh_ms = 1.5",
             "corral = \" \"",
+        ] {
+            assert!(Config::parse(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn swarm_limits_are_read_and_checked() {
+        let config = Config::default();
+        assert_eq!((config.swarm_turns, config.swarm_minutes), (4, 20));
+        let config = Config::parse("swarm_turns = 12\nswarm_minutes = 5").unwrap();
+        assert_eq!((config.swarm_turns, config.swarm_minutes), (12, 5));
+        for bad in [
+            "swarm_turns = 0",
+            "swarm_turns = 13",
+            "swarm_minutes = 4",
+            "swarm_minutes = 61",
         ] {
             assert!(Config::parse(bad).is_err(), "{bad}");
         }

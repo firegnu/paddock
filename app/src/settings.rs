@@ -324,6 +324,12 @@ pub fn fields() -> Vec<Field> {
         Kind::Bool,
         false,
     ));
+    for (key, label) in [
+        ("swarm_turns", "Turns each"),
+        ("swarm_minutes", "Discussion"),
+    ] {
+        list.push(field(key, label, Page::Agents, Kind::Integer, false));
+    }
     list.push(field(
         "read_replies_aloud",
         "Voice",
@@ -351,6 +357,8 @@ fn shown(config: &Config, key: &str) -> String {
         "theme" => config.theme.clone().unwrap_or_else(|| "dune".into()),
         "corral" => config.corral.clone(),
         "keep_awake" => config.keep_awake.to_string(),
+        "swarm_turns" => config.swarm_turns.to_string(),
+        "swarm_minutes" => config.swarm_minutes.to_string(),
         "read_replies_aloud" => config.read_replies_aloud.to_string(),
         "open_files_with" => config.open_files_with.clone(),
         "blink_cursor" => config.blink_cursor.to_string(),
@@ -868,6 +876,9 @@ fn apply_in(table: &mut toml_edit::Table, key: &str, mut value: Value) {
 /// The least a number setting takes and, where there is one, the most: the steppers stop there,
 /// and a typed value outside can't be written.
 pub fn range(key: &str) -> Option<(f64, Option<f64>)> {
+    let whole = |range: std::ops::RangeInclusive<u32>| {
+        (f64::from(*range.start()), Some(f64::from(*range.end())))
+    };
     Some(match key {
         "ui_font_size" => (6.0, Some(24.0)),
         "font_size" => (6.0, Some(72.0)),
@@ -875,6 +886,8 @@ pub fn range(key: &str) -> Option<(f64, Option<f64>)> {
         // As wide as a drag can make it.
         "sidebar_width" => (10.0, Some(f64::from(crate::sidebar::MAX_WIDTH))),
         "refresh_ms" => (250.0, None),
+        "swarm_turns" => whole(crate::swarm::TURNS),
+        "swarm_minutes" => whole(crate::swarm::MINUTES),
         "sidebar_opacity" | "frame_opacity" | "material_opacity" => (0.0, Some(100.0)),
         _ => return None,
     })
@@ -1269,6 +1282,23 @@ mod tests {
     }
 
     #[test]
+    fn swarm_limits_save_without_restart_and_reset_to_ranchs_own() {
+        let mut draft = Draft::new(None).unwrap();
+        for (key, value, default) in [("swarm_turns", "8", "4"), ("swarm_minutes", "40", "20")] {
+            assert_eq!(draft.value(key), default);
+            draft.set(key, value);
+            let (text, restart) = written(&draft);
+            assert!(restart.is_empty());
+            assert!(text.contains(&format!("{key} = {value}")), "{text}");
+            draft = Draft::new(Some(text)).unwrap();
+            assert_eq!(draft.value(key), value);
+            draft.reset(key);
+            assert_eq!(draft.value(key), default);
+            draft.discard();
+        }
+    }
+
+    #[test]
     fn voice_switch_saves_immediately_without_changing_the_summary_command() {
         let file = "voice_summary_command = 'summarize' # custom\n";
         let mut draft = Draft::new(Some(file.into())).unwrap();
@@ -1361,7 +1391,16 @@ mod tests {
                 .map(|f| f.key.as_str())
                 .collect()
         };
-        assert_eq!(on(Page::Agents), ["refresh_ms", "corral", "keep_awake"]);
+        assert_eq!(
+            on(Page::Agents),
+            [
+                "refresh_ms",
+                "corral",
+                "keep_awake",
+                "swarm_turns",
+                "swarm_minutes"
+            ]
+        );
         assert_eq!(on(Page::General).len(), 19);
         assert!(!on(Page::General).contains(&"refresh_ms"));
         assert_eq!(
@@ -1440,6 +1479,8 @@ mod tests {
                 "Sidebar width must be from 10 to 560",
             ),
             ("refresh_ms", "100", "Refresh interval must be at least 250"),
+            ("swarm_turns", "13", "Turns each must be from 1 to 12"),
+            ("swarm_minutes", "4", "Discussion must be from 5 to 60"),
         ] {
             draft.set(key, value);
             let problem = draft.problem(key).unwrap_or_default();
@@ -1454,6 +1495,8 @@ mod tests {
             ("sidebar_width", "560"),
             ("refresh_ms", "250"),
             ("refresh_ms", "60000"),
+            ("swarm_turns", "1"),
+            ("swarm_minutes", "60"),
         ] {
             draft.set(key, value);
             assert_eq!(draft.problem(key), None, "{key} {value}");

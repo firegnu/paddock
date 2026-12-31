@@ -14,7 +14,7 @@ use std::{
     ffi::OsString,
     fmt, fs,
     io::Write,
-    ops::Range,
+    ops::{Range, RangeInclusive},
     os::unix::fs::OpenOptionsExt,
     path::PathBuf,
     sync::atomic::{AtomicBool, AtomicU64, Ordering},
@@ -28,7 +28,7 @@ pub const LABEL: &str = "swarm";
 /// Who can take part, as ranch names them.
 pub const KINDS: [&str; 4] = ["claude", "codex", "agy", "canter"];
 /// How many of them.
-pub const PICK: std::ops::RangeInclusive<usize> = 2..=4;
+pub const PICK: RangeInclusive<usize> = 2..=4;
 /// The one that runs it, as ranch names it: `@组长` reaches it.
 pub const LEADER: &str = "组长";
 
@@ -755,12 +755,49 @@ pub fn show(program: &str, id: &str, after: usize, cancel: &AtomicBool) -> Resul
     call(program, &["show", id, "--after", &after], TIMEOUT, cancel)
 }
 
+/// How often each member may speak and how many minutes they talk: what paddock lets be chosen.
+/// Ranch itself sets no most (P5-267).
+pub const TURNS: RangeInclusive<u32> = 1..=12;
+pub const MINUTES: RangeInclusive<u32> = 5..=60;
+/// How many minutes − and + take off or add.
+pub const MINUTES_STEP: u32 = 5;
+
+/// How long a swarm may go on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Limits {
+    /// How often each member may speak, the first round included.
+    pub turns: u32,
+    /// How many minutes they talk before the leader wraps up.
+    pub minutes: u32,
+}
+
+/// Ranch's own, when it is told none.
+impl Default for Limits {
+    fn default() -> Self {
+        Limits {
+            turns: 4,
+            minutes: 20,
+        }
+    }
+}
+
+impl Limits {
+    /// What Settings has.
+    pub fn of(config: &crate::config::Config) -> Limits {
+        Limits {
+            turns: config.swarm_turns,
+            minutes: config.swarm_minutes,
+        }
+    }
+}
+
 /// What a swarm is started with.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Start {
     pub topic: String,
     pub with: Vec<String>,
     pub cwd: String,
+    pub limits: Limits,
 }
 
 /// A file with what was typed in it, only the person's to read, gone once it is dropped.
@@ -800,8 +837,20 @@ pub fn start(program: &str, start: &Start, cancel: &AtomicBool) -> Result<Swarm,
     })?;
     let file = topic.0.to_string_lossy();
     let with = start.with.join(",");
+    let turns = start.limits.turns.to_string();
+    let minutes = start.limits.minutes.to_string();
     let args = [
-        "start", "--file", &file, "--with", &with, "--cwd", &start.cwd,
+        "start",
+        "--file",
+        &file,
+        "--with",
+        &with,
+        "--cwd",
+        &start.cwd,
+        "--turns",
+        &turns,
+        "--minutes",
+        &minutes,
     ];
     call(program, &args, OPENING, cancel)
 }
@@ -954,13 +1003,26 @@ exit {exit}
                 topic: text.into(),
                 with: vec!["claude".into(), "agy".into()],
                 cwd: "/a folder/it's".into(),
+                limits: Limits {
+                    turns: 12,
+                    minutes: 5,
+                },
             };
             assert_eq!(start(&ranch, &asked, &NEVER).unwrap().topic, text);
             let args = args(&at);
             assert_eq!(args[..3], ["swarm", "start", "--file"]);
             assert_eq!(
                 args[4..],
-                ["--with", "claude,agy", "--cwd", "/a folder/it's"]
+                [
+                    "--with",
+                    "claude,agy",
+                    "--cwd",
+                    "/a folder/it's",
+                    "--turns",
+                    "12",
+                    "--minutes",
+                    "5"
+                ]
             );
             assert_eq!(fs::read_to_string(at.join("topic")).unwrap(), text);
             // The file it went in is gone.
