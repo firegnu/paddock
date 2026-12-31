@@ -2278,9 +2278,9 @@ impl PaddockWindow {
     }
 
     /// The other machines' rows that ring, for the bell on show: it counts every machine's.
-    /// What the Kanban Loop says rings it too, wherever is on show (P5-106).
+    /// Loop and swarm notices ring it too, whichever machine is on show.
     fn rung_elsewhere(&self, cx: &gpui::App) -> Vec<crate::attention::Item> {
-        let looped = self.loop_notices(cx).into_iter().map(|notice| {
+        let notices = self.inbox_notices(cx).into_iter().map(|notice| {
             use crate::attention::{Item, Kind};
             Item {
                 failed_turn: false,
@@ -2290,14 +2290,14 @@ impl PaddockWindow {
                     Kind::Reply
                 },
                 agent: None,
-                label: format!("Loop \u{b7} {}", notice.name),
+                label: notice.title(),
                 note: notice.text,
             }
         });
         (0..self.seats.len())
             .filter(|seat| *seat != self.seats.here())
             .flat_map(|seat| self.parts(seat).0.read(cx).ringing())
-            .chain(looped)
+            .chain(notices)
             .collect()
     }
 

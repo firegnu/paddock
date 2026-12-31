@@ -37,31 +37,40 @@ impl Group {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Row {
     pub group: Group,
-    /// The agent; `None` for a failed corral read and for what the Kanban Loop says.
+    /// The agent; `None` for a failed corral read or a notice.
     pub agent: Option<String>,
     /// The machine it is on, when not this Mac (DESIGN §13 P5-90).
     pub machine: Option<String>,
-    /// What the Kanban Loop says, on its own row (DESIGN §13 P5-106).
+    /// A Kanban Loop or swarm notice (DESIGN §13 P5-106, P5-269).
     pub notice: Option<Notice>,
 }
 
 impl Row {
-    /// The same agent, or the same failed read, on the same machine; or the same thing the loop
-    /// says.
+    /// The same agent or failed read on the same machine, or the same notice.
     pub fn same(&self, other: &Row) -> bool {
         self.agent == other.agent && self.machine == other.machine && self.notice == other.notice
     }
 }
 
-/// What the Kanban Loop tells the user of a repository's loop (DESIGN §13 P5-106): what needs them
-/// (stuck, no controller, a send that failed) while it does, and what is only to be read (finished,
-/// a send that took text already typed in the controller's box) until it is. A click shows that
-/// repository's board.
+/// Where a click on a notice goes, independent of the words on the row.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Target {
+    Loop(std::path::PathBuf),
+    Swarm(String),
+}
+
+impl From<&str> for Target {
+    fn from(repo: &str) -> Self {
+        Self::Loop(repo.into())
+    }
+}
+
+/// A row that opens a board or table, while it needs attention or until read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Notice {
-    /// The repository's main worktree.
-    pub repo: std::path::PathBuf,
-    /// Its name.
+    /// The loop's repository or, for a swarm, its number.
+    pub repo: Target,
+    /// Repository name or the first line of the topic.
     pub name: String,
     pub text: String,
     /// It needs the user, rather than only being for them to read.
@@ -69,6 +78,17 @@ pub struct Notice {
 }
 
 impl Notice {
+    pub fn kind(&self) -> &'static str {
+        match self.repo {
+            Target::Loop(_) => "Loop",
+            Target::Swarm(_) => "Swarm",
+        }
+    }
+
+    pub fn title(&self) -> String {
+        format!("{} · {}", self.kind(), self.name)
+    }
+
     /// Its row, under `Needs you` or `New replies`.
     fn row(&self) -> Row {
         Row {
@@ -153,8 +173,8 @@ pub fn rows(panel: &Panel, corral_error: Option<&str>, now: f64) -> Vec<Row> {
 }
 
 /// The list over every machine (DESIGN §13 P5-90): group by group, and in a group this Mac's rows
-/// first, then each machine's in the order given, each machine's as [`rows`] has them; then what
-/// the Kanban Loop says, in the order given (DESIGN §13 P5-106).
+/// first, then each machine's in the order given, each machine's as [`rows`] has them; then
+/// the notices, in the order given (DESIGN §13 P5-106, P5-269).
 pub fn rows_of(sources: &[Source], notices: &[Notice], now: f64) -> Vec<Row> {
     let mut each: Vec<Vec<Row>> = sources
         .iter()
@@ -186,7 +206,7 @@ impl Open {
         Self::of(&[Source::here(panel, corral_error)], &[], now)
     }
 
-    /// Over every machine, and with what the Kanban Loop says.
+    /// Over every machine, with notices.
     pub fn of(sources: &[Source], notices: &[Notice], now: f64) -> Self {
         Open {
             rows: rows_of(sources, notices, now),
@@ -223,8 +243,7 @@ impl Open {
         self.refresh_of(&[Source::here(panel, corral_error)], &[], now)
     }
 
-    /// [`Self::refresh`] over every machine, and with what the Kanban Loop says: its rows leave
-    /// once it no longer says them.
+    /// [`Self::refresh`] over every machine. Notices leave as soon as they are withdrawn.
     pub fn refresh_of(&mut self, sources: &[Source], notices: &[Notice], now: f64) {
         let fresh = rows_of(sources, notices, now);
         let there = |row: &Row| {

@@ -20,6 +20,7 @@ pub enum Scene {
     First,
     Talk,
     Stuck,
+    Starting,
     /// The others look the draft over.
     Review,
     Done,
@@ -46,6 +47,7 @@ impl Scene {
             "first" => Scene::First,
             "talk" => Scene::Talk,
             "stuck" => Scene::Stuck,
+            "starting" => Scene::Starting,
             "review" => Scene::Review,
             "done" => Scene::Done,
             "unclosed" => Scene::Unclosed,
@@ -186,6 +188,7 @@ fn swarm(scene: Scene, cwd: &Path) -> (Value, usize) {
     let (phase, said, thinking, elapsed): (&str, usize, &[&str], f64) = match scene {
         Scene::New | Scene::Refused => ("first_round", 0, &four, 6.0),
         Scene::First => ("first_round", 2, &["agy", "canter"], 66.0),
+        Scene::Starting => ("first_round", 0, &["claude", "agy", "canter"], 80.0),
         Scene::Talk | Scene::Many(_) => ("discussing", 10, &["agy"], 322.0),
         Scene::Stuck => ("discussing", 10, &[], 322.0),
         Scene::Review => ("reviewing", 15, &["claude", "agy"], 645.0),
@@ -211,6 +214,7 @@ fn swarm(scene: Scene, cwd: &Path) -> (Value, usize) {
         let spoke = SAID[..said.min(13)].iter().filter(|(who, ..)| *who == id);
         let (state, problem) = match (scene, id) {
             (Scene::Stuck, "agy") => ("needs_you", Some("卡在确认框上")),
+            (Scene::Starting, "codex") => ("needs_you", Some("还没启动好")),
             (Scene::Unknown, "codex") => ("splitting_work", None),
             _ if thinking.contains(&id) => ("thinking", None),
             _ => ("waiting", None),
@@ -252,7 +256,12 @@ fn swarm(scene: Scene, cwd: &Path) -> (Value, usize) {
         (_, "ended") => "exited",
         _ => "running",
     };
-    let swarm = json!({"ok": true, "id": ID, "topic": TOPIC, "cwd": cwd, "phase": phase,
+    let topic = if scene == Scene::Starting {
+        "Should search remember the last filter when you switch projects?\nCompare both options."
+    } else {
+        TOPIC
+    };
+    let swarm = json!({"ok": true, "id": ID, "topic": topic, "cwd": cwd, "phase": phase,
         "end_reason": reason, "postman": postman, "opened_by": "用户", "elapsed": elapsed,
         "minutes": 20, "turns": 4, "last_n": said, "draft": draft, "conclusion": conclusion,
         "members": members});
@@ -457,6 +466,7 @@ pub fn write(scene: Scene, home: &Path, cwd: &Path, now: f64) -> Result<()> {
         let (tool, ago) = doing(kind(id));
         let (state, ago) = match member["state"].as_str() {
             Some("thinking") => ("working", ago),
+            Some("needs_you") if scene == Scene::Starting => ("starting", elapsed),
             Some("needs_you") => ("blocked", 40.0),
             _ => ("idle", 60.0),
         };

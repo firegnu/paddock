@@ -10,7 +10,7 @@ use crate::corral::Agent;
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::Value;
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     ffi::OsString,
     fmt, fs,
     io::Write,
@@ -43,6 +43,30 @@ pub fn valid_id(id: &str) -> bool {
     !id.is_empty()
         && !id.starts_with('-')
         && !id.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
+/// Only the numbers of results already seen, beside the layout (P5-269).
+fn read_path() -> Option<PathBuf> {
+    crate::layout_state::default_path().map(|path| path.with_file_name("swarm-read.json"))
+}
+
+pub(crate) fn load_read() -> BTreeSet<String> {
+    read_path()
+        .and_then(|path| fs::read(path).ok())
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+
+pub(crate) fn save_read(ids: &BTreeSet<String>) -> std::io::Result<()> {
+    let Some(path) = read_path() else {
+        return Ok(());
+    };
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    let temporary = path.with_extension("json.saving");
+    fs::write(&temporary, serde_json::to_vec(ids)?)?;
+    fs::rename(temporary, path)
 }
 
 /// The number of the swarm corral says `agent` is in.
@@ -78,6 +102,23 @@ impl Member {
 
     pub fn stuck(&self) -> bool {
         self.state == "needs_you"
+    }
+
+    /// A trust prompt is possible only while this same agent is still starting. Go by corral's
+    /// state even after a long start shows as Stalled, and respect its 30s human input window.
+    pub(crate) fn starting(&self, agents: &[Agent], now: f64) -> bool {
+        self.stuck()
+            && agents.iter().any(|a| {
+                a.name == self.agent
+                    && (self.instance.is_none() || self.instance == a.instance)
+                    && a.state
+                        .as_deref()
+                        .map_or(a.starting, |state| state == "starting")
+                    && !a.paused
+                    && !a.incompatible
+                    && a.error.is_none()
+                    && a.last_human_input.is_none_or(|at| now - at >= 30.0)
+            })
     }
 
     pub fn name(&self) -> &str {
@@ -356,6 +397,21 @@ impl Swarm {
             }
             Some(other) => other,
             None => "",
+        }
+    }
+
+    /// The Inbox row, or its longer explanation when the row is selected.
+    pub(crate) fn result_notice(&self, detail: bool) -> String {
+        if self.concluded() {
+            return "Conclusion ready".into();
+        }
+        let draft = self.paper().is_some();
+        if detail && matches!(self.end_reason.as_deref(), Some("timeout" | "failed")) {
+            let more = if draft { " There is a draft." } else { "" };
+            format!("No conclusion. {}{more}", self.why_none())
+        } else {
+            let more = if draft { "\nDraft available" } else { "" };
+            format!("No conclusion · {}{more}", self.why())
         }
     }
 

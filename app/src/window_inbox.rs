@@ -148,7 +148,7 @@ enum Showing {
     ReadFailed(String, String),
     /// An agent corral no longer lists.
     Gone(String),
-    /// What the Kanban Loop says (P5-106).
+    /// What the Kanban Loop or a swarm says.
     Notice(inbox::Notice),
     Agent(Box<Reading>),
 }
@@ -207,34 +207,36 @@ impl PaddockWindow {
             .collect()
     }
 
-    /// What the Kanban Loop says, for the Inbox and the bell (DESIGN §13 P5-106).
-    pub(super) fn loop_notices(&self, cx: &gpui::App) -> Vec<inbox::Notice> {
-        self.kanban.read(cx).loop_notices()
+    /// Local notices, for the Inbox and the bell on every machine (P5-106, P5-269).
+    pub(super) fn inbox_notices(&self, cx: &gpui::App) -> Vec<inbox::Notice> {
+        let mut notices = self.kanban.read(cx).loop_notices();
+        notices.extend_from_slice(&self.swarms.notices);
+        notices
     }
 
-    /// A row of the loop's: the Inbox closes, and this Mac's right sidebar shows the Kanban,
-    /// turned to that repository; one only to be read is then read.
-    fn open_loop_notice(
-        &mut self,
-        notice: inbox::Notice,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    /// A notice opens its board or table on This Mac.
+    fn open_notice(&mut self, notice: inbox::Notice, window: &mut Window, cx: &mut Context<Self>) {
         self.close_popup(window, cx);
         if self.seats.here() != local_only::THIS_MAC {
             self.switch(local_only::THIS_MAC, window, cx);
         }
+        let repo = match &notice.repo {
+            inbox::Target::Swarm(id) => {
+                return self.open_swarm_notice(id, notice.needs, window, cx);
+            }
+            inbox::Target::Loop(repo) => repo.clone(),
+        };
         self.right.open = true;
         self.right.tab = RightTab::Kanban;
         self.save_layout(cx);
         self.kanban.update(cx, |kanban, cx| {
             kanban.read_notice(&notice);
-            kanban.show_repo(notice.repo, cx);
+            kanban.show_repo(repo, cx);
         });
         cx.notify();
     }
 
-    /// The selected row's, when it is the loop's.
+    /// The selected row's notice, if any.
     fn inbox_notice(&self) -> Option<inbox::Notice> {
         self.inbox.open.as_ref()?.list.selected()?.notice.clone()
     }
@@ -260,7 +262,7 @@ impl PaddockWindow {
             this.inbox.typed(text, at_end);
             cx.notify();
         });
-        let list = inbox::Open::of(&self.inbox_sources(cx), &self.loop_notices(cx), now());
+        let list = inbox::Open::of(&self.inbox_sources(cx), &self.inbox_notices(cx), now());
         self.let_go(Some(Popup::Attention));
         self.palette = None;
         self.chooser = Chooser::default();
@@ -349,7 +351,7 @@ impl PaddockWindow {
         if on.is_some_and(|who| answered.contains(&who)) {
             open.reply.set_offset(point(px(0.0), px(0.0)));
         }
-        let notices = self.loop_notices(cx);
+        let notices = self.inbox_notices(cx);
         open.list.refresh_of(&self.inbox_sources(cx), &notices, now);
         self.inbox.open = Some(open);
         self.show_inbox_row(window, cx);
@@ -363,13 +365,13 @@ impl PaddockWindow {
         self.show_inbox_row(window, cx);
     }
 
-    /// A click on a row: it is on show; the loop's shows its board.
+    /// A click selects a row or opens the notice's destination.
     fn select_inbox(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(open) = &mut self.inbox.open {
             open.list.select(index);
         }
         if let Some(notice) = self.inbox_notice() {
-            self.open_loop_notice(notice, window, cx);
+            self.open_notice(notice, window, cx);
             return;
         }
         self.show_inbox_row(window, cx);
@@ -389,11 +391,10 @@ impl PaddockWindow {
         self.select_inbox(index.unwrap(), window, cx);
     }
 
-    /// ↩: the reply sent; for an agent showing a prompt or unreadable, its pane; for the loop's
-    /// row, its board.
+    /// ↩ sends a reply or opens a waiting agent's pane or a notice's destination.
     pub(super) fn act_inbox(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(notice) = self.inbox_notice() {
-            self.open_loop_notice(notice, window, cx);
+            self.open_notice(notice, window, cx);
             return;
         }
         match self.inbox_agent(cx) {
@@ -740,12 +741,11 @@ impl PaddockWindow {
                 .iter()
                 .map(|s| (s.machine, inbox::ringing(s.panel, s.error, now)))
                 .collect();
-            let notices = self.loop_notices(cx);
+            let notices = self.inbox_notices(cx);
             let facts = open.list.rows().iter().filter_map(|row| {
-                // The Kanban Loop's (P5-106): from the repository's name, in the loop's colours.
                 if let Some(notice) = &row.notice {
                     return Some(RowFacts {
-                        short: "Loop".into(),
+                        short: notice.kind().into(),
                         project: notice.name.clone(),
                         kind: None,
                         dot: if notice.needs { amber } else { accent },
@@ -904,6 +904,10 @@ impl PaddockWindow {
                 facts.dot
             };
             let unread = row.group == Group::New && !facts.quiet;
+            let swarm = matches!(
+                row.notice.as_ref().map(|n| &n.repo),
+                Some(inbox::Target::Swarm(_))
+            );
             let badge = self.agent_mark(facts.kind.as_deref(), dot, under, hovered, ui);
             let first = div()
                 .flex()
@@ -911,7 +915,7 @@ impl PaddockWindow {
                 .gap(ui.px(6.0))
                 .child(
                     div()
-                        .flex_shrink(1.0)
+                        .flex_shrink(if swarm { 0.0 } else { 1.0 })
                         .min_w(px(0.0))
                         .overflow_hidden()
                         .text_ellipsis()
@@ -922,7 +926,13 @@ impl PaddockWindow {
                 .when(!facts.project.is_empty(), |line| {
                     line.child(
                         div()
-                            .flex_shrink_0()
+                            .map(|name| {
+                                if swarm {
+                                    name.min_w(px(0.0)).overflow_hidden().text_ellipsis()
+                                } else {
+                                    name.flex_shrink_0()
+                                }
+                            })
                             .text_size(ui.px(12.0))
                             .text_color(dimmer)
                             .child(facts.project),
@@ -957,7 +967,8 @@ impl PaddockWindow {
                     div()
                         .min_w(px(0.0))
                         .overflow_hidden()
-                        .text_ellipsis()
+                        .when(!swarm, |line| line.text_ellipsis())
+                        .when(swarm, |line| line.whitespace_normal())
                         .text_color(ink)
                         .map(|line| {
                             if said {
@@ -979,6 +990,7 @@ impl PaddockWindow {
                 }));
             let item = div()
                 .id(("inbox-row", index))
+                .debug_selector(move || format!("inbox-row-{index}"))
                 .group(ROW)
                 .flex_shrink_0()
                 .flex()
@@ -1264,14 +1276,26 @@ impl PaddockWindow {
             }
             Showing::Notice(notice) => {
                 let ink = if notice.needs { amber } else { accent };
-                let (name, words) = (notice.name.clone(), notice.text.clone());
+                let name = notice.title();
+                let mut words = notice.text.clone();
+                let (about_what, action) = match &notice.repo {
+                    inbox::Target::Loop(_) => ("Kanban".into(), "Show board"),
+                    inbox::Target::Swarm(id) => {
+                        if !notice.needs
+                            && let Some(swarm) = self.swarm(id)
+                        {
+                            words = swarm.result_notice(true);
+                        }
+                        (id.clone(), "Open swarm")
+                    }
+                };
                 let show = cx.listener(move |this, _: &ClickEvent, window, cx| {
-                    this.open_loop_notice(notice.clone(), window, cx)
+                    this.open_notice(notice.clone(), window, cx)
                 });
                 let header = head(
-                    format!("Loop \u{b7} {name}"),
+                    name,
                     avatar(None, ink),
-                    Some(about(vec![("Kanban".into(), dimmer)])),
+                    Some(about(vec![(about_what, dimmer)])),
                 )
                 .child(div().flex_1())
                 .child(
@@ -1289,7 +1313,7 @@ impl PaddockWindow {
                         .cursor_pointer()
                         .hover(move |style| style.bg(text.opacity(0.10)).text_color(text))
                         .on_click(show)
-                        .child("Show board"),
+                        .child(action),
                 );
                 return column.child(header).child(says(words, ink));
             }

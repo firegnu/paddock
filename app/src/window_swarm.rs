@@ -6,6 +6,7 @@
 use super::*;
 use crate::{
     corral::Client,
+    inbox::{Notice, Target},
     new_swarm_view::{NewSwarmEvent, NewSwarmView},
     past_swarms_view::{PastSwarmsEvent, PastSwarmsView},
     sidebar::SwarmRow,
@@ -54,6 +55,9 @@ pub(super) struct Swarms {
     listing: bool,
     list_due: Option<Instant>,
     views: HashMap<String, Entity<SwarmView>>,
+    /// Loaded only when there is a swarm. A failed save still counts for this run.
+    read: Option<BTreeSet<String>>,
+    pub(super) notices: Vec<Notice>,
     /// Reads them, while there are any.
     beat: Option<Task<()>>,
     /// The dialog that starts one, kept with what was typed in it: once it has started its swarm
@@ -67,6 +71,85 @@ pub(super) struct Swarms {
 }
 
 impl PaddockWindow {
+    /// The Inbox and the bell use the same snapshots as the tables (P5-269).
+    fn sync_swarm_notices(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let shown = if window.is_window_active()
+            && self.popup.is_none()
+            && self.seats.in_sight(local_only::THIS_MAC)
+        {
+            self.swarms_on_show(window, cx)
+        } else {
+            Vec::new()
+        };
+        let sidebar = self.local_sidebar().read(cx);
+        let agents: &[Agent] = if sidebar.read_error().is_some() {
+            &[]
+        } else {
+            &sidebar.panel().agents
+        };
+        let now = now();
+        let read = self.swarms.read.get_or_insert_with(swarm::load_read);
+        let mut changed = false;
+        let mut notices = Vec::new();
+        for (id, room) in &self.swarms.rooms {
+            let Some(swarm) = &room.swarm else { continue };
+            if room.trouble.is_some()
+                || swarm.closed()
+                || swarm.end_reason.as_deref() == Some("stopped")
+            {
+                continue;
+            }
+            let notice = |text, needs| Notice {
+                repo: Target::Swarm(id.clone()),
+                name: swarm.topic.trim().lines().next().unwrap_or(id).to_owned(),
+                text,
+                needs,
+            };
+            if swarm.live() {
+                for member in swarm.members.iter().filter(|m| m.starting(agents, now)) {
+                    let text =
+                        format!("{} hasn’t started.\nCheck the trust prompt.", member.name());
+                    notices.push(notice(text, true));
+                }
+                continue;
+            }
+            if read.contains(id) {
+                continue;
+            }
+            if shown.contains(id) {
+                changed |= read.insert(id.clone());
+                continue;
+            }
+            notices.push(notice(swarm.result_notice(false), false));
+        }
+        if changed {
+            let _ = swarm::save_read(read);
+        }
+        if self.swarms.notices != notices {
+            self.swarms.notices = notices;
+            cx.notify();
+        }
+    }
+
+    pub(super) fn open_swarm_notice(
+        &mut self,
+        id: &str,
+        needs: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !needs
+            && let Some(read) = &mut self.swarms.read
+            && read.insert(id.to_owned())
+        {
+            let _ = swarm::save_read(read);
+        }
+        self.open_swarm(id, window, cx);
+        if let Some(view) = self.swarms.views.get(id) {
+            view.update(cx, |view, cx| view.default_page(cx));
+        }
+    }
+
     /// The swarm `id`, as last read.
     pub(super) fn swarm(&self, id: &str) -> Option<&Swarm> {
         self.swarms.rooms.get(id)?.swarm.as_deref()
@@ -162,6 +245,7 @@ impl PaddockWindow {
             }
         }
         self.tell_swarms(cx);
+        self.sync_swarm_notices(window, cx);
         if ids.is_empty() {
             self.swarms.beat = None;
             (self.swarms.open, self.swarms.list_due) = (BTreeSet::new(), None);
@@ -1867,6 +1951,278 @@ esac
         click(cx, "swarm-row-yes");
         until(cx, "closed", |cx| !there(cx, "swarm-row-261231-1"));
         assert_eq!(written("asked").matches("close").count(), 2);
+    }
+
+    /// Everything counted by the bell, on this Mac and beyond.
+    fn ringing(
+        root: &Entity<PaddockWindow>,
+        cx: &VisualTestContext,
+    ) -> Vec<crate::attention::Item> {
+        root.read_with(cx, |root, cx| {
+            let mut items = root.sidebar.read(cx).ringing();
+            items.extend(root.rung_elsewhere(cx));
+            items
+        })
+    }
+
+    #[gpui::test]
+    fn swarm_bell_says_how_it_ended_unless_stopped(cx: &mut gpui::TestAppContext) {
+        if !at_home("swarm_bell_says_how_it_ended_unless_stopped") {
+            return;
+        }
+        let (root, cx) = open(cx);
+        until(cx, "listed", |cx| cards(&root, cx) == ["demo/main"]);
+        assert!(ringing(&root, cx).is_empty());
+        assert_eq!(written("asked"), "");
+        std::fs::copy(home("agents"), home("ls")).unwrap();
+        for (reason, conclusion, draft, words) in [
+            ("done", Some("By pane."), None, "Conclusion ready"),
+            ("timeout", None, None, "No conclusion · Ran out of time"),
+            (
+                "failed",
+                None,
+                Some("Draft"),
+                "No conclusion · It couldn’t go on\nDraft available",
+            ),
+            ("other", None, None, "No conclusion · other"),
+            ("stopped", Some("By pane."), None, ""),
+            ("stopped", None, None, ""),
+        ] {
+            over(json!({"end_reason": reason, "conclusion": conclusion, "draft": draft}));
+            until(cx, reason, |cx| {
+                root.read_with(cx, |root, _| {
+                    root.swarm(ID).is_some_and(|s| {
+                        s.end_reason.as_deref() == Some(reason)
+                            && s.conclusion.as_deref() == conclusion
+                    })
+                })
+            });
+            let items = ringing(&root, cx);
+            if words.is_empty() {
+                assert!(items.is_empty());
+            } else {
+                assert_eq!(items.len(), 1, "{reason}");
+                assert!(!items[0].needs());
+                assert_eq!(items[0].label, "Swarm · Which pane?");
+                assert_eq!(items[0].note, words);
+            }
+        }
+    }
+
+    const READ_SWARMS: &str = "state/paddock/swarm-read.json";
+
+    #[gpui::test]
+    fn swarm_bell_keeps_only_unread_results_across_restarts(cx: &mut gpui::TestAppContext) {
+        if !at_home("swarm_bell_keeps_only_unread_results_across_restarts") {
+            return;
+        }
+        agents(&[]);
+        over(json!({"conclusion": "By pane."}));
+        let (first, vcx) = open(cx);
+        until(vcx, "a row", |cx| there(cx, "swarm-row-261231-1"));
+        assert_eq!(ringing(&first, vcx).len(), 1);
+        assert!(!home(READ_SWARMS).exists());
+
+        let (second, vcx) = open(cx);
+        until(vcx, "a row", |cx| there(cx, "swarm-row-261231-1"));
+        vcx.simulate_keystrokes("cmd-shift-a");
+        assert!(there(vcx, "inbox-row-0"));
+        assert_eq!(
+            ringing(&second, vcx).len(),
+            1,
+            "opening the Inbox does not read it"
+        );
+        click(vcx, "inbox-row-0");
+        assert_eq!(popup(&second, vcx), None);
+        assert!(there(vcx, "swarm-paper"));
+        assert!(ringing(&second, vcx).is_empty());
+        assert_eq!(
+            serde_json::from_str::<Value>(&written(READ_SWARMS)).unwrap(),
+            json!([ID])
+        );
+        vcx.simulate_keystrokes("cmd-w");
+        vcx.run_until_parked();
+
+        let (third, vcx) = open(cx);
+        until(vcx, "a row", |cx| there(cx, "swarm-row-261231-1"));
+        assert!(ringing(&third, vcx).is_empty());
+        std::fs::write(home(READ_SWARMS), "{").unwrap();
+        let (fourth, vcx) = open(cx);
+        until(vcx, "a row", |cx| there(cx, "swarm-row-261231-1"));
+        assert_eq!(ringing(&fourth, vcx).len(), 1);
+        std::fs::remove_file(home(READ_SWARMS)).unwrap();
+        std::fs::create_dir(home(READ_SWARMS)).unwrap();
+        vcx.simulate_keystrokes("cmd-shift-a enter");
+        assert!(there(vcx, "swarm-paper"));
+        assert!(ringing(&fourth, vcx).is_empty(), "even if saving fails");
+    }
+
+    #[gpui::test]
+    fn swarm_bell_reads_only_a_table_in_front(cx: &mut gpui::TestAppContext) {
+        if !at_home("swarm_bell_reads_only_a_table_in_front") {
+            return;
+        }
+        agents(&[]);
+        runs("discussing", 2, json!({}));
+        let (root, cx) = open(cx);
+        table(cx);
+        cx.deactivate_window();
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        assert!(cx.update(|window, _| window.is_window_active()));
+        over(json!({"end_reason": "failed"}));
+        until(cx, "the end", |cx| there(cx, "swarm-end"));
+        assert!(ringing(&root, cx).is_empty());
+        cx.simulate_keystrokes("cmd-w cmd-shift-a");
+        assert!(there(cx, "inbox") && !there(cx, "inbox-row-0"));
+        assert_eq!(
+            serde_json::from_str::<Value>(&written(READ_SWARMS)).unwrap(),
+            json!([ID])
+        );
+    }
+
+    #[gpui::test]
+    fn swarm_bell_returns_from_the_board_to_the_draft(cx: &mut gpui::TestAppContext) {
+        if !at_home("swarm_bell_returns_from_the_board_to_the_draft") {
+            return;
+        }
+        agents(&[]);
+        runs("discussing", 2, json!({}));
+        let (root, cx) = open(cx);
+        table(cx);
+        cx.simulate_resize(size(px(760.0), px(700.0)));
+        cx.deactivate_window();
+        over(json!({"draft": "By pane.", "end_reason": "timeout"}));
+        until(cx, "the draft", |cx| there(cx, "swarm-paper"));
+        assert_eq!(ringing(&root, cx).len(), 1);
+        click(cx, "swarm-page-board");
+        assert!(there(cx, "swarm-board"));
+        // From another machine, with an ssh that can never connect.
+        std::os::unix::fs::symlink("/usr/bin/false", home("ssh")).unwrap();
+        let config = Config::parse("[[machines]]\nname = \"box\"\nssh = \"box\"\n").unwrap();
+        root.update_in(cx, |root, window, cx| {
+            root.seat_machine(&config.machines[0], &config, window, cx);
+            root.switch(1, window, cx);
+            assert_eq!(root.seats.here(), 1);
+        });
+        cx.simulate_keystrokes("cmd-shift-a");
+        // The failed read, if it has arrived, comes first.
+        let row = if there(cx, "inbox-row-1") {
+            "inbox-row-1"
+        } else {
+            "inbox-row-0"
+        };
+        click(cx, row);
+        assert!(there(cx, "swarm-paper"));
+        assert!(
+            ringing(&root, cx)
+                .iter()
+                .all(|item| item.kind == crate::attention::Kind::ReadFailed)
+        );
+        root.read_with(cx, |root, _| {
+            assert_eq!(root.seats.here(), 0);
+            assert_eq!(root.workspace.tabs.len(), 2);
+        });
+    }
+
+    #[gpui::test]
+    fn swarm_bell_counts_loop_and_swarm_separately(cx: &mut gpui::TestAppContext) {
+        if !at_home("swarm_bell_counts_loop_and_swarm_separately") {
+            return;
+        }
+        let (root, cx) = open(cx);
+        until(cx, "listed", |cx| cards(&root, cx) == ["demo/main"]);
+        root.update_in(cx, |root, _, cx| {
+            root.kanban.update(cx, |board, _| {
+                board.loop_note(&home("repo"), "repo", "Loop finished · 2 done".into());
+            });
+        });
+        cx.simulate_keystrokes("cmd-shift-a");
+        assert!(there(cx, "inbox-row-0") && !there(cx, "inbox-row-1"));
+        let items = ringing(&root, cx);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].label, "Loop · repo");
+        assert_eq!(written("asked"), "");
+        over(json!({"end_reason": "timeout"}));
+        std::fs::copy(home("agents"), home("ls")).unwrap();
+        until(cx, "both rows", |cx| there(cx, "inbox-row-1"));
+        let items = ringing(&root, cx);
+        assert_eq!(
+            crate::attention::bell(&items),
+            (2, crate::attention::Urgency::Replies)
+        );
+        click(cx, "inbox-row-1");
+        assert!(there(cx, "swarm-table") && !there(cx, "swarm-paper"));
+        assert_eq!(ringing(&root, cx), items[..1]);
+    }
+
+    #[gpui::test]
+    fn swarm_bell_flags_only_a_member_still_starting(cx: &mut gpui::TestAppContext) {
+        if !at_home("swarm_bell_flags_only_a_member_still_starting") {
+            return;
+        }
+        agents(&[]);
+        let name = format!("swarm/{ID}/codex");
+        let member = json!({"id": "codex", "agent": name, "instance": "i",
+            "state": "needs_you", "problem": "anything"});
+        runs("first_round", 0, json!({"members": [member]}));
+        let status = |state: &str, extra: Value| {
+            let mut status = json!({"ok": true, "instance": "i", "state": state, "started": 100.,
+                "labels": {"swarm": ID}});
+            for (key, value) in extra.as_object().unwrap() {
+                status[key] = value.clone();
+            }
+            write("status-swarm_261231-1_codex", &status);
+        };
+        status("starting", json!({}));
+        let (root, cx) = open(cx);
+        until(cx, "a row", |cx| there(cx, "swarm-row-261231-1"));
+        let items = ringing(&root, cx);
+        assert_eq!(
+            crate::attention::bell(&items),
+            (1, crate::attention::Urgency::Needs)
+        );
+        assert_eq!(items[0].label, "Swarm · Which pane?");
+        assert_eq!(
+            items[0].note,
+            "codex hasn’t started.\nCheck the trust prompt."
+        );
+        cx.simulate_keystrokes("cmd-shift-a");
+        click(cx, "inbox-row-0");
+        assert!(there(cx, "swarm-table"));
+        assert_eq!(ringing(&root, cx), items, "clicking cannot start it");
+        cx.simulate_keystrokes("cmd-shift-a");
+        status("idle", json!({}));
+        until(cx, "ready", |cx| !there(cx, "inbox-row-0"));
+        assert!(ringing(&root, cx).is_empty());
+        status("blocked", json!({}));
+        until(cx, "agent only", |cx| there(cx, "inbox-row-0"));
+        let blocked = ringing(&root, cx);
+        assert_eq!(blocked.len(), 1);
+        assert_eq!(blocked[0].agent.as_deref(), Some(name.as_str()));
+        status("starting", json!({"paused": true}));
+        until(cx, "paused", |cx| ringing(&root, cx).is_empty());
+        status("starting", json!({"last_human_input": now()}));
+        until(cx, "typing", |cx| {
+            root.read_with(cx, |root, cx| {
+                root.sidebar
+                    .read(cx)
+                    .panel()
+                    .agents
+                    .iter()
+                    .any(|a| a.name == name && a.last_human_input.is_some())
+            })
+        });
+        assert!(ringing(&root, cx).is_empty());
+        status("starting", json!({}));
+        // The open Inbox keeps the agent's answered prompt in its old place (P5-87).
+        until(cx, "starting again", |cx| there(cx, "inbox-row-1"));
+        assert_eq!(ringing(&root, cx), items);
+        runs("closed", 0, json!({"members": [member]}));
+        until(cx, "closed", |cx| !there(cx, "swarm-row-261231-1"));
+        assert!(ringing(&root, cx).is_empty());
+        assert!(there(cx, "inbox-row-0") && !there(cx, "inbox-row-1"));
+        assert!(!home(READ_SWARMS).exists());
     }
 
     /// The bar is there in a narrow pane too, under each of its pages.
