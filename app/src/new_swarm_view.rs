@@ -2,7 +2,8 @@
 //! work out, who takes part and the folder they read from. Start (⌘↩) opens the agents in the
 //! background, which takes a while: the dialog can be closed meanwhile, and the table opens once
 //! they are there. One that could not be started keeps everything typed and chosen, with ranch's
-//! reason. How long it runs and how often each may speak is ranch's to say.
+//! reason. How often each may speak and how long they talk are Settings' own, to be changed for this
+//! one only (P5-267).
 use crate::{
     card,
     fonts::UiFont,
@@ -10,7 +11,7 @@ use crate::{
     kind_icon, menu,
     new_agent_view::hold_main_window,
     popover,
-    swarm::{self, Start},
+    swarm::{self, Limits, Start},
     text_input::{self, Changed, TextInput},
     theme::Theme,
     view::hsla,
@@ -20,7 +21,7 @@ use gpui::{
     FontWeight, Hsla, MouseButton, MouseDownEvent, PathPromptOptions, Render, ScrollHandle,
     SharedString, Stateful, Subscription, Window, div, point, prelude::*, px,
 };
-use std::{rc::Rc, sync::atomic::AtomicBool};
+use std::{ops::RangeInclusive, rc::Rc, sync::atomic::AtomicBool};
 
 /// The key context of the dialog: ⌘↩ starts, Esc closes.
 pub const CONTEXT: &str = "PaddockNewSwarm";
@@ -56,6 +57,9 @@ pub struct NewSwarmView {
     with: Vec<&'static str>,
     /// The folder they read from.
     cwd: String,
+    /// How long it may go on, and what Settings had when it was last opened.
+    limits: Limits,
+    usual: Limits,
     starting: bool,
     /// It did: nothing more is to be done here.
     started: bool,
@@ -82,8 +86,59 @@ fn colors(theme: &Theme) -> text_input::Colors {
     }
 }
 
+/// One of the two numbers in [`Limits`].
+#[derive(Clone, Copy)]
+enum Limit {
+    Turns,
+    Minutes,
+}
+
+impl Limit {
+    fn of(self, limits: &mut Limits) -> &mut u32 {
+        match self {
+            Limit::Turns => &mut limits.turns,
+            Limit::Minutes => &mut limits.minutes,
+        }
+    }
+
+    fn range(self) -> RangeInclusive<u32> {
+        match self {
+            Limit::Turns => swarm::TURNS,
+            Limit::Minutes => swarm::MINUTES,
+        }
+    }
+
+    fn step(self) -> u32 {
+        match self {
+            Limit::Turns => 1,
+            Limit::Minutes => swarm::MINUTES_STEP,
+        }
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            Limit::Turns => "turns",
+            Limit::Minutes => "minutes",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Limit::Turns => "Turns each",
+            Limit::Minutes => "Discussion",
+        }
+    }
+
+    fn unit(self) -> Option<&'static str> {
+        match self {
+            Limit::Turns => None,
+            Limit::Minutes => Some("min"),
+        }
+    }
+}
+
 impl NewSwarmView {
-    pub fn new(theme: Rc<Theme>, cwd: String, cx: &mut Context<Self>) -> Self {
+    pub fn new(theme: Rc<Theme>, cwd: String, limits: Limits, cx: &mut Context<Self>) -> Self {
         let colors = colors(&theme);
         let topic = cx.new(|cx| TextInput::new("", "", colors, cx).wrapping(true));
         let typing = cx.subscribe(&topic, |this, topic, _: &Changed, cx| {
@@ -99,6 +154,8 @@ impl NewSwarmView {
             scroll: ScrollHandle::new(),
             with: swarm::KINDS[..3].to_vec(),
             cwd,
+            limits,
+            usual: limits,
             starting: false,
             started: false,
             failure: None,
@@ -125,10 +182,18 @@ impl NewSwarmView {
         self.started
     }
 
-    /// Opened again: the folder of the pane active now, unless it holds something already.
-    pub fn reopen(&mut self, cwd: String, cx: &mut Context<Self>) {
-        if !self.starting && self.topic.read(cx).text().is_empty() {
-            self.cwd = cwd;
+    /// Opened again: the folder of the pane active now and what Settings has now, unless it holds
+    /// something already; numbers not changed here follow Settings even then.
+    pub fn reopen(&mut self, cwd: String, usual: Limits, cx: &mut Context<Self>) {
+        if !self.starting {
+            let empty = self.topic.read(cx).text().is_empty();
+            if empty {
+                self.cwd = cwd;
+            }
+            if empty || self.limits == self.usual {
+                self.limits = usual;
+            }
+            self.usual = usual;
         }
         cx.notify();
     }
@@ -154,6 +219,7 @@ impl NewSwarmView {
             topic: self.topic.read(cx).text().to_owned(),
             with: self.with.iter().map(|kind| (*kind).to_owned()).collect(),
             cwd: self.cwd.clone(),
+            limits: self.limits,
         };
         let task = cx.background_spawn(async move {
             swarm::start(swarm::PROGRAM, &start, &AtomicBool::new(false))
@@ -266,6 +332,77 @@ impl NewSwarmView {
                     .hover(move |who| who.border_color(if on { accent } else { text.opacity(0.3) }))
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.pick(kind, cx))),
             })
+    }
+
+    /// One of the two numbers: what it is, and − and + either side of it, as in Settings.
+    fn limit(&self, limit: Limit, ui: &UiFont, cx: &mut Context<Self>) -> Div {
+        let (text, dim) = (self.fg(|t| t.agents_text), self.fg(|t| t.agents_dim));
+        let mut limits = self.limits;
+        let value = *limit.of(&mut limits);
+        let (range, step) = (limit.range(), limit.step());
+        let button = |way: &'static str, icon: Icon, to: u32| {
+            let id = format!("new-swarm-{}-{way}", limit.key());
+            let can = !self.starting && to != value;
+            div()
+                .id(SharedString::from(id.clone()))
+                .debug_selector(move || id)
+                .flex_shrink_0()
+                .w(ui.px(30.0))
+                .h_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_color(dim)
+                .child(footer_icon::as_text(icon, ui.scale(14.0)))
+                .map(|button| match can {
+                    true => button
+                        .cursor_pointer()
+                        .hover(move |button| button.text_color(text))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            *limit.of(&mut this.limits) = to;
+                            this.failure = None;
+                            cx.notify();
+                        })),
+                    false => button.opacity(OFF),
+                })
+        };
+        let less = value.saturating_sub(step).max(*range.start());
+        let more = (value + step).min(*range.end());
+        let stepper =
+            div()
+                .flex_shrink_0()
+                .h(ui.px(32.0))
+                .flex()
+                .items_center()
+                .rounded(ui.px(8.0))
+                .bg(text.opacity(0.075))
+                .child(button("less", Icon::Minus, less))
+                .child(
+                    div()
+                        .min_w(ui.px(52.0))
+                        .flex()
+                        .justify_center()
+                        .gap(ui.px(4.0))
+                        .text_color(self.fg(|t| t.bright))
+                        .child(value.to_string())
+                        .children(limit.unit().map(|unit| {
+                            div().text_color(self.fg(|t| t.agents_dimmer)).child(unit)
+                        })),
+                )
+                .child(button("more", Icon::Plus, more));
+        div()
+            .flex_1()
+            .flex()
+            .items_center()
+            .justify_between()
+            .pl(ui.px(12.0))
+            .pr(ui.px(6.0))
+            .py(ui.px(5.0))
+            .rounded(ui.px(12.0))
+            .border_1()
+            .border_color(text.opacity(0.14))
+            .child(limit.label())
+            .child(stepper)
     }
 
     /// Why it could not be started, as ranch says it.
@@ -407,6 +544,15 @@ impl Render for NewSwarmView {
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.browse(cx)))
                     }),
             );
+        let limits = div()
+            .child(self.label("How long they talk", "", &ui))
+            .child(
+                div()
+                    .flex()
+                    .gap(ui.px(8.0))
+                    .child(self.limit(Limit::Turns, &ui, cx))
+                    .child(self.limit(Limit::Minutes, &ui, cx)),
+            );
         let can = self.can_start(cx);
         let words = match self.starting {
             // The leader comes with them.
@@ -436,7 +582,7 @@ impl Render for NewSwarmView {
                     })),
                 false => start.opacity(OFF),
             });
-        let note = "A Lead (Claude Code) joins to run it. Up to 4 turns each, about 20 minutes. \
+        let note = "A Lead (Claude Code) joins to run it, and wraps up when time is out. \
                     They’re asked not to change any files, but nothing stops them.";
         let foot = div()
             .flex()
@@ -483,6 +629,7 @@ impl Render for NewSwarmView {
             .child(topic)
             .child(who)
             .child(folder)
+            .child(limits)
             .children(failure)
             .child(foot);
         hold_main_window(

@@ -170,6 +170,7 @@ fn unit(key: &str) -> Option<&'static str> {
     match key {
         "sidebar_width" | "ui_font_size" | "font_size" => Some("pt"),
         "refresh_ms" => Some("ms"),
+        "swarm_minutes" => Some("min"),
         _ => None,
     }
 }
@@ -180,6 +181,7 @@ fn steps(key: &str) -> (f64, (f64, Option<f64>)) {
         "sidebar_width" => 10.0,
         "line_height" => 0.1,
         "refresh_ms" => 250.0,
+        "swarm_minutes" => f64::from(crate::swarm::MINUTES_STEP),
         _ => 1.0,
     };
     (step, settings::range(key).unwrap_or((step, None)))
@@ -247,7 +249,10 @@ const GENERAL: [(&str, &[&str]); 4] = [
 ];
 
 /// Agents' settings by heading.
-const AGENTS: [(&str, &[&str]); 1] = [("corral", &["refresh_ms", "corral", "keep_awake"])];
+const AGENTS: [(&str, &[&str]); 2] = [
+    ("corral", &["refresh_ms", "corral", "keep_awake"]),
+    ("Swarm", &["swarm_turns", "swarm_minutes"]),
+];
 
 const PETS: [(&str, &str); 3] = [("clawd", "Clawd"), ("cat", "Cat"), ("capybara", "Capybara")];
 
@@ -269,6 +274,8 @@ fn note(key: &str) -> Option<&'static str> {
         "font_fallbacks" => Some("For characters the font lacks, in order"),
         "corral" => Some("--corral overrides it for one run"),
         "keep_awake" => Some("The display can still turn off, and closing the lid still sleeps."),
+        "swarm_turns" => Some("How often each agent may speak, the first round included."),
+        "swarm_minutes" => Some("Then the Lead wraps up, in 12 minutes at most."),
         "read_replies_aloud" => Some(
             "Voice reads replies aloud and listens between replies. This Mac transcribes Mandarin and sends the text to a canter agent and its model provider. The agent runs with --yolo and stays open when Voice is off. Click the ear to mute.",
         ),
@@ -2899,6 +2906,9 @@ mod tests {
         assert_eq!(stepped("wide", "380", 1.0, steps("sidebar_width")), "390");
         assert_eq!(stepped("1000", "1000", -1.0, steps("refresh_ms")), "750");
         assert_eq!(stepped("250", "1000", -1.0, steps("refresh_ms")), "250");
+        assert_eq!(stepped("20", "20", 1.0, steps("swarm_minutes")), "25");
+        assert_eq!(stepped("60", "20", 1.0, steps("swarm_minutes")), "60");
+        assert_eq!(stepped("12", "4", 1.0, steps("swarm_turns")), "12");
     }
 
     #[test]

@@ -10,7 +10,7 @@ use crate::{
     new_swarm_view::{NewSwarmEvent, NewSwarmView},
     past_swarms_view::{PastSwarmsEvent, PastSwarmsView},
     sidebar::SwarmRow,
-    swarm::{self, Swarm, Tone},
+    swarm::{self, Limits, Swarm, Tone},
     swarm_send_view::{self, How, Paper, SendSwarmEvent, SendSwarmView, Sent},
     swarm_view::{Facts, SwarmEvent, SwarmView, Trouble},
 };
@@ -63,11 +63,22 @@ pub(super) struct Swarms {
     /// The dialog that starts one, kept with what was typed in it: once it has started its swarm
     /// only to fade out.
     pub(super) dialog: Option<Entity<NewSwarmView>>,
+    /// What Settings has for a new one (P5-267).
+    pub(super) limits: Limits,
     /// The list of every swarm there was, as last opened: once closed only to fade out.
     pub(super) past: Option<Entity<PastSwarmsView>>,
     /// The panel that sends one, as last opened: once closed to fade out, and to be opened again
     /// with what was typed in it.
     pub(super) send: Option<Entity<SendSwarmView>>,
+}
+
+impl Swarms {
+    pub(super) fn new(config: &Config) -> Swarms {
+        Swarms {
+            limits: Limits::of(config),
+            ..Swarms::default()
+        }
+    }
 }
 
 impl PaddockWindow {
@@ -740,18 +751,18 @@ impl PaddockWindow {
         if self.only_here(Only::NewSwarm, cx) {
             return;
         }
-        let cwd = self.seed(cx).project;
+        let (cwd, limits) = (self.seed(cx).project, self.swarms.limits);
         let kept = self.swarms.dialog.clone();
         let dialog = match kept.filter(|dialog| !dialog.read(cx).started()) {
             Some(dialog) => {
                 if self.popup != Some(Popup::NewSwarm) {
-                    dialog.update(cx, |dialog, cx| dialog.reopen(cwd, cx));
+                    dialog.update(cx, |dialog, cx| dialog.reopen(cwd, limits, cx));
                 }
                 dialog
             }
             None => {
                 let theme = self.theme.clone();
-                let dialog = cx.new(|cx| NewSwarmView::new(theme, cwd, cx));
+                let dialog = cx.new(|cx| NewSwarmView::new(theme, cwd, limits, cx));
                 cx.subscribe_in(&dialog, window, Self::on_new_swarm)
                     .detach();
                 self.swarms.dialog = Some(dialog.clone());
@@ -1124,7 +1135,10 @@ esac
         click(vcx, "new-swarm-start");
         until(vcx, "started", |cx| there(cx, "swarm-board"));
         assert_eq!(written("topic"), topic);
-        assert_eq!(written("started"), "--with claude,codex --cwd /\n");
+        assert_eq!(
+            written("started"),
+            "--with claude,codex --cwd / --turns 4 --minutes 20\n"
+        );
         assert!(!home("oops").exists());
         // The dialog fades out by the real clock.
         until(vcx, "closed", |cx| {
@@ -1334,6 +1348,56 @@ esac
         std::fs::remove_file(home("no-start")).unwrap();
         click(cx, "new-swarm-start");
         until(cx, "started", |_| written("topic") == "Which pane?");
+    }
+
+    /// The dialog starts from what Settings has; changed in it, that is for one swarm only.
+    #[gpui::test]
+    fn a_swarm_is_as_long_as_settings_or_its_dialog_says(cx: &mut gpui::TestAppContext) {
+        if !at_home("a_swarm_is_as_long_as_settings_or_its_dialog_says") {
+            return;
+        }
+        runs("first_round", 0, json!({}));
+        let (root, cx) = open(cx);
+        let saved = |root: &Entity<PaddockWindow>, cx: &mut VisualTestContext, text: &str| {
+            let config = Config::parse(text).unwrap();
+            root.update(cx, |root, cx| root.apply(&config, cx));
+        };
+        let ask = |root: &Entity<PaddockWindow>, cx: &mut VisualTestContext| {
+            root.update_in(cx, |root, window, cx| root.new_swarm(window, cx));
+            cx.run_until_parked();
+        };
+        let started = |cx: &mut VisualTestContext| {
+            let _ = std::fs::remove_file(home("started"));
+            click(cx, "new-swarm-start");
+            until(cx, "started", |_| !written("started").is_empty());
+            let args = written("started");
+            until(cx, "closed", |cx| {
+                cx.update(|window, _| window.refresh());
+                cx.run_until_parked();
+                !there(cx, "new-swarm")
+            });
+            args.trim().rsplit_once("--turns ").unwrap().1.to_owned()
+        };
+        saved(&root, cx, "swarm_turns = 11\nswarm_minutes = 15");
+        ask(&root, cx);
+        cx.simulate_input("Which pane?");
+        // No further than twelve, nor under five minutes.
+        for _ in 0..3 {
+            click(cx, "new-swarm-turns-more");
+            click(cx, "new-swarm-minutes-less");
+        }
+        // Left and opened again with a topic in it, it is as it was left.
+        cx.simulate_keystrokes("escape");
+        ask(&root, cx);
+        assert_eq!(started(cx), "12 --minutes 5");
+
+        // The next one is as Settings has it, and follows it until changed here.
+        ask(&root, cx);
+        cx.simulate_input("Which pane?");
+        cx.simulate_keystrokes("escape");
+        saved(&root, cx, "swarm_turns = 6\nswarm_minutes = 30");
+        ask(&root, cx);
+        assert_eq!(started(cx), "6 --minutes 30");
     }
 
     /// A name at the table shows that agent beside it, another one in the same place; neither an
