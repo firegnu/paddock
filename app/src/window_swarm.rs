@@ -1,13 +1,16 @@
 //! The swarms in the window (DESIGN §13 P5-265): what ranch says of each, read in the background
 //! while there is one, the tables in the panes, the rows over the sidebar's list, the dialog
-//! that starts one and the list of all there were (P5-270). Ranch runs them; the window only shows them, so nothing here ends with it.
+//! that starts one, the list of all there were (P5-270) and the panel that sends what one came to
+//! to an agent (P5-268). Ranch runs them; the window only shows them, so nothing here ends with it.
 //! They are This Mac's, whichever machine is on show.
 use super::*;
 use crate::{
+    corral::Client,
     new_swarm_view::{NewSwarmEvent, NewSwarmView},
     past_swarms_view::{PastSwarmsEvent, PastSwarmsView},
     sidebar::SwarmRow,
     swarm::{self, Swarm, Tone},
+    swarm_send_view::{self, How, Paper, SendSwarmEvent, SendSwarmView, Sent},
     swarm_view::{Facts, SwarmEvent, SwarmView, Trouble},
 };
 use std::{collections::BTreeSet, sync::atomic::AtomicBool};
@@ -35,6 +38,11 @@ struct Room {
     reading: bool,
     /// When it is read next; not any more without.
     due: Option<Instant>,
+    /// Its agents are being ended; and why the last time not all of them were.
+    closing: bool,
+    unclosed: Option<String>,
+    /// What became of the last time it was sent to an agent.
+    sent: Option<Sent>,
 }
 
 #[derive(Default)]
@@ -53,6 +61,9 @@ pub(super) struct Swarms {
     pub(super) dialog: Option<Entity<NewSwarmView>>,
     /// The list of every swarm there was, as last opened: once closed only to fade out.
     pub(super) past: Option<Entity<PastSwarmsView>>,
+    /// The panel that sends one, as last opened: once closed to fade out, and to be opened again
+    /// with what was typed in it.
+    pub(super) send: Option<Entity<SendSwarmView>>,
 }
 
 impl PaddockWindow {
@@ -181,8 +192,9 @@ impl PaddockWindow {
             move |this, _, event: &SwarmEvent, window, cx| match event {
                 SwarmEvent::Open(agent) => this.open_member(&of, agent, window, cx),
                 SwarmEvent::Tell(text) => this.tell_swarm(&of, text.clone(), window, cx),
-                SwarmEvent::Stop => this.end_swarm(&of, false, window, cx),
-                SwarmEvent::Close => this.end_swarm(&of, true, window, cx),
+                SwarmEvent::Stop => this.stop_swarm(&of, window, cx),
+                SwarmEvent::Close => this.close_swarm(&of, window, cx),
+                SwarmEvent::Send => this.send_swarm(&of, window, cx),
                 SwarmEvent::Again => this.read_again(&of, window, cx),
             },
         )
@@ -344,6 +356,8 @@ impl PaddockWindow {
             rows.push(SwarmRow {
                 swarm: swarm.clone(),
                 active: active == Some(id),
+                closing: room.closing,
+                unclosed: room.unclosed.clone(),
             });
         }
         let told: Vec<_> = self
@@ -378,6 +392,9 @@ impl PaddockWindow {
                         .map(|(name, doing)| (name.clone(), doing.clone()))
                         .collect(),
                     beside: beside.collect(),
+                    sent: room.sent.clone(),
+                    closing: room.closing,
+                    unclosed: room.unclosed.clone(),
                     now: now().floor(),
                 };
                 Some((view.clone(), facts))
@@ -459,33 +476,156 @@ impl PaddockWindow {
         .detach();
     }
 
-    /// Stops the discussion, or `close` its agents once it is over.
-    fn end_swarm(&mut self, id: &str, close: bool, window: &mut Window, cx: &mut Context<Self>) {
+    /// Stops the discussion.
+    fn stop_swarm(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let (id, of) = (id.to_owned(), id.to_owned());
-        let ended = cx.background_spawn(async move {
-            let cancel = AtomicBool::new(false);
-            match close {
-                true => swarm::close(swarm::PROGRAM, &of, &cancel),
-                false => swarm::stop(swarm::PROGRAM, &of, &cancel),
-            }
+        let stopped = cx.background_spawn(async move {
+            swarm::stop(swarm::PROGRAM, &of, &AtomicBool::new(false))
         });
         cx.spawn_in(window, async move |this, cx| {
-            let result = ended.await;
+            let result = stopped.await;
+            let result = result.map_err(|refusal| format!("Couldn’t stop it: {refusal}"));
             let _ = this.update_in(cx, |this, window, cx| {
-                let members = this.swarm(&id).map(|swarm| swarm.members.clone());
-                let result = result.map_err(|refusal| {
-                    let left = swarm::called(&refusal.failed, &members.unwrap_or_default());
-                    match (close, left.is_empty()) {
-                        (true, false) => format!("Couldn’t close {left}. Try again. {refusal}"),
-                        (true, true) => format!("Couldn’t close it: {refusal}"),
-                        (false, _) => format!("Couldn’t stop it: {refusal}"),
-                    }
-                });
                 if let Some(view) = this.swarms.views.get(&id) {
-                    view.update(cx, |view, cx| view.ended(result, cx));
+                    view.update(cx, |view, cx| view.stopped(result, cx));
                 }
                 this.parts(0).0.read(cx).refresh();
                 this.read_again(&id, window, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Ends its agents once it is over, from its table or its row, which both say how it goes.
+    pub(super) fn close_swarm(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(room) = self.swarms.rooms.get_mut(id).filter(|room| !room.closing) else {
+            return;
+        };
+        (room.closing, room.unclosed) = (true, None);
+        self.tell_swarms(cx);
+        let (id, of) = (id.to_owned(), id.to_owned());
+        let closed = cx.background_spawn(async move {
+            swarm::close(swarm::PROGRAM, &of, &AtomicBool::new(false))
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = closed.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if let Some(room) = this.swarms.rooms.get_mut(&id) {
+                    room.closing = false;
+                    match (result, &mut room.swarm) {
+                        // It is, before ranch is asked again.
+                        (Ok(()), Some(swarm)) => {
+                            Rc::make_mut(swarm).phase = "closed".into();
+                            room.sent = None;
+                        }
+                        (Ok(()), None) => {}
+                        (Err(refusal), swarm) => {
+                            let members = swarm.as_ref().map(|swarm| swarm.members.as_slice());
+                            let left = swarm::called(&refusal.failed, members.unwrap_or_default());
+                            room.unclosed = Some(match left.is_empty() {
+                                false => format!("Couldn’t close {left}. Try again. {refusal}"),
+                                true => format!("Couldn’t close it: {refusal}"),
+                            });
+                        }
+                    }
+                }
+                this.tell_swarms(cx);
+                this.parts(0).0.read(cx).refresh();
+                this.read_again(&id, window, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// `Send to…` under the table of `id`: the panel that sends what it came to, with what was
+    /// typed there before if that did not go.
+    fn send_swarm(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(swarm), Some(view)) = (self.swarm(id), self.swarms.views.get(id)) else {
+            return;
+        };
+        let Some(paper) = Paper::of(swarm) else {
+            return;
+        };
+        let at = view.read(cx).bar_at();
+        let kept = self.swarms.send.clone();
+        let panel = match kept.filter(|panel| panel.read(cx).kept(id)) {
+            Some(panel) => {
+                panel.update(cx, |panel, cx| panel.reopen(at, cx));
+                panel
+            }
+            None => {
+                let (theme, sidebar) = (self.theme.clone(), self.local_sidebar().clone());
+                let panel = cx.new(|cx| SendSwarmView::new(paper, swarm, sidebar, at, theme, cx));
+                let id = id.to_owned();
+                cx.subscribe_in(&panel, window, move |this, panel, event, window, cx| {
+                    let open = this.swarms.send.as_ref() == Some(panel)
+                        && this.popup == Some(Popup::SendSwarm);
+                    match event {
+                        // Not from one fading out.
+                        _ if !open => {}
+                        SendSwarmEvent::Close => this.close_popup(window, cx),
+                        SendSwarmEvent::Send { to, words } => {
+                            this.deliver_swarm(&id, panel, to, words, window, cx)
+                        }
+                    }
+                })
+                .detach();
+                self.swarms.send = Some(panel.clone());
+                panel
+            }
+        };
+        let focus = panel.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+        self.let_go(Some(Popup::SendSwarm));
+        self.palette = None;
+        self.chooser = Chooser::default();
+        self.new_task = None;
+        self.popup = Some(Popup::SendSwarm);
+        cx.notify();
+    }
+
+    /// Sends `words` to the agent `to`, in the background. Taken, the panel closes and the bar
+    /// says so; refused, the panel says why, or closed meanwhile the bar.
+    fn deliver_swarm(
+        &mut self,
+        id: &str,
+        panel: &Entity<SendSwarmView>,
+        to: &str,
+        words: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let client = Client::local(self.template.corral.clone());
+        let (name, words) = (to.to_owned(), words.to_owned());
+        let sent =
+            cx.background_spawn(
+                async move { client.deliver(&name, &words, &AtomicBool::new(false)) },
+            );
+        let (id, panel, to) = (id.to_owned(), panel.clone(), to.to_owned());
+        cx.spawn_in(window, async move |this, cx| {
+            let result = sent.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.local_sidebar().read(cx).refresh();
+                let how = match &result {
+                    Ok(taken) if taken.unconfirmed => How::Unsure,
+                    Ok(_) => How::Taken,
+                    Err(refused) => How::Not(swarm_send_view::unsent(&to, refused)),
+                };
+                panel.update(cx, |panel, cx| panel.went(&how, cx));
+                let open = this.swarms.send.as_ref() == Some(&panel)
+                    && this.popup == Some(Popup::SendSwarm);
+                if open && result.is_err() {
+                    return;
+                }
+                if let Some(room) = this.swarms.rooms.get_mut(&id) {
+                    // The bar says what was done last.
+                    room.unclosed = None;
+                    room.sent = Some(Sent { to, at: now(), how });
+                }
+                if open {
+                    this.close_popup(window, cx);
+                }
+                this.tell_swarms(cx);
             });
         })
         .detach();
@@ -504,6 +644,10 @@ impl PaddockWindow {
         if let Some(past) = &self.swarms.past {
             let theme = self.theme.clone();
             past.update(cx, |past, cx| past.set_theme(theme, cx));
+        }
+        if let Some(send) = &self.swarms.send {
+            let theme = self.theme.clone();
+            send.update(cx, |send, cx| send.set_theme(theme, cx));
         }
     }
 
@@ -640,10 +784,16 @@ mod tests {
 case "$1" in
 ls) cat "$HOME/ls" ;;
 status)
+    own="$HOME/status-$(echo "$2" | tr / _)"
+    if [ -f "$own" ]; then cat "$own"; exit; fi
     labels='{}'
     case "$2" in swarm/*) labels='{"swarm":"261231-1"}' ;; esac
     echo '{"ok":true,"name":"'"$2"'","instance":"i","kind":"claude","state":"idle","state_started":100.0,"cwd":"/demo","labels":'"$labels"'}' ;;
 attach) echo "$2" >> "$HOME/attached"; exec /bin/cat ;;
+send)
+    if [ -f "$HOME/no-send" ]; then cat "$HOME/no-send"; exit 3; fi
+    printf "%s|" "$2" "$3" >> "$HOME/sent"
+    echo "{\"ok\":true}" ;;
 *) echo '{"ok":true}' ;;
 esac
 "#;
@@ -1414,5 +1564,331 @@ esac
         cx.run_until_parked();
         let row = cx.debug_bounds("past-swarm-261231-1").unwrap();
         assert!(row.top() > panel.top() && row.bottom() < panel.bottom());
+    }
+
+    /// A repository in the run's home with a worktree of it, and the agents corral lists beside
+    /// the swarm's own: each its name, its directory, its state and its role.
+    fn agents(listed: &[(&str, PathBuf, &str, &str)]) {
+        std::fs::create_dir_all(home("repo/.git/worktrees/side")).unwrap();
+        std::fs::create_dir_all(home("side/deep")).unwrap();
+        std::fs::create_dir_all(home("plain")).unwrap();
+        std::fs::create_dir_all(home("other/.git")).unwrap();
+        let own = home("repo/.git/worktrees/side");
+        std::fs::write(home("side/.git"), format!("gitdir: {}\n", own.display())).unwrap();
+        let mut names: Vec<Value> = MEMBERS
+            .iter()
+            .map(|(_, name)| json!({"name": format!("swarm/{ID}/{name}"), "instance": "i"}))
+            .collect();
+        for (name, cwd, state, role) in listed {
+            names.push(json!({"name": name, "instance": "i", "cwd": cwd}));
+            let status = json!({"ok": true, "name": name, "instance": "i", "kind": "claude",
+                "state": state, "state_started": 100.0, "labels": {"role": role}});
+            write(&format!("status-{}", name.replace('/', "_")), &status);
+        }
+        write("ls", &json!({"ok": true, "agents": names}));
+    }
+
+    /// The usual ones: the repository's controller, another's, and one at work.
+    fn some_agents() {
+        agents(&[
+            ("other/main", home("other"), "idle", "controller"),
+            ("demo/dev", home("side"), "working", ""),
+            ("demo/main", home("repo"), "idle", "controller"),
+        ]);
+    }
+
+    fn over(with: Value) {
+        let mut swarm =
+            json!({"end_reason": "done", "postman": "exited", "cwd": home("side/deep")});
+        for (key, value) in with.as_object().into_iter().flatten() {
+            swarm[key] = value.clone();
+        }
+        runs("ended", 3, swarm);
+    }
+
+    /// Nothing is in the popup's way any more: it fades out by the real clock.
+    fn faded(cx: &mut VisualTestContext) {
+        until(cx, "faded out", |cx| {
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+            !there(cx, "send-swarm")
+        });
+    }
+
+    fn stands(root: &Entity<PaddockWindow>, cx: &VisualTestContext) -> String {
+        view(root, cx).read_with(cx, |view, _| view.stands())
+    }
+
+    const READ: &str = "Just read it for now. I’ll tell you what to do next.";
+
+    #[gpui::test]
+    fn a_conclusion_goes_to_its_repositorys_controller_as_it_is(cx: &mut gpui::TestAppContext) {
+        if !at_home("a_conclusion_goes_to_its_repositorys_controller_as_it_is") {
+            return;
+        }
+        some_agents();
+        let long = "长".repeat(20_000);
+        let conclusion =
+            format!("-- By \"pane\"\n\n`$(touch oops)` $HOME 'it'\\n\n{long}\n  last ");
+        over(json!({"conclusion": conclusion, "topic": "-n Which `id` pane?\nAnd why?"}));
+        let (root, cx) = open(cx);
+        table(cx);
+        until(cx, "over", |cx| there(cx, "swarm-end"));
+        // Under the table and under the conclusion.
+        assert!(there(cx, "swarm-paper") && there(cx, "swarm-send-to") && there(cx, "swarm-close"));
+        click(cx, "swarm-page-table");
+        assert!(there(cx, "swarm-send-to") && there(cx, "swarm-close"));
+        assert_eq!(stands(&root, cx), "Finished. Its 3 agents are still open.");
+
+        click(cx, "swarm-send-to");
+        until(cx, "picked", |cx| there(cx, "swarm-to-on-demo/main"));
+        assert!(!there(cx, "swarm-to-on-other/main"));
+        assert!(there(cx, "swarm-to-other/main") && there(cx, "swarm-to-working-demo/dev"));
+        assert!(!there(cx, "swarm-to-working-demo/main"));
+        for own in [
+            "swarm-to-swarm/261231-1/claude",
+            "swarm-to-swarm/261231-1/leader",
+        ] {
+            assert!(!there(cx, own), "{own}");
+        }
+        assert_eq!(written("sent"), "");
+        cx.simulate_keystrokes("enter");
+        until(cx, "sent", |cx| stands(&root, cx).starts_with("Sent to"));
+        let lead = format!("From swarm {ID}, “-n Which `id` pane?\nAnd why?”:");
+        assert_eq!(
+            written("sent"),
+            format!("demo/main|{lead}\n\n{conclusion}\n\n{READ}|")
+        );
+        assert!(!home("oops").exists());
+        assert!(stands(&root, cx).starts_with("Sent to demo/main "));
+        assert_eq!(popup(&root, cx), None);
+        assert!(!written("asked").contains("close"), "nothing is closed");
+
+        // To another one too, with words of one's own.
+        faded(cx);
+        click(cx, "swarm-send-to");
+        until(cx, "picked", |cx| there(cx, "swarm-to-on-demo/main"));
+        click(cx, "swarm-to-other/main");
+        assert!(there(cx, "swarm-to-on-other/main") && !there(cx, "swarm-to-on-demo/main"));
+        cx.simulate_input("-n 照这个写");
+        cx.simulate_keystrokes("shift-enter");
+        cx.simulate_input("  `id` \"$HOME\"");
+        std::fs::remove_file(home("sent")).unwrap();
+        click(cx, "swarm-send-go");
+        until(cx, "sent", |cx| {
+            stands(&root, cx).starts_with("Sent to other/main ")
+        });
+        assert_eq!(
+            written("sent"),
+            format!("other/main|{lead}\n\n{conclusion}\n\n-n 照这个写\n  `id` \"$HOME\"|")
+        );
+    }
+
+    #[gpui::test]
+    fn nobody_is_picked_where_it_is_not_clear_who(cx: &mut gpui::TestAppContext) {
+        if !at_home("nobody_is_picked_where_it_is_not_clear_who") {
+            return;
+        }
+        agents(&[
+            ("other/main", home("other"), "idle", "controller"),
+            ("demo/dev", home("repo"), "idle", ""),
+        ]);
+        over(json!({"conclusion": "By pane."}));
+        let (root, cx) = open(cx);
+        table(cx);
+        until(cx, "over", |cx| there(cx, "swarm-send-to"));
+        let on = ["swarm-to-on-other/main", "swarm-to-on-demo/dev"];
+        click(cx, "swarm-send-to");
+        settle(cx, 2);
+        assert_eq!(on.map(|row| there(cx, row)), [false, false]);
+        // Nor is it sent to anybody then.
+        cx.simulate_keystrokes("enter");
+        click(cx, "swarm-send-go");
+        settle(cx, 1);
+        assert_eq!(written("sent"), "");
+        assert_eq!(popup(&root, cx), Some(Popup::SendSwarm));
+        cx.simulate_keystrokes("down");
+        assert_eq!(on.iter().filter(|row| there(cx, row)).count(), 1);
+        cx.simulate_keystrokes("escape");
+        assert_eq!(popup(&root, cx), None);
+        assert_eq!(written("sent"), "");
+    }
+
+    #[gpui::test]
+    fn what_could_not_be_sent_says_why_and_keeps_the_words(cx: &mut gpui::TestAppContext) {
+        if !at_home("what_could_not_be_sent_says_why_and_keeps_the_words") {
+            return;
+        }
+        some_agents();
+        over(json!({"conclusion": "By pane."}));
+        let (root, cx) = open(cx);
+        table(cx);
+        until(cx, "over", |cx| there(cx, "swarm-send-to"));
+        click(cx, "swarm-send-to");
+        until(cx, "picked", |cx| there(cx, "swarm-to-on-demo/main"));
+        cx.simulate_input("先别动代码");
+        let panel = |root: &Entity<PaddockWindow>, cx: &VisualTestContext| {
+            root.read_with(cx, |root, cx| {
+                let panel = root.swarms.send.as_ref().unwrap().read(cx);
+                (panel.note(cx).to_owned(), panel.trouble(cx))
+            })
+        };
+        let no = json!({"ok": false, "error": "not_idle", "message": "agent is working"});
+        write("no-send", &no);
+        cx.simulate_keystrokes("enter");
+        until(cx, "refused", |cx| there(cx, "swarm-unsent"));
+        let busy = "demo/main is working and can’t take it now. Try again when it’s done.";
+        assert_eq!(
+            panel(&root, cx),
+            ("先别动代码".to_owned(), Some(busy.into()))
+        );
+        assert!(there(cx, "swarm-to-on-demo/main"));
+        // Closed and opened again, the words are still there.
+        cx.simulate_keystrokes("escape");
+        faded(cx);
+        click(cx, "swarm-send-to");
+        assert_eq!(panel(&root, cx), ("先别动代码".to_owned(), None));
+        let no = json!({"ok": false, "error": "not_found", "message": "没有这个 agent"});
+        write("no-send", &no);
+        cx.simulate_keystrokes("enter");
+        until(cx, "refused", |cx| there(cx, "swarm-unsent"));
+        assert_eq!(
+            panel(&root, cx).1.unwrap(),
+            "demo/main is no longer running."
+        );
+        // Gone from the list, nobody takes its place.
+        agents(&[("other/main", home("other"), "idle", "controller")]);
+        until(cx, "gone", |cx| !there(cx, "swarm-to-demo/main"));
+        std::fs::remove_file(home("no-send")).unwrap();
+        cx.simulate_keystrokes("enter");
+        settle(cx, 1);
+        assert_eq!(written("sent"), "");
+        assert_eq!(panel(&root, cx).0, "先别动代码");
+        assert_eq!(
+            panel(&root, cx).1.unwrap(),
+            "demo/main is no longer running."
+        );
+        click(cx, "swarm-to-other/main");
+        cx.simulate_keystrokes("enter");
+        until(cx, "sent", |cx| stands(&root, cx).starts_with("Sent to"));
+        assert!(written("sent").starts_with("other/main|"));
+        assert!(written("sent").ends_with("\n\n先别动代码|"));
+    }
+
+    #[gpui::test]
+    fn a_draft_goes_as_a_draft_and_nothing_does_not(cx: &mut gpui::TestAppContext) {
+        if !at_home("a_draft_goes_as_a_draft_and_nothing_does_not") {
+            return;
+        }
+        some_agents();
+        over(json!({"end_reason": "stopped"}));
+        let (root, cx) = open(cx);
+        table(cx);
+        until(cx, "over", |cx| there(cx, "swarm-close"));
+        assert!(!there(cx, "swarm-send-to"));
+        assert_eq!(
+            stands(&root, cx),
+            "No conclusion. You stopped it before it had one. Its 3 agents are still open."
+        );
+        over(json!({"end_reason": "failed", "draft": "By pane?"}));
+        until(cx, "a draft", |cx| there(cx, "swarm-send-to"));
+        assert_eq!(
+            stands(&root, cx),
+            "No conclusion. There is a draft. Its 3 agents are still open."
+        );
+
+        // Closed from here, it is still there to be read and to be sent.
+        runs(
+            "closed",
+            3,
+            json!({"end_reason": "failed", "draft": "By pane?", "cwd": home("side")}),
+        );
+        click(cx, "swarm-close");
+        assert!(!written("asked").contains("close"));
+        click(cx, "swarm-yes");
+        until(cx, "closed", |cx| {
+            stands(&root, cx) == "Closed. You can find it again in Past Swarms."
+        });
+        assert!(!there(cx, "swarm-close"));
+        click(cx, "swarm-send-to");
+        until(cx, "picked", |cx| there(cx, "swarm-to-on-demo/main"));
+        cx.simulate_keystrokes("enter");
+        until(cx, "sent", |cx| stands(&root, cx).starts_with("Sent to"));
+        assert_eq!(
+            written("sent"),
+            format!(
+                "demo/main|From swarm {ID}, “Which pane?\nAnd why?”. This is a draft, it was \
+                 never finished:\n\nBy pane?\n\n{READ}|"
+            )
+        );
+    }
+
+    #[gpui::test]
+    fn a_swarm_is_closed_from_its_row_once_it_is_over(cx: &mut gpui::TestAppContext) {
+        if !at_home("a_swarm_is_closed_from_its_row_once_it_is_over") {
+            return;
+        }
+        some_agents();
+        runs("discussing", 2, json!({}));
+        let (root, cx) = open(cx);
+        until(cx, "a row", |cx| there(cx, "swarm-row-261231-1"));
+        assert!(!there(cx, "swarm-x-261231-1"), "it goes on");
+        over(json!({"conclusion": "By pane."}));
+        until(cx, "over", |cx| there(cx, "swarm-x-261231-1"));
+        click(cx, "swarm-x-261231-1");
+        assert!(there(cx, "swarm-row-yes") && !there(cx, "swarm-x-261231-1"));
+        settle(cx, 2);
+        click(cx, "swarm-row-no");
+        assert!(there(cx, "swarm-x-261231-1") && !there(cx, "swarm-row-yes"));
+        assert!(!written("asked").contains("close"));
+
+        // Not all of them could be ended: which, and once more.
+        write(
+            "no-close",
+            &json!({"ok": false, "error": "close_failed", "message": "还有没关掉的",
+                "failed": [format!("swarm/{ID}/leader"), format!("swarm/{ID}/codex")]}),
+        );
+        click(cx, "swarm-x-261231-1");
+        click(cx, "swarm-row-yes");
+        until(cx, "not closed", |cx| there(cx, "swarm-row-unclosed"));
+        let why = root.read_with(cx, |root, _| root.swarms.rooms[ID].unclosed.clone());
+        assert_eq!(
+            why.unwrap(),
+            "Couldn’t close Lead, codex. Try again. 还有没关掉的"
+        );
+        // Its table was never opened for it.
+        root.read_with(cx, |root, _| assert_eq!(root.workspace.tabs.len(), 1));
+        std::fs::remove_file(home("no-close")).unwrap();
+        runs("closed", 3, json!({"conclusion": "By pane."}));
+        click(cx, "swarm-x-261231-1");
+        click(cx, "swarm-row-yes");
+        until(cx, "closed", |cx| !there(cx, "swarm-row-261231-1"));
+        assert_eq!(written("asked").matches("close").count(), 2);
+    }
+
+    /// The bar is there in a narrow pane too, under each of its pages.
+    #[gpui::test]
+    fn a_narrow_pane_has_the_bar_under_every_page(cx: &mut gpui::TestAppContext) {
+        if !at_home("a_narrow_pane_has_the_bar_under_every_page") {
+            return;
+        }
+        some_agents();
+        over(json!({"conclusion": "By pane."}));
+        let (_root, cx) = open(cx);
+        table(cx);
+        cx.simulate_resize(size(px(760.0), px(700.0)));
+        settle(cx, 1);
+        for page in ["swarm-page-board", "swarm-page-paper", "swarm-page-table"] {
+            if there(cx, page) {
+                click(cx, page);
+            }
+            let bar = cx.debug_bounds("swarm-end").expect(page);
+            let whole = cx.debug_bounds("swarm").unwrap();
+            for part in ["swarm-close", "swarm-send-to"] {
+                let part = cx.debug_bounds(part).expect(part);
+                assert!(part.left() >= bar.left() && part.right() <= bar.right());
+                assert!(part.bottom() <= whole.bottom());
+            }
+        }
     }
 }

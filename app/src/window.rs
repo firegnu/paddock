@@ -170,6 +170,8 @@ enum Popup {
     NewSwarm,
     /// Every swarm there was, over the dimmed window (P5-270).
     PastSwarms,
+    /// What a swarm came to, to send to an agent, from the bar under its table (P5-268).
+    SendSwarm,
     /// A terminal's selection to send to an agent, from the selection's bar (P5-148c).
     Send,
     /// Every agent at a glance, over the whole window (P5-216).
@@ -2926,6 +2928,7 @@ impl PaddockWindow {
             }
             SidebarEvent::Swarm(id) => self.open_swarm(id, window, cx),
             SidebarEvent::PastSwarms => self.past_swarms(window, cx),
+            SidebarEvent::CloseSwarm(id) => self.close_swarm(id, window, cx),
             SidebarEvent::NewAgent => self.open_new_agent(Place::Current, window, cx),
             SidebarEvent::NewAgentIn {
                 workspace,
@@ -4012,6 +4015,7 @@ impl PaddockWindow {
                 | Popup::RemoteAgent
                 | Popup::NewSwarm
                 | Popup::PastSwarms
+                | Popup::SendSwarm
                 | Popup::Send
                 | Popup::Overview
                 | Popup::Look,
@@ -4836,6 +4840,7 @@ impl PaddockWindow {
                 view.update(cx, |view, _| view.set_top(top + rise));
                 view.into_any_element()
             }),
+            Popup::SendSwarm => self.swarms.send.clone().map(IntoElement::into_any_element),
             Popup::Send => self
                 .send_panel(window, cx)
                 .map(IntoElement::into_any_element),

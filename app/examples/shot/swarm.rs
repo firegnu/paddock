@@ -23,6 +23,8 @@ pub enum Scene {
     /// The others look the draft over.
     Review,
     Done,
+    /// As `Done`, and two of its agents cannot be ended the first time.
+    Unclosed,
     /// Over with a draft alone, and with nothing.
     Draft,
     Nothing,
@@ -46,6 +48,7 @@ impl Scene {
             "stuck" => Scene::Stuck,
             "review" => Scene::Review,
             "done" => Scene::Done,
+            "unclosed" => Scene::Unclosed,
             "draft" => Scene::Draft,
             "nothing" => Scene::Nothing,
             "lost" => Scene::Lost,
@@ -186,7 +189,7 @@ fn swarm(scene: Scene, cwd: &Path) -> (Value, usize) {
         Scene::Talk | Scene::Many(_) => ("discussing", 10, &["agy"], 322.0),
         Scene::Stuck => ("discussing", 10, &[], 322.0),
         Scene::Review => ("reviewing", 15, &["claude", "agy"], 645.0),
-        Scene::Done | Scene::Past | Scene::PastOnly => ("ended", 17, &[], 772.0),
+        Scene::Done | Scene::Unclosed | Scene::Past | Scene::PastOnly => ("ended", 17, &[], 772.0),
         Scene::Draft => ("ended", 17, &[], 1310.0),
         Scene::Nothing => ("ended", 11, &[], 365.0),
         Scene::Lost => ("discussing", 10, &[], 322.0),
@@ -228,13 +231,16 @@ fn swarm(scene: Scene, cwd: &Path) -> (Value, usize) {
         json!({"id": LEAD, "role": "leader", "agent": format!("swarm/{ID}/leader"),
         "instance": "i", "state": "waiting", "turns_left": null, "problem": null}),
     );
+    let done = matches!(
+        scene,
+        Scene::Done | Scene::Unclosed | Scene::Past | Scene::PastOnly
+    );
     let reason = match scene {
-        Scene::Done | Scene::Past | Scene::PastOnly => Some("done"),
+        _ if done => Some("done"),
         Scene::Draft => Some("failed"),
         Scene::Nothing => Some("stopped"),
         _ => None,
     };
-    let done = matches!(scene, Scene::Done | Scene::Past | Scene::PastOnly);
     let draft = (done || matches!(scene, Scene::Review | Scene::Draft)).then_some(DRAFT);
     let conclusion = done.then(|| {
         let more = "- 后台那些页的消息只认当前页，不会改掉眼前这张。\n- 同名重开算新的";
@@ -478,6 +484,9 @@ pub fn write(scene: Scene, home: &Path, cwd: &Path, now: f64) -> Result<()> {
     if scene.there() || scene == Scene::Past {
         fs::write(dir.join("open"), "")?;
     }
+    if scene == Scene::Unclosed {
+        fs::write(dir.join("unclosed"), "")?;
+    }
     if scene == Scene::Refused {
         fs::write(dir.join("refused"), "")?;
     }
@@ -533,7 +542,13 @@ tell)
     printf '{"n":%s,"from":"用户","role":"user","at":%s,"text":"%s"}' "$n" "$(/bin/date +%s)" "$said" > "$dir/m-$n"
     echo '{"ok":true}' ;;
 stop) /bin/cp "$dir/head-stop" "$dir/head"; echo '{"ok":true}' ;;
-close) /bin/cp "$dir/head-close" "$dir/head"; /bin/rm "$dir/open"; echo '{"ok":true}' ;;
+close)
+    if [ -f "$dir/unclosed" ]; then
+        /bin/rm "$dir/unclosed"
+        echo '{"ok":false,"error":"close_failed","message":"等了 10 秒还没退出","failed":["swarm/261231-1/codex","swarm/261231-1/agy"]}'
+        exit 1
+    fi
+    /bin/cp "$dir/head-close" "$dir/head"; /bin/rm "$dir/open"; echo '{"ok":true}' ;;
 esac
 "##;
 
@@ -544,6 +559,9 @@ pub const CORRAL: &str = r##"
     [ -f "$HOME/swarm/open" ] && more=",$(/bin/cat "$HOME/swarm/listed")"
     printf '%s%s%s\n' '{"ok":true,"agents":[LISTED' "$more" ']}' ;;
 "status swarm/"*) /bin/cat "$HOME/swarm/status/$(printf '%s' "$2" | /usr/bin/tr / _)" ;;
+"send paddock/icons")
+    echo '{"ok":false,"error":"not_idle","message":"agent is working"}'
+    exit 1 ;;
 "attach swarm/"*)
     printf '\033[1m%s\033[0m\r\n\r\n' "$2"
     if /usr/bin/grep -q '"blocked"' "$HOME/swarm/status/$(printf '%s' "$2" | /usr/bin/tr / _)"; then

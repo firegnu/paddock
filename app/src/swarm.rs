@@ -366,6 +366,50 @@ impl Swarm {
         paper.or(self.draft.as_ref().filter(there)).map(|s| &**s)
     }
 
+    /// Whether [`Self::paper`] is a conclusion.
+    pub fn concluded(&self) -> bool {
+        let conclusion = self.conclusion.as_deref().unwrap_or_default();
+        !conclusion.trim().is_empty()
+    }
+
+    /// How many of its agents are still there, in words: `5 agents`.
+    fn agents(&self) -> (usize, String) {
+        let left = self.members.iter().filter(|m| m.state != "gone").count();
+        let plural = if left == 1 { "" } else { "s" };
+        (left, format!("{left} agent{plural}"))
+    }
+
+    /// What closing it does, to be asked about before it is done.
+    pub fn closes(&self) -> String {
+        let kept = match self.paper() {
+            Some(_) if self.concluded() => "The board and conclusion are kept.",
+            Some(_) => "The board and draft are kept.",
+            None => "The board is kept.",
+        };
+        match self.agents() {
+            (0, _) => kept.to_owned(),
+            (_, agents) => format!("Closes its {agents}. {kept}"),
+        }
+    }
+
+    /// How it stands once it is over, for the bar under its table: the first words apart.
+    pub fn over(&self) -> (&'static str, String) {
+        let still = match self.agents() {
+            (0, _) => String::new(),
+            (1, agents) => format!(" Its {agents} is still open."),
+            (_, agents) => format!(" Its {agents} are still open."),
+        };
+        if self.concluded() {
+            return ("Finished.", still);
+        }
+        let why = match self.paper() {
+            Some(_) => "There is a draft.",
+            None => self.why_none(),
+        };
+        let gap = if why.is_empty() { "" } else { " " };
+        ("No conclusion.", format!("{gap}{why}{still}"))
+    }
+
     /// Its minutes, at least one.
     pub fn took(&self) -> u64 {
         ((self.elapsed / 60.0).round() as u64).max(1)
@@ -1086,6 +1130,39 @@ exit {exit}
         assert_eq!(
             (seconds(9.9), seconds(71.0)),
             ("9s".into(), "1m 11s".into())
+        );
+    }
+
+    #[test]
+    fn closing_says_what_is_kept() {
+        let closes = |conclusion: Option<&str>, draft: Option<&str>| {
+            let member = Member {
+                state: "waiting".into(),
+                ..Member::default()
+            };
+            let swarm = Swarm {
+                members: vec![member.clone(), member],
+                conclusion: conclusion.map(str::to_owned),
+                draft: draft.map(str::to_owned),
+                ..Swarm::default()
+            };
+            swarm.closes()
+        };
+        assert_eq!(
+            closes(Some("By pane."), Some("By pane?")),
+            "Closes its 2 agents. The board and conclusion are kept."
+        );
+        assert_eq!(
+            closes(None, Some("By pane?")),
+            "Closes its 2 agents. The board and draft are kept."
+        );
+        assert_eq!(
+            closes(None, Some(" \n")),
+            "Closes its 2 agents. The board is kept."
+        );
+        assert_eq!(
+            closes(None, None),
+            "Closes its 2 agents. The board is kept."
         );
     }
 }

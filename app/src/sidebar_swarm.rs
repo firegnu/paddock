@@ -11,12 +11,25 @@ const HEAD_GAP: f32 = 5.0;
 /// The most tiles in a row; with more agents the last is how many are left out.
 const HEADS: usize = 8;
 
+/// The room of what closes it, in the place of its time.
+const CLOSE: f32 = 20.0;
+
+/// What is under a row's topic: how it stands in one line; or a sentence to be read whole, in its
+/// color, with what tests know it by.
+enum Second {
+    Line(String),
+    Whole(String, Hsla, &'static str),
+}
+
 /// A swarm as its row has it.
 #[derive(Clone, PartialEq)]
 pub struct SwarmRow {
     pub swarm: Rc<Swarm>,
     /// The active pane shows its table.
     pub active: bool,
+    /// Its agents are being ended; and why the last time not all of them were (P5-268).
+    pub closing: bool,
+    pub unclosed: Option<String>,
 }
 
 fn toned(theme: &Theme, tone: swarm::Tone) -> Hsla {
@@ -39,6 +52,11 @@ impl Sidebar {
         cx: &mut Context<Self>,
     ) {
         if self.swarms != swarms || self.listing.panel.gathered != gathered {
+            let over = |id: &String| {
+                let mut rows = swarms.iter();
+                rows.any(|row| row.swarm.id == *id && !row.swarm.live() && !row.closing)
+            };
+            self.swarm_asked.take_if(|id| !over(id));
             self.swarms = swarms;
             self.listing.panel.gathered = gathered;
             cx.notify();
@@ -104,10 +122,24 @@ impl Sidebar {
         let topic = swarm.topic.trim().lines().next().unwrap_or_default();
         let id = swarm.id.clone();
         let selector = format!("swarm-row-{id}");
+        let asked = self.swarm_asked.as_ref() == Some(&id);
+        // Ranch closes none that goes on.
+        let closes = !swarm.live() && !asked && !row.closing;
+        let hover = SharedString::from(selector.clone());
+        let second = if asked {
+            Second::Whole(swarm.closes(), fg(|t| t.agents_text), "swarm-row-asks")
+        } else if row.closing {
+            Second::Whole("Closing…".into(), fg(|t| t.agents_dim), "swarm-row-closing")
+        } else if let Some(why) = &row.unclosed {
+            Second::Whole(why.clone(), fg(|t| t.agents_red), "swarm-row-unclosed")
+        } else {
+            Second::Line(summary)
+        };
         let one_line = |line: Div| line.overflow_hidden().whitespace_nowrap().text_ellipsis();
         div()
             .id(SharedString::from(selector.clone()))
             .debug_selector(move || selector)
+            .group(hover.clone())
             .flex()
             .items_start()
             .gap(ui.px(ROW_MARK_GAP))
@@ -150,22 +182,145 @@ impl Sidebar {
                             )
                             .child(
                                 div()
+                                    .relative()
                                     .flex_shrink_0()
+                                    .min_w(ui.px(CLOSE))
+                                    .text_right()
                                     .text_size(ui.px(ROW_TIME))
                                     .text_color(fg(|t| t.agents_dimmer))
-                                    .child(format!("{}m", swarm.took())),
+                                    .child(
+                                        div()
+                                            .when(closes, |time| {
+                                                time.group_hover(hover.clone(), |time| {
+                                                    time.opacity(0.0)
+                                                })
+                                            })
+                                            .child(format!("{}m", swarm.took())),
+                                    )
+                                    .children(
+                                        closes.then(|| self.swarm_close(&swarm.id, hover, ui, cx)),
+                                    ),
                             ),
                     )
-                    .child(
-                        one_line(div())
-                            .mt(px(2.0))
-                            .text_size(ui.px(SECOND_SIZE))
-                            .text_color(color)
-                            .child(summary),
-                    )
-                    .child(self.swarm_heads(swarm, ui)),
+                    .map(|row| match second {
+                        Second::Line(words) => row.child(
+                            one_line(div())
+                                .mt(px(2.0))
+                                .text_size(ui.px(SECOND_SIZE))
+                                .text_color(color)
+                                .child(words),
+                        ),
+                        Second::Whole(words, color, selector) => row.child(
+                            div()
+                                .debug_selector(move || selector.into())
+                                .mt(px(2.0))
+                                .text_size(ui.px(SECOND_SIZE))
+                                .text_color(color)
+                                .child(words),
+                        ),
+                    })
+                    .child(match asked {
+                        true => self.swarm_sure(&swarm.id, ui, cx),
+                        false => self.swarm_heads(swarm, ui),
+                    }),
             )
             .into_any_element()
+    }
+
+    /// What closes it, in the place of its time while the mouse is on its row.
+    fn swarm_close(
+        &self,
+        id: &str,
+        hover: SharedString,
+        ui: &UiFont,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<Div> {
+        let (dim, bright) = (
+            hsla(self.theme.fg(|t| t.agents_dim), 1.0),
+            hsla(self.theme.fg(|t| t.bright), 1.0),
+        );
+        let lit = hsla(self.theme.fg(|t| t.agents_text), 0.14);
+        let tip = Tip {
+            text: "Close swarm".into(),
+            size: ui.px(NOTE_SIZE),
+            color: hsla(self.given.fg(|t| t.agents_text), 1.0),
+            background: hsla(self.given.bg(|t| t.agents_bg), 1.0),
+            border: hsla(self.given.fg(|t| t.agents_rule), 1.0),
+        };
+        let selector = format!("swarm-x-{id}");
+        let id = id.to_owned();
+        div()
+            .id(SharedString::from(selector.clone()))
+            .debug_selector(move || selector)
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .my_auto()
+            .right(ui.px(-2.0))
+            .size(ui.px(CLOSE))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(ui.px(6.0))
+            .cursor_pointer()
+            .text_color(dim)
+            .opacity(0.0)
+            .group_hover(hover, |close| close.opacity(1.0))
+            .hover(move |close| close.bg(lit).text_color(bright))
+            .tooltip(move |_, cx| cx.new(|_| tip.clone()).into())
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                // Not to its table as well.
+                cx.stop_propagation();
+                this.swarm_asked = Some(id.clone());
+                cx.notify();
+            }))
+            .child(footer_icon::as_text(Icon::Close, ui.scale(14.0)))
+    }
+
+    /// Yes and no, under what closing it does.
+    fn swarm_sure(&self, id: &str, ui: &UiFont, cx: &mut Context<Self>) -> Div {
+        let text = hsla(self.theme.fg(|t| t.agents_text), 1.0);
+        let bright = hsla(self.theme.fg(|t| t.bright), 1.0);
+        let button = |selector: &'static str, words: &'static str| {
+            div()
+                .id(selector)
+                .debug_selector(move || selector.into())
+                .flex_shrink_0()
+                .px(ui.px(11.0))
+                .py(ui.px(3.0))
+                .rounded(ui.px(8.0))
+                .bg(text.opacity(0.09))
+                .hover(move |button| button.bg(text.opacity(0.16)))
+                .cursor_pointer()
+                .text_size(ui.px(SECOND_SIZE))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(bright)
+                .child(words)
+        };
+        let id = id.to_owned();
+        let yes = button("swarm-row-yes", "Close them").on_click(cx.listener(
+            move |this, _: &ClickEvent, _, cx| {
+                cx.stop_propagation();
+                this.swarm_asked = None;
+                cx.emit(SidebarEvent::CloseSwarm(id.clone()));
+                cx.notify();
+            },
+        ));
+        let no = button("swarm-row-no", "Cancel").on_click(cx.listener(
+            |this, _: &ClickEvent, _, cx| {
+                cx.stop_propagation();
+                this.swarm_asked = None;
+                cx.notify();
+            },
+        ));
+        div()
+            .flex()
+            .flex_wrap()
+            .gap(ui.px(7.0))
+            .mt(ui.px(6.0))
+            .mb(ui.px(2.0))
+            .child(yes)
+            .child(no)
     }
 
     /// Its agents, small: those who wait come after the others when there are many.

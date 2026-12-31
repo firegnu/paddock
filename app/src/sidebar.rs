@@ -108,6 +108,8 @@ pub enum SidebarEvent {
     Swarm(String),
     /// Open the list of every swarm there was (P5-270).
     PastSwarms,
+    /// End this swarm's agents: it is over, and that was asked about once more (P5-268).
+    CloseSwarm(String),
     /// Open the New Agent panel.
     NewAgent,
     /// Open the New Agent panel from a workspace, starting in `start_in` when it says: the
@@ -694,6 +696,8 @@ pub struct Sidebar {
     listing: Listing,
     /// The swarms with a row over the list (P5-265).
     swarms: Vec<SwarmRow>,
+    /// The one whose row asks whether to close it (P5-268).
+    swarm_asked: Option<String>,
     poller: Poller,
     /// Another machine's agents, rather than this Mac's (DESIGN §13 P5-90): read over ssh, with
     /// nothing read from this Mac's directories (no Git, Activity or workspaces).
@@ -828,6 +832,7 @@ impl Sidebar {
             mono,
             listing,
             swarms: Vec::new(),
+            swarm_asked: None,
             replies: Replies::start(Client {
                 program: corral.clone(),
                 remote: remote.clone(),
