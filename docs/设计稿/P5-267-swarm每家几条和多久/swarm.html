@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="zh"><meta charset="utf-8"><title>P5-267 swarm 每家几条、讨论多久 样稿</title>
+<!-- Icons follow Lucide (ISC) as in app/assets/icons; kind marks are app/assets/kinds; the hive is drawn here. -->
+<style>
+*{box-sizing:border-box}
+body{margin:0;font:14px/1.5 -apple-system,"SF Pro Text","PingFang SC",sans-serif;-webkit-font-smoothing:antialiased;background:var(--top);color:var(--text)}
+body{--top:#070c0c;--page:#0d1616;--card:#141e1d;--ctl:#1d2826;--float:#13201f;--field:#0c1514;--bright:#eef4f2;--text:#cbd8d4;--dim:#8ea29c;--faint:#6d817b;--line:#ffffff14;--line2:#ffffff24;--acc:#7fd4bf;--on:#0b1716;--work:#86aef5;--left:#b9c9c4;--used:#ffffff1f;--seat:#2a3634;--claude:#e8835f;--codex:#5fc7ae;--agy:#6aa6f2;--canter:#a7cf80;color-scheme:dark}
+body.light{--top:#dbe0dd;--page:#f3f7f5;--card:#fdfefd;--ctl:#eef3f1;--float:#fff;--field:#f3f7f5;--bright:#16211e;--text:#3b4945;--dim:#5f716b;--faint:#7c8d87;--line:#0000001a;--line2:#0000002e;--acc:#1f7f6b;--on:#fff;--work:#2f66c4;--left:#4f625c;--used:#0000001f;--seat:#e3ece8;--claude:#c4633f;--codex:#1f8a72;--agy:#2c6fbd;--canter:#5d8a30;color-scheme:light}
+button,textarea{font:inherit;color:inherit;background:none;border:0;padding:0}button{cursor:pointer;text-align:left}
+button:focus-visible{outline:2px solid var(--acc);outline-offset:2px}button[disabled]{opacity:.35;cursor:default}
+svg{display:block;flex:none}.g{flex:1}.row{display:flex;align-items:center;gap:8px}.dim{color:var(--dim)}.faint{color:var(--faint)}.num{font-variant-numeric:tabular-nums}
+main{max-width:1320px;margin:0 auto;padding:24px 24px 60px}
+h1{font-size:22px;color:var(--bright);margin:0 0 4px}h2.s{font-size:17px;color:var(--bright);margin:38px 0 4px}main>p{margin:0 0 14px;color:var(--dim);max-width:860px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,600px);gap:26px 40px;align-items:start}
+.cap{margin:0 0 10px;min-height:66px}.cap b{color:var(--bright);font-size:15px}.cap i{font-style:normal;color:var(--acc);font-weight:600;margin-left:8px}.cap span{display:block;color:var(--dim)}
+/* the dialog, as it is now */
+.dlg{width:600px;background:var(--float);border:1px solid var(--line2);border-radius:18px;padding:20px 24px 18px;box-shadow:0 20px 50px #0007;display:grid;gap:16px;position:relative}
+.light .dlg{box-shadow:0 20px 50px #0003}
+.dlg h3{margin:0;font-size:18px;color:var(--bright);font-weight:600}.lb{display:block;font-size:12.5px;line-height:17px;color:var(--dim);margin-bottom:6px}
+.dlg textarea{width:100%;height:104px;background:var(--field);border:1px solid var(--line2);border-radius:12px;padding:10px 13px;font-size:14.5px;line-height:23px;resize:none;outline:0;color:var(--bright);display:block}.dlg textarea:focus{border-color:var(--acc)}
+.ib{width:28px;height:28px;border-radius:7px;display:grid;place-items:center;color:var(--dim)}.ib:hover{background:var(--line)}
+.who{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}.who span{display:flex;align-items:center;gap:9px;padding:10px 12px;border-radius:12px;border:1px solid var(--line2);color:var(--dim);font-weight:500}.who .on{border-color:var(--acc);color:var(--bright);background:color-mix(in srgb,var(--acc) 11%,transparent)}
+.dir{display:flex;align-items:center;gap:9px;background:var(--field);border:1px solid var(--line2);border-radius:12px;padding:9px 12px;color:var(--bright)}
+.foot{display:flex;align-items:center;gap:16px}.foot p{margin:0;flex:1;font-size:12.5px;line-height:18px;color:var(--dim)}
+.pri{height:32px;padding:0 14px;border-radius:9px;background:var(--acc);color:var(--on);font-weight:600;white-space:nowrap}
+/* new: the stepper is Settings' own */
+.st{display:inline-flex;align-items:center;height:32px;border-radius:8px;background:var(--ctl);border:1px solid var(--line);flex:none}
+.st button{width:30px;height:30px;display:grid;place-items:center;color:var(--dim)}.st button:not([disabled]):hover{color:var(--bright)}
+.st output{min-width:52px;text-align:center;color:var(--bright);font-variant-numeric:tabular-nums}.st output small{font-size:inherit;color:var(--faint);margin-left:4px}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:8px}.two>div{display:flex;align-items:center;gap:8px;border:1px solid var(--line2);border-radius:12px;padding:5px 6px 5px 12px;color:var(--text)}.two .st{border-color:transparent}
+.pre{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}.pre button{border:1px solid var(--line2);border-radius:12px;padding:8px 12px;color:var(--dim)}.pre button b{display:block;color:inherit;font-weight:500}.pre button small{font-size:12.5px;color:var(--faint)}.pre .on{border-color:var(--acc);background:color-mix(in srgb,var(--acc) 11%,transparent);color:var(--bright)}.pre .on small{color:var(--dim)}
+.ln{color:var(--bright);border-bottom:1px dashed var(--faint);line-height:16px}.ln:hover{border-color:var(--acc);color:var(--acc)}
+.pop{position:absolute;left:24px;bottom:80px;background:var(--float);border:1px solid var(--line2);border-radius:12px;box-shadow:0 12px 34px #0009;padding:8px 8px 8px 14px;display:grid;gap:4px;width:270px}.pop div{display:flex;align-items:center}
+/* settings */
+.set{width:683px;max-width:100%;background:var(--page);border-radius:14px;padding:22px 24px 24px}.set h3{font-size:20px;margin:0 0 20px;color:var(--bright)}.set h4{font-size:13px;margin:0 0 9px 4px;color:var(--dim);font-weight:600}
+.card{background:var(--card);border-radius:12px;margin-bottom:26px}.f{display:flex;align-items:center;gap:12px;min-height:51px;margin-left:18px;padding:9px 14px 9px 0}.f+.f{border-top:1px solid var(--line)}.f>div{flex:1;color:var(--bright)}.f>div small{display:block;font-size:12.5px;color:var(--faint);line-height:17px}
+.rs{font-size:12.5px;color:var(--acc)}.old{opacity:.5}.sw{width:38px;height:22px;border-radius:11px;background:var(--acc);position:relative}.sw:after{content:"";position:absolute;right:2px;top:2px;width:18px;height:18px;border-radius:9px;background:#e3efeb}.val{height:32px;border-radius:8px;background:var(--ctl);padding:5px 12px;width:180px}
+/* the table's seats */
+.seats{display:flex;gap:54px;background:var(--page);border-radius:14px;padding:22px 34px;width:max-content;max-width:100%;flex-wrap:wrap}.seat{text-align:center;color:var(--dim);font-size:13px}.seat b{display:block;color:var(--bright);font-weight:600;font-size:14px;margin-top:6px}.seat i{display:block;font-style:normal;color:var(--faint);font-size:12px;margin-top:8px}.seat svg{margin:0 auto}
+#theme{padding:6px 12px;border-radius:8px;background:var(--ctl);color:var(--text)}
+</style>
+<body><main>
+<div class="row"><h1>P5-267 每家说几条、讨论多久</h1><span class="g"></span><button id="theme">看浅色</button></div>
+<p>数字都能点。开场窗口有三种摆法，选一种；选哪种，设置页和圆桌都一样。</p>
+<h2 class="s">一、开场窗口</h2><p>先填好设置里的数，改了只管这一场。</p>
+<div class="grid" id="opts"></div>
+<h2 class="s">二、设置 › Agents</h2><p>平时用的数存在这里。开场窗口每次先填这两个。变淡的是现在就有的。</p>
+<div id="set"></div>
+<h2 class="s">三、圆桌上还剩几条</h2><p>名字外面那圈小段，条数多了也数得清。画法不用改。</p>
+<div class="seats" id="seats"></div>
+</main>
+<script>
+const T='fill="currentColor" fill-opacity=".16"',L=(d,s=16)=>`<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
+const I={x:'<path d="M18 6 6 18M6 6l12 12"/>',plus:'<path d="M5 12h14M12 5v14"/>',minus:'<path d="M5 12h14"/>',down:'<path d="m6 9 6 6 6-6"/>',folder:`<path ${T} d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.7-.9L9.6 3.9A2 2 0 0 0 7.9 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>`,hive:`<path ${T} d="M8 2.8l4 2.3v4.6l-4 2.3-4-2.3V5.1z"/><path ${T} d="M16 2.8l4 2.3v4.6l-4 2.3-4-2.3V5.1z"/><path ${T} d="M12 9.7l4 2.3v4.6l-4 2.3-4-2.3V12z" transform="translate(0 2.3)"/>`};
+const K={claude:'<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M8 1.75V14.25M2.59 4.88L13.41 11.12M2.59 11.12L13.41 4.88"/></g>',codex:'<g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="1.3" y="1.3" width="13.4" height="13.4" rx="3.6"/><path d="M4.9 5.4L7.4 8L4.9 10.6M8.9 10.6H11.3"/></g>',agy:'<g fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 9L8 4.5L12.5 9M4 13.25H12"/></g>',canter:'<path fill="none" stroke="currentColor" stroke-width="3" d="M12.6 4.1H7.6a3.9 3.9 0 0 0 0 7.8h5" transform="rotate(-14 8 8)"/>'};
+const kind=(k,s=18)=>`<svg width="${s}" height="${s}" viewBox="0 0 16 16" style="color:var(--${k})">${K[k]}</svg>`;
+// Each option has its own numbers, so they can be played with side by side.
+const S={turns:4,min:20},O={a:{...S},b:{...S},c:{...S,open:false}},LIM={turns:[1,12,1],min:[5,60,5]};
+const st=(o,k)=>{const v=(o=='s'?S:O[o])[k],[lo,hi]=LIM[k],n=k=='min'?'minutes':'turns';return`<span class="st"><button aria-label="Fewer ${n}" data-s="${o},${k},-1" ${v<=lo?'disabled':''}>${L(I.minus,14)}</button><output>${v}${k=='min'?'<small>min</small>':''}</output><button aria-label="More ${n}" data-s="${o},${k},1" ${v>=hi?'disabled':''}>${L(I.plus,14)}</button></span>`};
+const turns=n=>`${n} turn${n==1?'':'s'}`;
+const NOTE='They’re asked not to change any files, but nothing stops them.';
+function dlg(mid,foot,pop=''){return`<div class="dlg"><div class="row" style="color:var(--bright)">${L(I.hive,20)}<h3>New swarm</h3><span class="g"></span><button class="ib" title="Close">${L(I.x)}</button></div>
+<div><span class="lb">What should they work out?</span><textarea aria-label="Topic">右侧栏的网页该跟着谁走</textarea></div>
+<div><span class="lb">Who takes part <span class="faint">· pick 2 to 4</span></span><div class="who">${['claude','codex','agy','canter'].map((k,i)=>`<span class="${i<3?'on':''}">${kind(k)}${k}</span>`).join('')}</div></div>
+<div><span class="lb">Folder they read from</span><div class="dir"><span class="dim">${L(I.folder)}</span>~/paddock<span class="g"></span><span class="dim">${L(I.down,15)}</span></div></div>
+${mid}<div class="foot"><p>${foot}</p><button class="pri">Start swarm</button></div>${pop}</div>`}
+const PRE=[['Quick',2,10],['Usual',0,0],['Long',8,40]];
+function draw(){
+ const a=dlg(`<div><span class="lb">How long they talk</span><div class="two"><div><span class="g">Turns each</span>${st('a','turns')}</div><div><span class="g">Discussion</span>${st('a','min')}</div></div></div>`,`A Lead (Claude Code) joins to run it, and wraps up when time is out. ${NOTE}`);
+ const b=O.b,p=PRE.map(([n,t,m])=>[n,t||S.turns,m||S.min]);
+ const bb=dlg(`<div><span class="lb">How long they talk</span><div class="pre">${p.map(([n,t,m])=>`<button data-p="${t},${m},${n}" aria-pressed="${(b.name||'Usual')==n}" class="${(b.name||'Usual')==n?'on':''}"><b>${n}</b><small class="num">${turns(t)} · ${m} min</small></button>`).join('')}</div></div>`,`A Lead (Claude Code) joins to run it, and wraps up when time is out. ${NOTE}`);
+ const c=O.c,cc=dlg('',`A Lead (Claude Code) joins to run it. Up to <button class="ln num" data-o>${turns(c.turns)}</button> each, about <button class="ln num" data-o>${c.min} minutes</button>. ${NOTE}`,c.open?`<div class="pop"><div><span class="g">Turns each</span>${st('c','turns')}</div><div><span class="g">Discussion</span>${st('c','min')}</div></div>`:'');
+ const cap=(t,d,r)=>`<div class="cap"><b>${t}</b>${r?'<i>建议选这个</i>':''}<span>${d}</span></div>`;
+ opts.innerHTML=`<section>${cap('甲　一行两个数','一直看得见，点一下就改，和设置页是同一种数字框。窗口高出一行。',1)}${a}</section><section>${cap('乙　三档','一眼就选好，不用想数字。要别的搭配只能去设置里改 Usual。')}${bb}</section><section>${cap('丙　藏在说明里','平时和现在一模一样，点带虚线的数字才弹出来改。省地方，但不容易发现能改。')}${cc}</section>`;
+ const row=(k,name,note,d)=>`<div class="f"><div>${name}<small>${note}</small></div>${S[k]!=d?`<button class="rs num" data-r="${k},${d}">Reset to ${d}</button>`:''}${st('s',k)}</div>`;
+ document.getElementById('set').innerHTML=`<div class="set"><h3>Agents</h3><h4 class="old">corral</h4><div class="card old"><div class="f"><div>corral command<small>--corral overrides it for one run</small></div><span class="val">corral</span></div><div class="f"><div>Keep this Mac awake while agents work<small>The display can still turn off, and closing the lid still sleeps.</small></div><span class="sw"></span></div></div><h4>Swarm</h4><div class="card" style="margin:0">${row('turns','Turns each','How often each agent may speak, the first round included.',4)}${row('min','Discussion','Then the Lead wraps up, in 12 minutes at most.',20)}</div></div>`;
+ seats.innerHTML=[['claude',4,2],['codex',8,5],['agy',12,7],['canter',12,1]].map(([k,all,left])=>{const part=360/all,gap=Math.min(part/3,17);let s='';for(let i=0;i<all;i++){const f=-90+part*i+gap/2,t=f+part-gap,P=d=>[36+33*Math.cos(d*Math.PI/180),36+33*Math.sin(d*Math.PI/180)].map(n=>n.toFixed(2));s+=`<path d="M${P(f)}A33 33 0 0 1 ${P(t)}" stroke="var(--${i<left?'left':'used'})" stroke-width="3.2" stroke-linecap="round" fill="none"/>`}
+ return`<div class="seat"><svg width="72" height="72" viewBox="0 0 72 72"><circle cx="36" cy="36" r="27" fill="var(--seat)"/>${s}<svg x="25" y="25" width="22" height="22" viewBox="0 0 16 16" style="color:var(--${k})">${K[k]}</svg></svg><b>${k}</b>${left} left<i>一共 ${all} 条</i></div>`}).join('')}
+document.onclick=e=>{const q=s=>e.target.closest(s);let t;
+ if(t=q('[data-s]')){const[o,k,d]=t.dataset.s.split(','),[lo,hi,by]=LIM[k],x=o=='s'?S:O[o],old=x[k];x[k]=Math.min(hi,Math.max(lo,x[k]+by*d));if(o=='s')for(const n of'ac')O[n][k]=S[k]}
+ else if(t=q('[data-r]')){const[k,d]=t.dataset.r.split(',');S[k]=+d;for(const n of'ac')O[n][k]=+d}
+ else if(t=q('[data-p]'))O.b.name=t.dataset.p.split(',')[2];
+ else if(q('[data-o]'))O.c.open=!O.c.open;
+ else if(t=q('#theme')){t.textContent=document.body.classList.toggle('light')?'看深色':'看浅色';return}
+ else if(O.c.open&&!q('.pop'))O.c.open=false;else return;
+ const key=t&&t.dataset.s;draw();if(key)document.querySelector(`[data-s="${key}"]`)?.focus({preventScroll:true})};
+if(location.hash.includes('light'))theme.click();if(location.hash.includes('pop'))O.c.open=true;
+draw();
+</script>
+</body></html>
