@@ -73,9 +73,19 @@ impl Paper {
         format!("From swarm {}, “{}”{draft}:", self.id, self.topic)
     }
 
-    /// All that goes: the lead, the whole paper as it is, and the note, or without one [`WAIT`].
+    /// Where the rest of it is: what was said does not go (P5-272).
+    fn more(&self) -> String {
+        format!(
+            "To read the whole discussion, run: ranch swarm show {}",
+            self.id
+        )
+    }
+
+    /// All that goes: the lead, the whole paper as it is, how to read the discussion, and the
+    /// note, or without one [`WAIT`].
     pub fn message(&self, note: &str) -> String {
-        format!("{}\n\n{}\n\n{}", self.lead(), self.text, last(note))
+        let (lead, more) = (self.lead(), self.more());
+        format!("{lead}\n\n{}\n\n{more}\n\n{}", self.text, last(note))
     }
 
     /// How the paper begins, its headings left out.
@@ -540,6 +550,7 @@ impl SendSwarmView {
             )
             .child(line(3).child(self.paper.lead()))
             .child(line(2).text_color(ink.dim).child(self.paper.glimpse()))
+            .child(line(2).child(self.paper.more()))
             .child(line(4).child(last(self.note(cx)).to_owned()))
     }
 }
@@ -732,22 +743,25 @@ mod tests {
     #[test]
     fn what_goes_is_the_swarm_then_the_whole_paper_then_the_note() {
         let whole = "## Answer\n\n-- by pane `x`\n";
+        let more = "To read the whole discussion, run: ranch swarm show 261231-1";
         let done = paper(Some(whole), Some("old")).unwrap();
         assert_eq!(
             done.message(" \n"),
-            format!("From swarm 261231-1, “Which pane?”:\n\n{whole}\n\n{WAIT}")
+            format!("From swarm 261231-1, “Which pane?”:\n\n{whole}\n\n{more}\n\n{WAIT}")
         );
         assert_eq!(
             done.message("-n do it\n  so "),
-            format!("From swarm 261231-1, “Which pane?”:\n\n{whole}\n\n-n do it\n  so ")
+            format!("From swarm 261231-1, “Which pane?”:\n\n{whole}\n\n{more}\n\n-n do it\n  so ")
         );
         // An empty conclusion is none.
         for conclusion in [None, Some("  \n")] {
             let draft = paper(conclusion, Some("By pane?")).unwrap();
             assert_eq!(
                 draft.message("Go on"),
-                "From swarm 261231-1, “Which pane?”. This is a draft, it was never finished:\n\n\
-                 By pane?\n\nGo on"
+                format!(
+                    "From swarm 261231-1, “Which pane?”. This is a draft, it was never \
+                     finished:\n\nBy pane?\n\n{more}\n\nGo on"
+                )
             );
         }
         assert_eq!(paper(None, None), None);

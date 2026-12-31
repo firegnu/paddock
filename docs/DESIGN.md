@@ -1340,6 +1340,6 @@ paddock 与 Saddle 在代码上完全分开：用到的 Saddle 代码迁入 padd
 - **swarm 谈完以后（P5-268，样稿同 P5-270 那份的第三排）**：结论能直接交给 agent，也能就地解散。
   - 圆桌下面固定一条，谈完才有，看圆桌、留言板还是结论都在：左边写现在怎样，右边是 `Close swarm` 和 `Send to…`。右上角只剩讨论中的 `Stop`，留言板底下谈完后不再有话。窄得放不下时按钮折到第二行。
   - `Send to…`（`swarm_send_view.rs`）从那一条往上弹，不变暗。列本机在跑的 agent，这一场自己的不列，正在干活的标 `working`。默认选中这一场目录所在仓库的主控，worktree 里开的场按 Git 自己的文件找到主仓库；没有主控、或有好几个时不预选。选的人没了就写明，不换成别人。
-  - 送出去的依次是 `From swarm <场号>, “<题目>”:`、整篇结论原文、用户的话；没写话时末尾是 `Just read it for now. I’ll tell you what to do next.`。只有初稿时按钮是 `Send draft to…`，开头写明是没谈完的初稿；都没有时没有这个按钮。用公开的 `corral send`，整段作为一个参数传，不经 shell。终端选中文字的 `Send to…`（P5-148c）没有动：它总是预选第一个，这里不能。
+  - 送出去的依次是 `From swarm <场号>, “<题目>”:`、整篇结论原文、一行怎么查完整讨论（`To read the whole discussion, run: ranch swarm show <场号>`，P5-272：留言不送，结论里却常写“见 #7”）、用户的话；没写话时末尾是 `Just read it for now. I’ll tell you what to do next.`。只有初稿时按钮是 `Send draft to…`，开头写明是没谈完的初稿；都没有时没有这个按钮。用公开的 `corral send`，整段作为一个参数传，不经 shell。终端选中文字的 `Send to…`（P5-148c）没有动：它总是预选第一个，这里不能。
   - 没送成时写原因，选的人和写的话留到送成为止，关掉面板再打开也在（paddock 退出就没了）。送到后那一条写送给谁、几点，还能再送给别人；解散以后照样能送。只是送到：不改任务文件，不派活，不解散。
   - 解散都要再确认一次，写明关掉几个 agent、留下什么。左侧栏谈完的那一行，鼠标移上去时间换成 `×`，在那一行里确认，不打开圆桌。没全关掉时，圆桌和那一行都写是哪几个，能再点。解散后圆桌还开着，写 `Closed. You can find it again in Past Swarms.`；从往期打开的写 `You can still read everything here.`。
