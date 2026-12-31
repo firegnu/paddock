@@ -415,6 +415,12 @@ impl SwarmView {
         }
     }
 
+    /// Opening from the Inbox leaves the board for the result, or the table without one.
+    pub fn default_page(&mut self, cx: &mut Context<Self>) {
+        self.page = None;
+        cx.notify();
+    }
+
     fn turn(&mut self, page: Page, cx: &mut Context<Self>) {
         self.page = Some(page);
         cx.notify();

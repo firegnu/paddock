@@ -1520,9 +1520,9 @@ impl KanbanView {
     }
 
     /// Something only to be read, for the Inbox.
-    fn loop_note(&mut self, repo: &Path, name: &str, text: String) {
+    pub(crate) fn loop_note(&mut self, repo: &Path, name: &str, text: String) {
         let notice = inbox::Notice {
-            repo: repo.to_path_buf(),
+            repo: inbox::Target::Loop(repo.to_path_buf()),
             name: name.to_owned(),
             text,
             needs: false,
@@ -1788,7 +1788,7 @@ impl KanbanView {
             .iter()
             .filter(|(_, (_, stand, _))| stand.needs_you())
             .map(|(repo, (name, stand, next))| inbox::Notice {
-                repo: repo.clone(),
+                repo: inbox::Target::Loop(repo.clone()),
                 name: name.clone(),
                 text: stand.words(*next, &Timing::DEFAULT),
                 needs: true,

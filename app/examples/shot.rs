@@ -51,7 +51,7 @@ use std::{
 const HELP: &str = "shot --out FILE.png [--layer none|overview|menubar|kanban|inbox|settings|look] [--look FOLDER] [--light] [--theme NAME] [--pane AGENT] \
 [--asks command|long|wide|question|questions|nothing] [--limits plenty|low|used-up|old|unknown|missing] [--mouse X,Y] \
 [--chat idle|working|asking|approval|unsupported|typing|merged|long] \
-[--swarm new|refused|first|talk|stuck|review|done|unclosed|draft|nothing|lost|unknown|past|past-only|HOW-MANY] \
+[--swarm new|refused|first|talk|stuck|starting|review|done|unclosed|draft|nothing|lost|unknown|past|past-only|HOW-MANY] \
 [--quiet HOURS] [--hour 17:30] [--at SECONDS] [--private new|tasks] \
 [--size WIDTHxHEIGHT] [--ui-size PX] [--sidebar WIDTH] [--workspaces] [--icons FOLDER] [--do 'STEP']...
 --workspaces adds more repositories and agents, in workspaces and in none.
@@ -62,6 +62,7 @@ pictures with them stay out of the repository.
 --swarm past has one open in the sidebar after others that are closed, for Past Swarms…; past-only has
 the closed ones alone, and new has none.
 --swarm unclosed is done, and the first Close swarm leaves two of its agents.
+--swarm starting has one agent waiting at startup. With --layer inbox the table stays in the background.
 --quiet leaves no agents: --layer overview is then a picture, of --hour, --at so long after it began.
 --private new is a repository with no tasks, not asked yet who they are for; its controller works a
 few seconds on what it is sent, then says it is done. --private tasks has some in every group.
@@ -1080,7 +1081,11 @@ fn layout(stage: &Stage, ask: &Ask) -> Layout {
     tabs.extend(table);
     Layout {
         version: 1,
-        active_tab: tabs.len() - 1,
+        active_tab: if ask.layer == Layer::Inbox {
+            0
+        } else {
+            tabs.len() - 1
+        },
         tabs,
         swarms,
         sidebar_collapsed: false,
