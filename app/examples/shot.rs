@@ -51,16 +51,18 @@ use std::{
 const HELP: &str = "shot --out FILE.png [--layer none|overview|menubar|kanban|inbox|settings|look] [--look FOLDER] [--light] [--theme NAME] [--pane AGENT] \
 [--asks command|long|wide|question|questions|nothing] [--limits plenty|low|used-up|old|unknown|missing] [--mouse X,Y] \
 [--chat idle|working|asking|approval|unsupported|typing|merged|long] \
-[--swarm new|refused|first|talk|stuck|starting|review|done|unclosed|draft|nothing|lost|unknown|past|past-only|HOW-MANY] \
+[--swarm new|refused|first|talk|stuck|starting|review|done|unclosed|draft|nothing|lost|unknown|past|past-only|tasks|HOW-MANY] \
 [--quiet HOURS] [--hour 17:30] [--at SECONDS] [--private new|tasks] \
-[--size WIDTHxHEIGHT] [--ui-size PX] [--sidebar WIDTH] [--workspaces] [--icons FOLDER] [--do 'STEP']...
+[--size WIDTHxHEIGHT] [--ui-size PX] [--sidebar WIDTH] [--right WIDTH] [--workspaces] [--icons FOLDER] [--do 'STEP']...
 --workspaces adds more repositories and agents, in workspaces and in none.
+--right is how wide the right sidebar is: from 680 the board has its columns side by side.
 --theme is any theme by its name in the settings, not Lagoon; --light is Lagoon Light.
 --pane has that agent in the pane, such as paddock/main, not a shell.
 --icons draws the kinds' icons from a folder such as ~/.config/paddock/icons, not the silhouettes;
 pictures with them stay out of the repository.
 --swarm past has one open in the sidebar after others that are closed, for Past Swarms…; past-only has
 the closed ones alone, and new has none.
+--swarm tasks has swarms on the board's tasks, each standing another way, for --layer kanban.
 --swarm unclosed is done, and the first Close swarm leaves two of its agents.
 --swarm starting has one agent waiting at startup. With --layer inbox the table stays in the background.
 --quiet leaves no agents: --layer overview is then a picture, of --hour, --at so long after it began.
@@ -156,6 +158,8 @@ struct Ask {
     ui_size: Option<f32>,
     /// The sidebar's width, from the config file.
     sidebar: Option<f32>,
+    /// The right sidebar's.
+    right: Option<f32>,
     /// More repositories and agents, in workspaces and in none (P5-227).
     workspaces: bool,
     /// The folder with the kinds' original icons (P5-244).
@@ -189,6 +193,7 @@ fn ask(mut args: impl Iterator<Item = String>) -> Result<Ask> {
         size: (1440.0, 900.0),
         ui_size: None,
         sidebar: None,
+        right: None,
         workspaces: false,
         icons: None,
         chat: None,
@@ -227,6 +232,7 @@ fn ask(mut args: impl Iterator<Item = String>) -> Result<Ask> {
             }
             "--ui-size" => ask.ui_size = Some(value()?.parse()?),
             "--sidebar" => ask.sidebar = Some(value()?.parse()?),
+            "--right" => ask.right = Some(value()?.parse()?),
             "--workspaces" => ask.workspaces = true,
             "--icons" => ask.icons = Some(value()?.into()),
             "--pane" => ask.pane = Some(value()?),
@@ -1092,6 +1098,9 @@ fn layout(stage: &Stage, ask: &Ask) -> Layout {
         right_sidebar: right_panel::Saved {
             open: ask.layer == Layer::Kanban,
             tab: Tab::Kanban,
+            width: ask
+                .right
+                .unwrap_or_else(|| right_panel::Saved::default().width),
             ..Default::default()
         },
         activity_folded: false,

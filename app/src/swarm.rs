@@ -166,10 +166,15 @@ pub struct Swarm {
     pub id: String,
     pub topic: String,
     pub cwd: String,
+    /// The task it is on, when it was started on one (P5-266).
+    pub task: Option<String>,
     pub phase: String,
     pub end_reason: Option<String>,
     /// `running`, `lost` or `exited`.
     pub postman: String,
+    /// In Unix seconds.
+    pub started_at: f64,
+    pub ended_at: Option<f64>,
     /// Seconds gone by, those the Mac slept left out.
     pub elapsed: f64,
     pub minutes: f64,
@@ -475,6 +480,44 @@ impl Swarm {
     pub fn takes_words(&self) -> bool {
         self.live() && !self.lost() && self.phase != "revising"
     }
+
+    /// As its task's card shows it; none without a task. Unlike [`Listed::talk`] it knows of an
+    /// agent that waits for the user.
+    pub fn talk(&self) -> Option<Talk> {
+        let mut talk = Listed {
+            id: self.id.clone(),
+            phase: self.phase.clone(),
+            cwd: Some(self.cwd.clone()),
+            task: self.task.clone(),
+            end_reason: self.end_reason.clone(),
+            postman: self.postman.clone(),
+            started_at: self.started_at,
+            ended_at: self.ended_at,
+            has_conclusion: self.concluded(),
+            ..Listed::default()
+        }
+        .talk()?;
+        if let ([first, ..], false) = (self.stuck().as_slice(), self.lost()) {
+            (talk.words, talk.tone) = (format!("{} needs you", first.name()), Tone::Wait);
+        }
+        Some(talk)
+    }
+}
+
+/// A discussion of a task, as the task's card on the board shows it (P5-266).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Talk {
+    pub id: String,
+    pub task: String,
+    pub cwd: String,
+    pub started_at: f64,
+    /// How it stands.
+    pub words: String,
+    pub tone: Tone,
+    /// Neither ended nor closed.
+    pub live: bool,
+    /// What its time is counted from: when it was started, or ended once it has.
+    pub since: f64,
 }
 
 /// `ls`' line for a swarm, as far as paddock goes by it.
@@ -486,6 +529,8 @@ pub struct Listed {
     pub phase: String,
     /// None where ranch did not keep it.
     pub cwd: Option<String>,
+    /// The task it is on, when it was started on one (P5-266).
+    pub task: Option<String>,
     pub end_reason: Option<String>,
     pub postman: String,
     /// In Unix seconds.
@@ -520,6 +565,33 @@ impl Listed {
             None => "Closed",
         };
         (words, tone)
+    }
+
+    /// As its task's card shows it; none without a task, or where it is not known which
+    /// repository's.
+    pub fn talk(&self) -> Option<Talk> {
+        let (task, cwd) = (self.task.clone()?, self.cwd.clone()?);
+        let closed = self.phase == "closed";
+        let live = !closed && self.phase != "ended";
+        let (words, tone) = match self.has_conclusion {
+            _ if live && self.postman == "lost" => ("Not running", Tone::Bad),
+            _ if live => ("Discussing", Tone::Work),
+            true => ("Conclusion ready", Tone::Good),
+            false if closed => (self.end().0, Tone::Plain),
+            false => ("No conclusion", Tone::Plain),
+        };
+        let words = words.to_owned();
+        let ended = self.ended_at.filter(|_| !live);
+        Some(Talk {
+            id: self.id.clone(),
+            task,
+            cwd,
+            started_at: self.started_at,
+            words,
+            tone,
+            live,
+            since: ended.unwrap_or(self.started_at),
+        })
     }
 
     /// Its minutes by the clock, up to `now` while it goes on; at least one.
@@ -831,6 +903,16 @@ impl Drop for Topic {
 /// Opens the agents and starts them on the topic; back once all are there. The topic goes in a
 /// file: as an argument ranch would take one that begins with `-` for an option.
 pub fn start(program: &str, start: &Start, cancel: &AtomicBool) -> Result<Swarm, Refusal> {
+    start_on(program, start, None, cancel)
+}
+
+/// As [`start`], on the task `task` if there is one: ranch keeps it with the swarm (P5-266).
+pub fn start_on(
+    program: &str,
+    start: &Start,
+    task: Option<&str>,
+    cancel: &AtomicBool,
+) -> Result<Swarm, Refusal> {
     let topic = Topic::new(&start.topic).map_err(|error| Refusal {
         message: format!("The topic could not be passed on: {error}"),
         ..Refusal::default()
@@ -839,7 +921,7 @@ pub fn start(program: &str, start: &Start, cancel: &AtomicBool) -> Result<Swarm,
     let with = start.with.join(",");
     let turns = start.limits.turns.to_string();
     let minutes = start.limits.minutes.to_string();
-    let args = [
+    let mut args = vec![
         "start",
         "--file",
         &file,
@@ -852,6 +934,7 @@ pub fn start(program: &str, start: &Start, cancel: &AtomicBool) -> Result<Swarm,
         "--minutes",
         &minutes,
     ];
+    args.extend(task.into_iter().flat_map(|task| ["--task", task]));
     call(program, &args, OPENING, cancel)
 }
 
@@ -980,6 +1063,63 @@ exit {exit}
         // Until now while it goes on.
         assert_eq!((lines[0].took(1600.0), lines[4].took(9e9)), (10, 6));
         assert_eq!(lines[0].took(1001.0), 1);
+    }
+
+    #[test]
+    fn a_tasks_card_says_how_its_swarm_stands() {
+        let on = |more: Value| {
+            let mut line = json!({"id": "a-1", "task": "P1-1", "cwd": "/demo",
+                "phase": "closed", "started_at": 1000.0, "ended_at": 1370.0});
+            for (key, value) in more.as_object().unwrap() {
+                line[key] = value.clone();
+            }
+            let line: Listed = serde_json::from_value(line).unwrap();
+            line.talk()
+        };
+        let says = |more| {
+            let talk = on(more).unwrap();
+            (talk.words, talk.tone, talk.live, talk.since)
+        };
+        let live = json!({"phase": "voting", "postman": "running", "ended_at": null});
+        assert_eq!(says(live), ("Discussing".into(), Tone::Work, true, 1000.0));
+        let lost = json!({"phase": "discussing", "postman": "lost", "ended_at": null});
+        assert_eq!(says(lost), ("Not running".into(), Tone::Bad, true, 1000.0));
+        for phase in ["ended", "closed"] {
+            let done = json!({"phase": phase, "has_conclusion": true, "end_reason": "done"});
+            assert_eq!(
+                says(done),
+                ("Conclusion ready".into(), Tone::Good, false, 1370.0)
+            );
+        }
+        let none = json!({"phase": "ended", "end_reason": "timeout"});
+        assert_eq!(says(none).0, "No conclusion");
+        for (reason, words) in [
+            ("timeout", "Ran out of time"),
+            ("stopped", "Stopped"),
+            ("failed", "Couldn’t go on"),
+            ("eclipse", "eclipse"),
+        ] {
+            let (said, tone, ..) = says(json!({"end_reason": reason}));
+            assert_eq!((said.as_str(), tone), (words, Tone::Plain));
+        }
+        // On none, or nobody knows which repository's.
+        assert_eq!(on(json!({"task": null})), None);
+        assert_eq!(on(json!({"cwd": null})), None);
+
+        // Followed, it is known who waits for the user; not once the postman is lost or it is over.
+        let mut swarm = sample();
+        swarm.task = Some("P1-1".into());
+        swarm.postman = "running".into();
+        swarm.phase = "discussing".into();
+        swarm.members[0].state = "needs_you".into();
+        let name = swarm.members[0].name().to_owned();
+        let talk = swarm.talk().unwrap();
+        assert_eq!(
+            (talk.words, talk.tone),
+            (format!("{name} needs you"), Tone::Wait)
+        );
+        swarm.postman = "lost".into();
+        assert_eq!(swarm.talk().unwrap().words, "Not running");
     }
 
     #[test]

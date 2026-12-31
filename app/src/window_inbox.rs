@@ -226,13 +226,21 @@ impl PaddockWindow {
             }
             inbox::Target::Loop(repo) => repo.clone(),
         };
-        self.right.open = true;
-        self.right.tab = RightTab::Kanban;
-        self.save_layout(cx);
+        self.show_board(window, cx);
         self.kanban.update(cx, |kanban, cx| {
             kanban.read_notice(&notice);
             kanban.show_repo(repo, cx);
         });
+    }
+
+    /// This Mac's board, in the right sidebar.
+    pub(super) fn show_board(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.seats.here() != local_only::THIS_MAC {
+            self.switch(local_only::THIS_MAC, window, cx);
+        }
+        self.right.open = true;
+        self.right.tab = RightTab::Kanban;
+        self.save_layout(cx);
         cx.notify();
     }
 

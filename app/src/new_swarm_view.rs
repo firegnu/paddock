@@ -3,25 +3,28 @@
 //! background, which takes a while: the dialog can be closed meanwhile, and the table opens once
 //! they are there. One that could not be started keeps everything typed and chosen, with ranch's
 //! reason. How often each may speak and how long they talk are Settings' own, to be changed for this
-//! one only (P5-267).
+//! one only (P5-267). Opened from a card on the board it is on that task (P5-266): the topic and
+//! the folder filled in, the task's id beside its title for as long as the folder is in the task's
+//! repository.
 use crate::{
-    card,
+    activity, card,
     fonts::UiFont,
     footer_icon::{self, Icon},
     kind_icon, menu,
     new_agent_view::hold_main_window,
     popover,
+    right_panel::Tip,
     swarm::{self, Limits, Start},
     text_input::{self, Changed, TextInput},
     theme::Theme,
     view::hsla,
 };
 use gpui::{
-    App, BoxShadow, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, Focusable,
+    App, BoxShadow, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, Font,
     FontWeight, Hsla, MouseButton, MouseDownEvent, PathPromptOptions, Render, ScrollHandle,
     SharedString, Stateful, Subscription, Window, div, point, prelude::*, px,
 };
-use std::{ops::RangeInclusive, rc::Rc, sync::atomic::AtomicBool};
+use std::{ops::RangeInclusive, path::PathBuf, rc::Rc, sync::atomic::AtomicBool};
 
 /// The key context of the dialog: ⌘↩ starts, Esc closes.
 pub const CONTEXT: &str = "PaddockNewSwarm";
@@ -50,8 +53,35 @@ pub enum NewSwarmEvent {
     Close,
 }
 
+/// The task on the board a swarm is to discuss (P5-266).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Task {
+    pub id: String,
+    pub title: String,
+    /// Its repository's main worktree.
+    pub repo: PathBuf,
+    /// Its task file, as those who read from the repository find it.
+    pub file: String,
+}
+
+impl Task {
+    /// What is asked about it, until the user writes something else.
+    fn topic(&self) -> String {
+        let Task {
+            id, title, file, ..
+        } = self;
+        format!("{id} {title}\n先读 {file}。这件活该怎么做？列出可行的做法和各自的代价，推荐一种。")
+    }
+}
+
 pub struct NewSwarmView {
     theme: Rc<Theme>,
+    /// The code font, for the task's id.
+    mono: Font,
+    /// The task it was opened on, and whether the folder is in its repository: elsewhere the swarm
+    /// is on no task.
+    task: Option<Task>,
+    inside: bool,
     topic: Entity<TextInput>,
     scroll: ScrollHandle,
     with: Vec<&'static str>,
@@ -138,9 +168,17 @@ impl Limit {
 }
 
 impl NewSwarmView {
-    pub fn new(theme: Rc<Theme>, cwd: String, limits: Limits, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        theme: Rc<Theme>,
+        mono: Font,
+        task: Option<Task>,
+        cwd: String,
+        limits: Limits,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let colors = colors(&theme);
-        let topic = cx.new(|cx| TextInput::new("", "", colors, cx).wrapping(true));
+        let words = task.as_ref().map(Task::topic).unwrap_or_default();
+        let topic = cx.new(|cx| TextInput::new(words, "", colors, cx).wrapping(true));
         let typing = cx.subscribe(&topic, |this, topic, _: &Changed, cx| {
             if topic.read(cx).at_end() {
                 this.scroll.scroll_to_bottom();
@@ -150,6 +188,9 @@ impl NewSwarmView {
         });
         NewSwarmView {
             theme,
+            mono,
+            task,
+            inside: true,
             topic,
             scroll: ScrollHandle::new(),
             with: swarm::KINDS[..3].to_vec(),
@@ -169,7 +210,8 @@ impl NewSwarmView {
         self.rise = rise;
     }
 
-    pub fn set_theme(&mut self, theme: Rc<Theme>, cx: &mut Context<Self>) {
+    pub fn restyle(&mut self, theme: Rc<Theme>, mono: Font, cx: &mut Context<Self>) {
+        self.mono = mono;
         let colors = colors(&theme);
         self.topic
             .update(cx, |topic, cx| topic.set_colors(colors, cx));
@@ -182,11 +224,38 @@ impl NewSwarmView {
         self.started
     }
 
+    /// Whether it was opened on `task`'s card.
+    pub fn of_card(&self, task: &Task) -> bool {
+        let own = self.task.as_ref();
+        own.is_some_and(|own| (&own.repo, &own.file) == (&task.repo, &task.file))
+    }
+
+    /// Opened again on its card, whose title may be another by now: a topic not changed here has
+    /// the new one.
+    pub fn retitle(&mut self, task: Task, cx: &mut Context<Self>) {
+        let was = self.task.as_ref().map(Task::topic);
+        if !self.starting && was.as_deref() == Some(self.topic.read(cx).text()) {
+            let words = task.topic();
+            self.topic.update(cx, |topic, cx| topic.set_text(words, cx));
+        }
+        self.task = Some(task);
+    }
+
+    #[cfg(test)]
+    pub fn filled(&self, cx: &App) -> (String, String) {
+        (self.topic.read(cx).text().to_owned(), self.cwd.clone())
+    }
+
+    /// The task the swarm would be on.
+    fn on_task(&self) -> Option<&Task> {
+        self.task.as_ref().filter(|_| self.inside)
+    }
+
     /// Opened again: the folder of the pane active now and what Settings has now, unless it holds
-    /// something already; numbers not changed here follow Settings even then.
+    /// something already, or is on a task; numbers not changed here follow Settings even then.
     pub fn reopen(&mut self, cwd: String, usual: Limits, cx: &mut Context<Self>) {
         if !self.starting {
-            let empty = self.topic.read(cx).text().is_empty();
+            let empty = self.task.is_none() && self.topic.read(cx).text().is_empty();
             if empty {
                 self.cwd = cwd;
             }
@@ -221,12 +290,17 @@ impl NewSwarmView {
             cwd: self.cwd.clone(),
             limits: self.limits,
         };
+        let on = self.on_task().map(|task| task.id.clone());
+        let noted = on.is_some();
         let task = cx.background_spawn(async move {
-            swarm::start(swarm::PROGRAM, &start, &AtomicBool::new(false))
+            let never = AtomicBool::new(false);
+            swarm::start_on(swarm::PROGRAM, &start, on.as_deref(), &never)
         });
-        cx.spawn(async move |this, cx| {
+        // Kept until it is known how it went: another card's dialog may have taken its place.
+        let this = cx.entity();
+        cx.spawn(async move |_, cx| {
             let result = task.await;
-            let _ = this.update(cx, |this, cx| {
+            this.update(cx, |this, cx| {
                 this.starting = false;
                 match result {
                     Ok(swarm) => {
@@ -235,6 +309,11 @@ impl NewSwarmView {
                     }
                     Err(refusal) => {
                         let why = match refusal.no_swarm() {
+                            // It may only not know `--task` yet.
+                            true if noted => {
+                                "This ranch can’t start a swarm on a task yet. Install a newer ranch."
+                                    .to_owned()
+                            }
                             true => "This ranch has no swarm command yet. Install a newer ranch."
                                 .to_owned(),
                             false => refusal.message,
@@ -244,7 +323,7 @@ impl NewSwarmView {
                     }
                 }
                 cx.notify();
-            });
+            })
         })
         .detach();
     }
@@ -270,6 +349,7 @@ impl NewSwarmView {
 
     /// The system's folder chooser.
     fn browse(&mut self, cx: &mut Context<Self>) {
+        let repo = self.task.as_ref().map(|task| task.repo.clone());
         let paths = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
@@ -280,8 +360,19 @@ impl NewSwarmView {
             if let Ok(Ok(Some(paths))) = paths.await
                 && let Some(path) = paths.into_iter().next()
             {
+                let cwd = path.display().to_string();
+                let inside = match repo {
+                    Some(repo) => {
+                        let dir = cwd.clone();
+                        let main = cx.background_spawn(async move {
+                            activity::main_repository("git", &dir, &AtomicBool::new(false))
+                        });
+                        main.await == Some(repo)
+                    }
+                    None => true,
+                };
                 let _ = this.update(cx, |this, cx| {
-                    (this.cwd, this.failure) = (path.display().to_string(), None);
+                    (this.cwd, this.inside, this.failure) = (cwd, inside, None);
                     cx.notify();
                 });
             }
@@ -405,6 +496,26 @@ impl NewSwarmView {
             .child(stepper)
     }
 
+    /// The task's id, beside the dialog's title.
+    fn chip(&self, task: &Task, ui: &UiFont) -> Stateful<Div> {
+        let accent = self.fg(|t| t.agents_accent);
+        let tip = Tip::new(task.title.clone(), &self.theme, ui);
+        div()
+            .id("new-swarm-task")
+            .debug_selector(|| "new-swarm-task".into())
+            .flex_shrink_0()
+            .px(ui.px(7.0))
+            .rounded(ui.px(6.0))
+            .bg(accent.opacity(0.13))
+            .font(self.mono.clone())
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_size(ui.px(12.0))
+            .line_height(ui.px(20.0))
+            .text_color(accent)
+            .tooltip(move |_, cx| cx.new(|_| tip.clone()).into())
+            .child(task.id.clone())
+    }
+
     /// Why it could not be started, as ranch says it.
     fn failure(&self, why: &str, ui: &UiFont) -> Div {
         let (text, red) = (self.fg(|t| t.agents_text), self.fg(|t| t.agents_red));
@@ -459,6 +570,7 @@ impl Render for NewSwarmView {
                     .text_color(bright)
                     .child("New swarm"),
             )
+            .children(self.on_task().map(|task| self.chip(task, &ui)))
             .child(div().flex_1())
             .child(
                 div()

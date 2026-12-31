@@ -509,6 +509,8 @@ const TO_TAG_END: f32 = 10.0;
 const TO_TAG_RIM: f32 = 0.14;
 const TO_TAG_ICON_REST: f32 = 0.5;
 const TO_TAG_INK: f32 = 0.8;
+/// After the name of a swarm's table, the task it is on (P5-266): the padding of its chip.
+const TASK_CHIP_X: f32 = 7.0;
 /// Another machine's mark before the name in its pane's header (P5-122): its height, the room at
 /// its ends, its dot and the room after it, its text's size and how much of its colour its ground
 /// takes. In the name tag, the machine after the name: the room at its ends, its corners and its
@@ -3018,6 +3020,9 @@ impl PaddockWindow {
                 self.sync_inbox(window, cx);
                 cx.notify();
             }
+            KanbanEvent::Shown => self.board_shown(window, cx),
+            KanbanEvent::Discuss(task) => self.discuss(task.clone(), window, cx),
+            KanbanEvent::Swarm(id) => self.show_swarm(id, window, cx),
             KanbanEvent::NewTask { repo, private } => {
                 self.open_new_task(repo.clone(), private.clone(), None, window, cx)
             }
@@ -4830,7 +4835,7 @@ impl PaddockWindow {
                 view.update(cx, |view, _| view.set_rise(rise));
                 view.into_any_element()
             }),
-            Popup::NewSwarm => self.swarms.dialog.clone().map(|view| {
+            Popup::NewSwarm => self.swarm_dialog().cloned().map(|view| {
                 view.update(cx, |view, _| view.set_rise(rise));
                 view.into_any_element()
             }),
@@ -6204,6 +6209,15 @@ impl PaddockWindow {
             Subject::Command(_) | Subject::Swarm { .. } | Subject::Empty => (name, None),
         };
         let machine = self.pane_machine(pane);
+        // The task a swarm is on (P5-266), and where it reads from.
+        let task = match &subject {
+            Subject::Swarm { id, .. } => self
+                .swarm(id)
+                .and_then(|swarm| Some((swarm.task.clone()?, swarm.cwd.clone()))),
+            _ => None,
+        };
+        let mono = mono_font(&self.template);
+        let ink = self.fg(|t| t.agents_accent);
         // The room the name and the icons leave in the panel as it was last drawn; until then,
         // the text as it is.
         let drawn = self.spots.borrow().get(&Spot::Pane(pane)).copied();
@@ -6220,9 +6234,18 @@ impl PaddockWindow {
                         + (2.0 * MACHINE_CHIP_X + MACHINE_DOT + MACHINE_DOT_GAP + PANE_HEADER_GAP)
                             * scale
                 });
+                let task = task.as_ref().map_or(0.0, |(task, _)| {
+                    let mono = UiFont {
+                        family: Some(mono.family.clone()),
+                        ..ui.clone()
+                    };
+                    ui_text_width(window, &mono, task, PANE_HEADER_TEXT, FontWeight::SEMIBOLD)
+                        + (2.0 * TASK_CHIP_X + PANE_HEADER_GAP) * scale
+                });
                 let room = f32::from(bounds.size.width)
                     - name_width
                     - chip
+                    - task
                     - if signal.bell > 0.0 {
                         (footer_icon::SIZE + PANE_HEADER_GAP) * scale
                     } else {
@@ -6401,6 +6424,28 @@ impl PaddockWindow {
                     .text_color(self.fg(|t| t.agents_text))
                     .child(grouped(name, self.fg(|t| t.agents_dimmer))),
             )
+            .children(task.map(|(task, cwd)| {
+                let tip = right_panel::Tip::new("Show on board", &self.theme, &ui);
+                div()
+                    .id(SharedString::from(format!("swarm-task-{pane}")))
+                    .debug_selector(|| "swarm-task".into())
+                    .flex_shrink_0()
+                    .px(ui.px(TASK_CHIP_X))
+                    .rounded(ui.px(6.0))
+                    .bg(ink.opacity(0.13))
+                    .whitespace_nowrap()
+                    .font(mono)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .line_height(ui.px(20.0))
+                    .text_color(ink)
+                    .cursor_pointer()
+                    .hover(move |chip| chip.bg(ink.opacity(0.22)))
+                    .tooltip(move |_, cx| cx.new(|_| tip.clone()).into())
+                    .child(task.clone())
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.show_card(task.clone(), cwd.clone(), window, cx)
+                    }))
+            }))
             .children(topic.map(|topic| faint(topic, self.fg(|t| t.agents_branch))))
             .children(dir.map(|dir| faint(dir, self.fg(|t| t.agents_dimmer))))
             .child(div().flex_1())
@@ -8145,6 +8190,7 @@ impl Render for PaddockWindow {
             corral: self.template.corral.clone(),
             looks: self.looks.ids(),
             queued_answers: self.looks.queued(),
+            talks: self.talks(),
         };
         let cairn = cairn_view::Frame {
             cwd: follow.as_ref().map(|f| f.cwd.clone()),

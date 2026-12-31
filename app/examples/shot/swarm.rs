@@ -35,6 +35,9 @@ pub enum Scene {
     /// `Done`, its table not open, after others that are closed; and those alone.
     Past,
     PastOnly,
+    /// `Stuck` on a task of the board's, its table not open, with one on each of three others: going
+    /// on, closed with a conclusion and closed without (P5-266).
+    Tasks,
     /// `Talk` with this many at the table beside the leader.
     Many(usize),
 }
@@ -57,6 +60,7 @@ impl Scene {
             "unknown" => Scene::Unknown,
             "past" => Scene::Past,
             "past-only" => Scene::PastOnly,
+            "tasks" => Scene::Tasks,
             many => match many.parse() {
                 Ok(count @ 2..=60) => Scene::Many(count),
                 _ => bail!("--swarm takes no {many}"),
@@ -68,7 +72,7 @@ impl Scene {
     pub fn there(self) -> bool {
         !matches!(
             self,
-            Scene::New | Scene::Refused | Scene::Past | Scene::PastOnly
+            Scene::New | Scene::Refused | Scene::Past | Scene::PastOnly | Scene::Tasks
         )
     }
 }
@@ -190,7 +194,7 @@ fn swarm(scene: Scene, cwd: &Path) -> (Value, usize) {
         Scene::First => ("first_round", 2, &["agy", "canter"], 66.0),
         Scene::Starting => ("first_round", 0, &["claude", "agy", "canter"], 80.0),
         Scene::Talk | Scene::Many(_) => ("discussing", 10, &["agy"], 322.0),
-        Scene::Stuck => ("discussing", 10, &[], 322.0),
+        Scene::Stuck | Scene::Tasks => ("discussing", 10, &[], 322.0),
         Scene::Review => ("reviewing", 15, &["claude", "agy"], 645.0),
         Scene::Done | Scene::Unclosed | Scene::Past | Scene::PastOnly => ("ended", 17, &[], 772.0),
         Scene::Draft => ("ended", 17, &[], 1310.0),
@@ -213,7 +217,7 @@ fn swarm(scene: Scene, cwd: &Path) -> (Value, usize) {
     let member = |n: usize, id: &str| {
         let spoke = SAID[..said.min(13)].iter().filter(|(who, ..)| *who == id);
         let (state, problem) = match (scene, id) {
-            (Scene::Stuck, "agy") => ("needs_you", Some("卡在确认框上")),
+            (Scene::Stuck | Scene::Tasks, "agy") => ("needs_you", Some("卡在确认框上")),
             (Scene::Starting, "codex") => ("needs_you", Some("还没启动好")),
             (Scene::Unknown, "codex") => ("splitting_work", None),
             _ if thinking.contains(&id) => ("thinking", None),
@@ -261,7 +265,8 @@ fn swarm(scene: Scene, cwd: &Path) -> (Value, usize) {
     } else {
         TOPIC
     };
-    let swarm = json!({"ok": true, "id": ID, "topic": topic, "cwd": cwd, "phase": phase,
+    let task = (scene == Scene::Tasks).then_some("P1-2");
+    let swarm = json!({"ok": true, "id": ID, "topic": topic, "cwd": cwd, "task": task, "phase": phase,
         "end_reason": reason, "postman": postman, "opened_by": "用户", "elapsed": elapsed,
         "minutes": 20, "turns": 4, "last_n": said, "draft": draft, "conclusion": conclusion,
         "members": members});
@@ -415,13 +420,102 @@ fn write_past(home: &Path, cwd: &Path, now: f64) -> Result<()> {
     Ok(())
 }
 
+/// The other swarms of [`Scene::Tasks`]: number, task, scene, phase, why it ended, and how many
+/// seconds ago it was started and ended.
+type On = (
+    &'static str,
+    &'static str,
+    Scene,
+    &'static str,
+    Option<&'static str>,
+    f64,
+    Option<f64>,
+);
+const ON_TASKS: [On; 3] = [
+    (
+        "261231-2",
+        "P1-1",
+        Scene::Talk,
+        "discussing",
+        None,
+        730.0,
+        None,
+    ),
+    (
+        "261230-3",
+        "P1-3",
+        Scene::Done,
+        "closed",
+        Some("done"),
+        8400.0,
+        Some(7500.0),
+    ),
+    (
+        "261230-2",
+        "P1-4",
+        Scene::Nothing,
+        "closed",
+        Some("timeout"),
+        90_000.0,
+        Some(88_000.0),
+    ),
+];
+
+/// Writes [`ON_TASKS`] into `home/swarm` as [`write_past`] does its own.
+fn write_on_tasks(home: &Path, cwd: &Path, now: f64) -> Result<()> {
+    let dir = home.join("swarm");
+    let mut lines = Vec::new();
+    for (id, task, scene, phase, reason, started, ended) in ON_TASKS {
+        let (mut swarm, said) = swarm(scene, cwd);
+        let (started, ended) = (now - started, ended.map(|ago| now - ago));
+        for (key, value) in [
+            ("id", json!(id)),
+            ("task", json!(task)),
+            ("phase", json!(phase)),
+            ("end_reason", json!(reason)),
+            ("started_at", json!(started)),
+            ("ended_at", json!(ended)),
+        ] {
+            swarm[key] = value;
+        }
+        for member in swarm["members"].as_array_mut().context("no members")? {
+            let name = member["agent"].as_str().unwrap_or_default();
+            member["agent"] = json!(name.replace(ID, id));
+        }
+        let done = !swarm["conclusion"].is_null();
+        lines.push(
+            json!({"id": id, "topic": TOPIC, "cwd": cwd, "task": task, "phase": phase,
+                "end_reason": reason, "postman": swarm["postman"], "started_at": started,
+                "ended_at": ended, "members": ["claude", "codex", "agy", "canter", LEAD],
+                "has_conclusion": done})
+            .to_string(),
+        );
+        let own = dir.join(id);
+        fs::create_dir_all(&own)?;
+        for (n, (from, at, text)) in SAID[..said].iter().enumerate() {
+            let role = match *from {
+                LEAD => "leader",
+                "用户" => "user",
+                _ => "member",
+            };
+            let message = json!({"n": n + 1, "from": from, "role": role, "at": started + at,
+                "text": text});
+            fs::write(own.join(format!("m-{}", n + 1)), message.to_string())?;
+        }
+        fs::write(own.join("head"), head(&swarm))?;
+    }
+    fs::write(dir.join("ls-past"), lines.join(","))?;
+    Ok(())
+}
+
 /// Writes what the run's `ranch` and `corral` answer with into `home/swarm`: `head`, a file for
 /// each message, and the agents, each as `corral status` has it.
 pub fn write(scene: Scene, home: &Path, cwd: &Path, now: f64) -> Result<()> {
     let dir = home.join("swarm");
     fs::create_dir_all(dir.join("status"))?;
-    let (swarm, said) = swarm(scene, cwd);
+    let (mut swarm, said) = swarm(scene, cwd);
     let elapsed = swarm["elapsed"].as_f64().unwrap_or(0.0);
+    swarm["started_at"] = json!(now - elapsed);
     fs::write(dir.join("head"), head(&swarm))?;
     // What `stop` and `close` make of it.
     let mut after = swarm.clone();
@@ -491,7 +585,15 @@ pub fn write(scene: Scene, home: &Path, cwd: &Path, now: f64) -> Result<()> {
         fs::write(dir.join("ls-open"), line.to_string())?;
         write_past(home, cwd, now)?;
     }
-    if scene.there() || scene == Scene::Past {
+    if scene == Scene::Tasks {
+        let line = json!({"id": ID, "topic": TOPIC, "cwd": cwd, "task": "P1-2",
+            "phase": "discussing", "end_reason": null, "postman": "running",
+            "started_at": now - elapsed, "ended_at": null,
+            "members": ["claude", "codex", "agy", "canter", LEAD], "has_conclusion": false});
+        fs::write(dir.join("ls-open"), line.to_string())?;
+        write_on_tasks(home, cwd, now)?;
+    }
+    if scene.there() || matches!(scene, Scene::Past | Scene::Tasks) {
         fs::write(dir.join("open"), "")?;
     }
     if scene == Scene::Unclosed {
@@ -543,6 +645,16 @@ start)
         echo '{"ok":false,"error":"agent_failed","message":"codex 没开起来：corral start 报 no_service。已关掉开好的 claude、agy，没有留下这一场"}'
         exit 1
     fi
+    # On a task it is kept with it, in all it says of itself.
+    while [ $# -gt 0 ]; do
+        if [ "$1" = --task ]; then
+            for head in head head-stop head-close; do
+                /usr/bin/sed 's/"task":null/"task":"'"$2"'"/; s/"started_at":[0-9.]*/"started_at":'"$(/bin/date +%s)"'/' "$dir/$head" > "$dir/new"
+                /bin/mv "$dir/new" "$dir/$head"
+            done
+        fi
+        shift
+    done
     : > "$dir/open"
     show 0 none ;;
 tell)
