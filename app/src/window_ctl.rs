@@ -419,6 +419,7 @@ impl PaddockWindow {
     ) {
         // Or in the chat of one of them.
         let had = self.chat_left(window, cx)
+            || self.swarm_left(window, cx)
             || gone.iter().any(|pane| {
                 self.panes
                     .get(pane)

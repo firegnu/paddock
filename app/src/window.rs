@@ -61,7 +61,7 @@ use objc2_app_kit::{NSView, NSWindow};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::{
     cell::{Cell, RefCell},
-    collections::HashMap,
+    collections::{BTreeMap, HashMap, HashSet},
     path::PathBuf,
     rc::Rc,
     sync::Arc,
@@ -166,6 +166,8 @@ enum Popup {
     NewAgent,
     /// The New Agent dialog for another machine over the dimmed window (P5-124).
     RemoteAgent,
+    /// The dialog that starts a swarm over the dimmed window (P5-265).
+    NewSwarm,
     /// A terminal's selection to send to an agent, from the selection's bar (P5-148c).
     Send,
     /// Every agent at a glance, over the whole window (P5-216).
@@ -819,6 +821,12 @@ pub enum Subject {
     },
     /// A program started with `-- PROGRAM ARG…`, as typed.
     Command(String),
+    /// A swarm's table (P5-265): its number, and what it works out and where it reads once known.
+    Swarm {
+        id: String,
+        topic: String,
+        cwd: Option<String>,
+    },
     Empty,
 }
 
@@ -875,6 +883,7 @@ pub fn tab_label(subject: &Subject, open: &[String]) -> (Option<String>, String)
             (None, format!("{} · {}", last_part(program), last_part(cwd)))
         }
         Subject::Command(command) => (None, command.clone()),
+        Subject::Swarm { topic, .. } => (None, topic.clone()),
         Subject::Empty => (None, "empty".into()),
     }
 }
@@ -968,6 +977,11 @@ pub fn pane_name(
             Some(short_dir(cwd, home)),
         ),
         Subject::Command(command) => ((None, command.clone()), None),
+        Subject::Swarm { id, cwd, .. } => {
+            let dir = cwd.as_deref().map(|cwd| short_dir(cwd, home));
+            let place = dir.map_or_else(|| id.clone(), |dir| format!("{id} · {dir}"));
+            ((None, "Swarm".into()), Some(place))
+        }
         Subject::Empty => ((None, "empty".into()), None),
     }
 }
@@ -1307,6 +1321,9 @@ pub struct PaddockWindow {
     asking: bool,
     /// Which agents' panes show their chat, and the chats (P5-230).
     chats: chat_part::Chats,
+    /// This Mac's swarms: what is known of each, their tables and the dialog that starts one
+    /// (P5-265).
+    swarms: swarm_part::Swarms,
     /// The Inbox: its list and reply box while it is open, and what was typed and sent in it.
     inbox: inbox_panel::Inbox,
     /// The new tab or split panel's field and selected row.
@@ -1441,6 +1458,8 @@ mod quota_part;
 mod send_panel;
 #[path = "window_signals.rs"]
 mod signals;
+#[path = "window_swarm.rs"]
+mod swarm_part;
 
 impl PaddockWindow {
     pub fn new(
@@ -1568,6 +1587,7 @@ impl PaddockWindow {
             open_files_with: config.open_files_with.clone(),
             asking: false,
             chats: chat_part::Chats::of(saved.as_ref()),
+            swarms: swarm_part::Swarms::default(),
             inbox: inbox_panel::Inbox::default(),
             chooser: Chooser::default(),
             send: None,
@@ -1736,6 +1756,7 @@ impl PaddockWindow {
         // The Inbox follows the agents as they are read; with other machines, the switcher and the
         // bell too, drawn again only when what they say changed.
         cx.observe_in(sidebar, window, |this, _, window, cx| {
+            this.follow_swarms(window, cx);
             this.sync_inbox(window, cx);
             this.tell_menubar(cx);
             if this.popup == Some(Popup::Overview) {
@@ -2321,6 +2342,7 @@ impl PaddockWindow {
                 Step::Show(seat) => self.switch(seat, window, cx),
                 Step::Then(Only::NewShell) => self.new_shell(window, cx),
                 Step::Then(Only::NewWorkspace) => self.new_workspace(window, cx),
+                Step::Then(Only::NewSwarm) => self.new_swarm(window, cx),
             }
         }
     }
@@ -2371,7 +2393,8 @@ impl PaddockWindow {
     fn content(&self, seat: usize, pane: PaneId, cx: &gpui::App) -> Content {
         let (sidebar, workspace, panes) = self.parts(seat);
         match workspace.shown(pane) {
-            Shown::Empty => Content::Empty,
+            // A swarm's table is kept beside the tabs (`layout_state`), an empty pane among them.
+            Shown::Empty | Shown::Swarm(_) => Content::Empty,
             Shown::Shell => {
                 let cwd = panes.get(&pane).and_then(|view| view.read(cx).cwd());
                 let cwd = cwd
@@ -2808,7 +2831,7 @@ impl PaddockWindow {
         for pane in missing {
             let launch = match self.workspace.shown(pane) {
                 Shown::Shell => self.shell(),
-                Shown::Empty | Shown::Agent(_) => Launch::Empty,
+                Shown::Empty | Shown::Agent(_) | Shown::Swarm(_) => Launch::Empty,
             };
             let view = self.view(pane, launch, window, cx);
             self.panes.insert(pane, view);
@@ -2855,6 +2878,7 @@ impl PaddockWindow {
         }
         self.tabs.scroll_to_item(self.workspace.active_tab);
         self.fill_chats(window, cx);
+        self.follow_swarms(window, cx);
         // Over the panes, the Overview keeps the keyboard (P5-216).
         if let Some(focus) = self.overview_focus() {
             window.focus(&focus, cx);
@@ -2897,6 +2921,7 @@ impl PaddockWindow {
                 let placement = self.workspace.place_apart(name);
                 self.show_at(name, metadata.clone(), placement, window, cx)
             }
+            SidebarEvent::Swarm(id) => self.open_swarm(id, window, cx),
             SidebarEvent::NewAgent => self.open_new_agent(Place::Current, window, cx),
             SidebarEvent::NewAgentIn {
                 workspace,
@@ -3234,6 +3259,7 @@ impl PaddockWindow {
         let project = match self.workspace.shown(active) {
             Shown::Agent(name) => sidebar.metadata(name).cwd,
             Shown::Shell => self.panes[&active].read(cx).cwd().map(str::to_owned),
+            Shown::Swarm(id) => self.swarm(id).map(|swarm| swarm.cwd.clone()),
             Shown::Empty => None,
         }
         .unwrap_or_else(|| self.new_shell.cwd.clone());
@@ -3254,7 +3280,7 @@ impl PaddockWindow {
     }
 
     /// An agent the New Agent panel started, opened where it said. A running shell in the
-    /// active pane is kept: the agent gets a new tab instead.
+    /// active pane is kept, and a swarm's table: the agent gets a new tab instead.
     pub fn open_started(
         &mut self,
         started: &Started,
@@ -3266,8 +3292,10 @@ impl PaddockWindow {
         let name = started.name.clone();
         let shown = Shown::Agent(name.clone());
         let active = self.workspace.active_pane();
+        let kept = self.panes[&active].read(cx).shell_live()
+            || matches!(self.workspace.shown(active), Shown::Swarm(_));
         let pane = match place {
-            Place::Current if !self.panes[&active].read(cx).shell_live() => {
+            Place::Current if !kept => {
                 self.workspace.set_shown(active, shown);
                 active
             }
@@ -3571,6 +3599,7 @@ impl PaddockWindow {
             view.update(cx, |view, cx| view.set_theme(theme, cx));
         }
         self.restyle_chats(cx);
+        self.restyle_swarms(cx);
         if let Some(pet) = &self.pet {
             let light = theme.is_light();
             pet.update(cx, |pet, _| pet.set_light(light));
@@ -3649,6 +3678,7 @@ impl PaddockWindow {
                 sidebar.update(cx, |sidebar, cx| sidebar.set_mono(mono, cx));
             }
             self.restyle_chats(cx);
+            self.restyle_swarms(cx);
         }
         if let Ok(theme) = Theme::from_config(config) {
             crate::corral_colors::sync(&theme, &self.template.corral, cx);
@@ -3976,6 +4006,7 @@ impl PaddockWindow {
                 | Popup::Overflow
                 | Popup::NewAgent
                 | Popup::RemoteAgent
+                | Popup::NewSwarm
                 | Popup::Send
                 | Popup::Overview
                 | Popup::Look,
@@ -4252,6 +4283,7 @@ impl PaddockWindow {
                 format!("{role} · {name}")
             }
             Shown::Shell => self.panes[&pane].read(cx).subject().to_owned(),
+            Shown::Swarm(id) => format!("Swarm · {id}"),
             Shown::Empty => "Viewer".into(),
         }
     }
@@ -4270,6 +4302,7 @@ impl PaddockWindow {
                     None => Subject::Command(view.subject().to_owned()),
                 }
             }
+            Shown::Swarm(id) => self.swarm_subject(id),
             Shown::Empty => Subject::Empty,
         }
     }
@@ -4289,6 +4322,7 @@ impl PaddockWindow {
                 .and_then(|view| view.read(cx).agent_metadata().cwd)
                 .or_else(|| self.sidebar.read(cx).metadata(name).cwd),
             Subject::Shell { cwd, .. } => Some(cwd.clone()),
+            Subject::Swarm { cwd, .. } => cwd.clone(),
             Subject::Command(_) | Subject::Empty => None,
         };
         let ((group, name), _) = pane_name(&subject, None, None, &self.workspace.agents());
@@ -4408,7 +4442,7 @@ impl PaddockWindow {
     /// A pane's status dot: an agent's status colour as the sidebar shows it, a neutral one for
     /// a shell, a faint one for an empty pane or an agent no longer listed.
     fn dot(&self, pane: PaneId, agents: &[Agent], now: f64) -> Hsla {
-        self.fg(dot(self.workspace.shown(pane), agents, now))
+        self.fg(self.dot_pick(pane, agents, now))
     }
 
     /// The icon a pane shows in a mark: the icon of an agent's kind, or a terminal for a shell, as
@@ -4428,6 +4462,14 @@ impl PaddockWindow {
             Shown::Shell => Some(
                 footer_icon::icon(
                     Icon::NewShell,
+                    self.fg(|t| t.muted),
+                    ui.scale(size.icon / footer_icon::SIZE),
+                )
+                .into_any_element(),
+            ),
+            Shown::Swarm(_) => Some(
+                footer_icon::icon(
+                    Icon::Swarm,
                     self.fg(|t| t.muted),
                     ui.scale(size.icon / footer_icon::SIZE),
                 )
@@ -4517,6 +4559,7 @@ impl PaddockWindow {
                     Face::of_kind(&self.theme, kind)
                 }
                 Shown::Shell => Face::Shell,
+                Shown::Swarm(_) => Face::Swarm,
                 Shown::Empty => Face::Blank(self.fg(|t| t.agents_faint)),
             })
             .collect();
@@ -4774,6 +4817,10 @@ impl PaddockWindow {
                 view.into_any_element()
             }),
             Popup::RemoteAgent => self.remote_agent.clone().map(|view| {
+                view.update(cx, |view, _| view.set_rise(rise));
+                view.into_any_element()
+            }),
+            Popup::NewSwarm => self.swarms.dialog.clone().map(|view| {
                 view.update(cx, |view, _| view.set_rise(rise));
                 view.into_any_element()
             }),
@@ -6026,7 +6073,9 @@ impl PaddockWindow {
         // [`PANEL_RIM`], or between as it changes (P5-148a).
         let rim = self.pane_rim(pane, shown, active);
         // Its chat in place of the terminal, which goes on without being drawn (P5-230).
-        let chat = self.chat_in(pane);
+        let chat = self.chat_in(pane).map(AnyView::from);
+        // Or its swarm's table, over a terminal with nothing in it (P5-265).
+        let chat = chat.or_else(|| self.swarm_in(pane).map(AnyView::from));
         let chatting = chat.is_some();
         self.panel()
             .bg(background)
@@ -6058,7 +6107,7 @@ impl PaddockWindow {
                     .flex_1()
                     .min_h(px(0.0))
                     .overflow_hidden()
-                    .child(AnyView::from(chat).cached(StyleRefinement::default().size_full())),
+                    .child(chat.cached(StyleRefinement::default().size_full())),
                 None => div()
                     .relative()
                     .flex_1()
@@ -6134,7 +6183,7 @@ impl PaddockWindow {
             Subject::Shell { program, .. } => {
                 ((None, shell_shows(program, &view.shell_programs())), None)
             }
-            Subject::Command(_) | Subject::Empty => (name, None),
+            Subject::Command(_) | Subject::Swarm { .. } | Subject::Empty => (name, None),
         };
         let machine = self.pane_machine(pane);
         // The room the name and the icons leave in the panel as it was last drawn; until then,
@@ -6607,6 +6656,21 @@ impl PaddockWindow {
             )
             .child(
                 only(
+                    "menu-new-swarm",
+                    Icon::Swarm,
+                    "New Swarm…",
+                    None,
+                    (on, aside.clone()),
+                )
+                .debug_selector(|| "menu-new-swarm".into())
+                .when(on, |row| {
+                    row.on_click(
+                        cx.listener(|this, _: &ClickEvent, window, cx| this.new_swarm(window, cx)),
+                    )
+                }),
+            )
+            .child(
+                only(
                     "menu-new-shell",
                     Icon::NewShell,
                     "New Shell",
@@ -6850,7 +6914,7 @@ impl PaddockWindow {
             search::Row {
                 target: Target::Tab(index),
                 lead: Lead::Dot {
-                    color: dot(self.workspace.shown(tab.active), agents, now),
+                    color: self.dot_pick(tab.active, agents, now),
                     breathing: false,
                     kind: None,
                 },
@@ -7843,7 +7907,7 @@ fn dot(shown: &Shown, agents: &[Agent], now: f64) -> Pick {
             None => |t| t.agents_faint,
         },
         Shown::Shell => |t| t.muted,
-        Shown::Empty => |t| t.agents_faint,
+        Shown::Empty | Shown::Swarm(_) => |t| t.agents_faint,
     }
 }
 
@@ -7916,6 +7980,7 @@ impl Render for PaddockWindow {
         self.fill(window, cx);
         self.fill_chats(window, cx);
         self.tell_chats(window, cx);
+        self.follow_swarms(window, cx);
         self.leave_inbox(window, cx);
         if self.fading() {
             window.request_animation_frame();

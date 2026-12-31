@@ -5,7 +5,8 @@
 //! pictures with its `look.json` (id P1-1) in the repository, for the user's row, card and window.
 //! `--asks` picks what the agent that waits asks, `--limits` what is left of the agents' limits, and
 //! `--mouse` where the mouse is, in points of the window drawn. `--chat` opens an agent's pane on
-//! its chat, with a made-up conversation (P5-230). `--quiet` leaves no agents, the last of a day's
+//! its chat, with a made-up conversation (P5-230). `--swarm` opens a swarm's table, or with `new`
+//! has a ranch that starts one (P5-265). `--quiet` leaves no agents, the last of a day's
 //! made-up runs having stopped that many hours ago, for the picture on an empty Overview (P5-242);
 //! `--hour` is the hour it is of, and `--at` the second it is captured at. `--private` takes another
 //! repository, without task files in Git, for the Kanban's private tasks (P5-253). Repeat `--do` to
@@ -24,7 +25,7 @@ use paddock::{
     config::{self, Config},
     fonts::UiFont,
     kanban_loop, kanban_private,
-    layout_state::{Content, Layout, SavedNode, SavedTab, Store},
+    layout_state::{Content, Layout, SavedNode, SavedSwarm, SavedTab, Store},
     menu,
     menubar_view::{self, PanelEvent, PanelView},
     right_panel::{self, Tab},
@@ -36,6 +37,8 @@ use paddock::{
 #[path = "shot/chat.rs"]
 mod chat;
 use chat::Scene;
+#[path = "shot/swarm.rs"]
+mod swarm;
 use std::{
     fs,
     os::unix::fs::PermissionsExt as _,
@@ -48,6 +51,7 @@ use std::{
 const HELP: &str = "shot --out FILE.png [--layer none|overview|menubar|kanban|inbox|settings|look] [--look FOLDER] [--light] [--theme NAME] [--pane AGENT] \
 [--asks command|long|wide|question|questions|nothing] [--limits plenty|low|used-up|old|unknown|missing] [--mouse X,Y] \
 [--chat idle|working|asking|approval|unsupported|typing|merged|long] \
+[--swarm new|refused|first|talk|stuck|review|done|draft|nothing|lost|unknown|HOW-MANY] \
 [--quiet HOURS] [--hour 17:30] [--at SECONDS] [--private new|tasks] \
 [--size WIDTHxHEIGHT] [--ui-size PX] [--sidebar WIDTH] [--workspaces] [--icons FOLDER] [--do 'STEP']...
 --workspaces adds more repositories and agents, in workspaces and in none.
@@ -154,6 +158,8 @@ struct Ask {
     icons: Option<PathBuf>,
     /// The chat on show and how its agent stands.
     chat: Option<Scene>,
+    /// The swarm whose table is on show.
+    swarm: Option<swarm::Scene>,
     /// The agent in the pane, not a shell.
     pane: Option<String>,
     /// No agents, and since how many hours; the hour of the Overview's picture then, and how many
@@ -182,6 +188,7 @@ fn ask(mut args: impl Iterator<Item = String>) -> Result<Ask> {
         workspaces: false,
         icons: None,
         chat: None,
+        swarm: None,
         pane: None,
         quiet: None,
         hour: None,
@@ -220,6 +227,7 @@ fn ask(mut args: impl Iterator<Item = String>) -> Result<Ask> {
             "--icons" => ask.icons = Some(value()?.into()),
             "--pane" => ask.pane = Some(value()?),
             "--chat" => ask.chat = Some(Scene::read(&value()?)?),
+            "--swarm" => ask.swarm = Some(swarm::Scene::read(&value()?)?),
             "--quiet" => ask.quiet = Some(value()?.parse()?),
             "--hour" => {
                 let text = value()?;
@@ -698,6 +706,9 @@ exit 1
 "#,
             )?;
         }
+        if ask.swarm.is_some() {
+            script("ranch", swarm::RANCH)?;
+        }
         // kanban::delete_draft requires a successful check of this individual path on
         // main before it calls NSFileManager. Listing the whole directory is read-only.
         script(
@@ -718,6 +729,7 @@ exec /usr/bin/git "$@"
         // Reading::start must open this as a writable file before creating any audio.
         fs::create_dir_all(config::default_path().with_file_name("voice.lock"))?;
         fs::write(stage.home.join("calls"), "")?;
+        fs::write(stage.home.join("ranch-calls"), "")?;
         fs::write(stage.home.join("blocked"), "")?;
         Ok(stage)
     }
@@ -747,11 +759,13 @@ exec /usr/bin/git "$@"
     // Each call is argc followed by its arguments, NUL-separated so spaces, line
     // breaks and empty arguments survive. Show the same grouping on the command line.
     fn report(&self) -> Result<()> {
-        let calls = fs::read_to_string(self.home.join("calls"))?;
-        let mut fields = calls.split_terminator('\0');
-        while let Some(count) = fields.next() {
-            let args = fields.by_ref().take(count.parse()?);
-            println!("corral {}", shell_words::join(args));
+        for (program, calls) in [("corral", "calls"), ("ranch", "ranch-calls")] {
+            let calls = fs::read_to_string(self.home.join(calls))?;
+            let mut fields = calls.split_terminator('\0');
+            while let Some(count) = fields.next() {
+                let args = fields.by_ref().take(count.parse()?);
+                println!("{program} {}", shell_words::join(args));
+            }
         }
         Ok(())
     }
@@ -973,6 +987,12 @@ exec /usr/bin/git "$@"
             agents[1] = agents[1].replace("\"last_tool\"", no);
         }
         let mut listed = agents.join(",");
+        let table;
+        if let Some(scene) = ask.swarm {
+            swarm::write(scene, &self.home, &self.repo(), now)?;
+            table = swarm::CORRAL.replace("LISTED", &listed);
+            talk = &table;
+        }
         let mut history = Vec::new();
         if let Some(quiet) = ask.quiet {
             listed.clear();
@@ -1027,25 +1047,39 @@ esac
 
 /// The saved layout to open: one shell's pane in the repository, and Kanban beside it if asked.
 fn layout(stage: &Stage, ask: &Ask) -> Layout {
+    let table = ask.swarm.filter(|scene| scene.there()).map(|_| SavedTab {
+        tree: SavedNode::Pane { pane: 0 },
+        active: 0,
+        panes: vec![Content::Empty],
+    });
+    let swarms = table.iter().map(|_| SavedSwarm {
+        tab: 1,
+        pane: 0,
+        id: swarm::ID.into(),
+    });
+    let swarms = swarms.collect();
+    let mut tabs = vec![SavedTab {
+        tree: SavedNode::Pane { pane: 0 },
+        active: 0,
+        panes: vec![
+            match ask.chat.map(|scene| scene.agent()).or(ask.pane.as_deref()) {
+                Some(name) => Content::Agent {
+                    name: name.into(),
+                    cwd: None,
+                    instance: None,
+                },
+                None => Content::Shell {
+                    cwd: stage.repo().display().to_string(),
+                },
+            },
+        ],
+    }];
+    tabs.extend(table);
     Layout {
         version: 1,
-        active_tab: 0,
-        tabs: vec![SavedTab {
-            tree: SavedNode::Pane { pane: 0 },
-            active: 0,
-            panes: vec![
-                match ask.chat.map(|scene| scene.agent()).or(ask.pane.as_deref()) {
-                    Some(name) => Content::Agent {
-                        name: name.into(),
-                        cwd: None,
-                        instance: None,
-                    },
-                    None => Content::Shell {
-                        cwd: stage.repo().display().to_string(),
-                    },
-                },
-            ],
-        }],
+        active_tab: tabs.len() - 1,
+        tabs,
+        swarms,
         sidebar_collapsed: false,
         right_sidebar: right_panel::Saved {
             open: ask.layer == Layer::Kanban,
@@ -1313,6 +1347,7 @@ fn draw(ask: &Ask, stage: &Stage) -> Result<()> {
         cx.on_action(|_: &menu::NewAgent, cx| {
             cx.defer(|cx| windows::open_new_agent(paddock::new_agent::Place::Current, cx))
         });
+        cx.on_action(|_: &menu::NewSwarm, cx| cx.defer(windows::open_new_swarm));
         cx.observe_new::<TerminalView>(|_, _, cx| {
             cx.subscribe_self(|_, _: &OpenLink, cx| {
                 cx.set_global(Blocked("cannot open terminal links in shot"));

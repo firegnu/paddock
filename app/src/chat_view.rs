@@ -39,6 +39,7 @@ use std::{
 #[path = "chat_draw.rs"]
 mod draw;
 pub use draw::ground;
+pub(crate) use draw::{Ink, clock};
 
 /// Seconds since the epoch, as corral counts them.
 fn now() -> f64 {

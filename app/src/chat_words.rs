@@ -154,6 +154,16 @@ impl Folded {
         part.range.start + part.line.closest_index_for_x(x - part.x)
     }
 
+    /// The byte under `position`, from the words' top left corner; none beside them.
+    pub fn under(&self, position: Point<Pixels>) -> Option<usize> {
+        let line = (position.y / self.height).floor();
+        let line = (line >= 0.0).then_some(line as usize)?;
+        let (_, parts) = self.lines.get(line)?;
+        let x = position.x - self.aside.get(line).copied().unwrap_or_default();
+        let part = parts.iter().rfind(|part| x >= part.x)?;
+        Some(part.range.start + part.line.index_for_x(x - part.x)?)
+    }
+
     /// Where byte `at` is in the line `parts` make.
     fn x(parts: &[Part], at: usize) -> Pixels {
         let part = parts.iter().find(|part| at <= part.range.end);

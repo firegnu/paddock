@@ -224,6 +224,21 @@ impl Drawn {
         })
     }
 
+    /// The place in the words `position` is right over; none beside them.
+    pub fn under(&self, position: Point<Pixels>) -> Option<Spot> {
+        self.0.borrow().iter().find_map(|piece| {
+            let Shape::Words(folded) = &piece.shape else {
+                return None;
+            };
+            let at = folded.under(position - piece.bounds.origin)?;
+            Some(Spot {
+                item: piece.item.clone(),
+                piece: piece.piece,
+                at,
+            })
+        })
+    }
+
     /// `words`, found by the mouse as `item`'s piece `piece`.
     pub fn words(&self, item: &str, piece: usize, words: Words) -> Words {
         let (drawn, item) = (self.clone(), item.to_owned());

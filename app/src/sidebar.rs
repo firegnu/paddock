@@ -53,6 +53,10 @@ mod delegates_view;
 #[path = "sidebar_ear.rs"]
 mod ear;
 
+#[path = "sidebar_swarm.rs"]
+mod swarm_rows;
+pub use swarm_rows::SwarmRow;
+
 #[path = "sidebar_motion.rs"]
 mod cards_motion;
 use cards_motion::{Anchor, CardMotion, Slot};
@@ -100,6 +104,8 @@ pub enum SidebarEvent {
         name: String,
         metadata: AgentMetadata,
     },
+    /// Show this swarm's table, by its number (P5-265).
+    Swarm(String),
     /// Open the New Agent panel.
     NewAgent,
     /// Open the New Agent panel from a workspace, starting in `start_in` when it says: the
@@ -684,6 +690,8 @@ pub struct Sidebar {
     /// The terminal's font, for the instance id in the details.
     mono: Font,
     listing: Listing,
+    /// The swarms with a row over the list (P5-265).
+    swarms: Vec<SwarmRow>,
     poller: Poller,
     /// Another machine's agents, rather than this Mac's (DESIGN §13 P5-90): read over ssh, with
     /// nothing read from this Mac's directories (no Git, Activity or workspaces).
@@ -817,6 +825,7 @@ impl Sidebar {
             width,
             mono,
             listing,
+            swarms: Vec::new(),
             replies: Replies::start(Client {
                 program: corral.clone(),
                 remote: remote.clone(),
@@ -1546,9 +1555,10 @@ impl Sidebar {
             .flex_col()
             .items_center()
             .pt(ui.px(4.0))
-            .pb(ui.px(4.0));
+            .pb(ui.px(4.0))
+            .children(self.swarm_tiles(cx));
         // Workspaces take the same rule as the header; repositories within one take only a gap.
-        let mut first = true;
+        let mut first = self.swarms.is_empty();
         let mut last: Option<Option<String>> = None;
         for line in lines {
             match line {
@@ -2858,6 +2868,13 @@ impl Sidebar {
             );
             items += 1;
         }
+        // The swarms, over the agents (P5-265).
+        let swarms = self.swarm_rows(cx);
+        let top = swarms.is_none();
+        if let Some(swarms) = swarms {
+            list = list.child(swarms);
+            items += 1;
+        }
         if !listed && self.listing.loaded && !stale {
             // Nothing listed: why, or how to start one, in the middle of the list.
             let quiet = match (lines.first(), &self.remote) {
@@ -2998,7 +3015,7 @@ impl Sidebar {
                         {
                             idlers.push(idler);
                         }
-                        self.idle_shelf(count, folded, idlers, &holds, now, index == 0, cx)
+                        self.idle_shelf(count, folded, idlers, &holds, now, top && index == 0, cx)
                     }
                     Line::IdleWorkspace(idler) => {
                         let holds = card::holds(&idler.repos, &|_| true);
@@ -3074,7 +3091,7 @@ impl Sidebar {
             }
             match tray {
                 None if loose => {
-                    list = list.child(self.loose(inside, index == 0));
+                    list = list.child(self.loose(inside, top && index == 0));
                     items += 1;
                 }
                 Some(tray) => {
@@ -3085,7 +3102,7 @@ impl Sidebar {
                     if self.reveal.as_deref() == Some(tray.name.as_str()) {
                         self.list_scroll.scroll_to_item(items);
                     }
-                    list = list.child(self.tray(tray, inside, index == 0, cx));
+                    list = list.child(self.tray(tray, inside, top && index == 0, cx));
                     items += 1;
                 }
                 None => {

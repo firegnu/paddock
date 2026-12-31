@@ -57,6 +57,8 @@ pub enum Face {
     /// An agent of a kind with an icon, and the kind's colour.
     Kind(KindIcon, Hsla),
     Shell,
+    /// A swarm's table (P5-265), its card as a shell's.
+    Swarm,
     /// An empty pane, or an agent of a kind without an icon: this colour and nothing on it.
     Blank(Hsla),
 }
@@ -107,7 +109,7 @@ impl Face {
             Face::Kind(icon, _) if icon.tile() => inks.edge,
             Face::Kind(icon, _) if icon.original() => inks.light,
             Face::Kind(_, color) | Face::Blank(color) => color,
-            Face::Shell => inks.edge.blend(inks.light.opacity(SHELL[0])),
+            Face::Shell | Face::Swarm => inks.edge.blend(inks.light.opacity(SHELL[0])),
         }
     }
 
@@ -117,7 +119,7 @@ impl Face {
         match self {
             Face::Kind(icon, color) => icon.tint().unwrap_or(color),
             Face::Blank(color) => color,
-            Face::Shell => inks.edge.blend(inks.light.opacity(SHELL[1])),
+            Face::Shell | Face::Swarm => inks.edge.blend(inks.light.opacity(SHELL[1])),
         }
     }
 
@@ -134,6 +136,10 @@ impl Face {
             }
             Face::Shell => Some(
                 footer_icon::leaning(Icon::NewShell, LEAN, inks.light, TERMINAL * scale)
+                    .into_any_element(),
+            ),
+            Face::Swarm => Some(
+                footer_icon::leaning(Icon::Swarm, LEAN, inks.light, TERMINAL * scale)
                     .into_any_element(),
             ),
             Face::Blank(_) => None,

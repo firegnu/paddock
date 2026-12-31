@@ -43,6 +43,7 @@ paddock 与 Saddle 在代码上完全分开：用到的 Saddle 代码迁入 padd
   | --- | --- | --- |
   | `corral` 命令（`ls`/`status`/`attach`/`start`/`stop`/`reply`/`send` 等）及其 JSON 输出 | ranch（迁入前随 Saddle 安装） | 照公开格式调用，格式变化时 paddock 跟进。收件箱用 `send` 送用户打的字（§13 P5-87），干活中支持插话的 agent 用 `--steer`（P5-199）。总览页读 `ls`／`status` 的 `started_by`、`questions`、`command`，开着时一分钟读一次 `history`（ranch R61，旧版没有就不画以前的；§13 P5-216）。agent 窗格的聊天读 `transcript`，能不能读只看 `status` 的 `supports.transcript`（ranch R71，没有这个字段就当不支持），`Stop` 用 `keys <名字> esc`（§13 P5-230），模型和强度也从 `transcript` 来（ranch R83，旧版没有就用标签；§13 P5-241）。Voice 只在本机大主控空闲时送转写原文（P5-205b） |
   | `corral integration status`、`corral integration install\|uninstall --agent <种类> [--dry-run \| --yes]`（R6）、`corral install-skills --target <位置> --yes`、`ranch dispatch install-skills [--dry-run \| --target <位置> --yes]` 及其 JSON 输出 | ranch（R4 起，约定在 ranch `docs/CONTRACT.md`） | 只有 Settings › Agents › Integrations 用（§13 P5-94）：打开那一页、点 Refresh、装完后读；装技能、装／卸插件只在用户在确认框里点了之后跑（§13 P5-98）。不认识的 `hooks` 值照原样显示，不认识的技能状态当作没事可做 |
+  | `ranch swarm start\|ls\|show\|tell\|stop\|close` 及其 JSON 输出（R86） | ranch（约定在 ranch `docs/CONTRACT.md`） | 圆桌页面用（§13 P5-265）：读只用 `ls` 和 `show --after`，其余只在用户点了之后跑。不认识的取值照原文显示，多出来的字段不理。哪些 agent 是哪一场的，看 `corral status` 的 `swarm` 标签 |
   | 插件协议 | ranch（迁入前在 Saddle） | paddock 做自己的插件系统：进程、命令、生命周期部分沿用这份协议，界面部分 paddock 自定（下文“插件”） |
   | 遥测命令（迁入前是 `saddle telemetry …`）、Drover 的公开命令 | 遥测归 ranch；Drover 在 Saddle（第 8 步再定） | 需要时照公开命令调用 |
   | `cairn` 命令（PATH 上的 `cairn`）及其 JSON 输出 | 独立仓库 `../cairn` | 只调用 `cairn status --json`、`cairn show --json`、`cairn adopt` 三条（P5-55），和 cairn 0.3.0 起的 `cairn list --json --limit N`、`cairn show <ID> --json` 两条（P5-79）；不读它的数据库、配置和 hook 文件，不装不卸 hook。前三条的输出从 cairn 0.2.0 起是它的公开约定（cairn DESIGN §7.1，只加不改）：`status --json` 的 `agents.*.installed`、`agents.*.last_seen`（P5-78）、`project.status`、`spool.pending_json`，`show --json` 的 `text`、`record_ids` 和 `{"status":"no_data"}`，`adopt` 的退出码。后两条是 0.3.0 加进同一份约定的：`list --json` 的 `total` 和 `records` 里每条的 `id`、`created_at`、`agent`、`branch`、`kind`、`summary`、`source_id`（P5-110）、`session_id`、`line_path`（P5-214，只读，不收取暂存区）；`show <ID> --json` 的 `created_at`、`agent`、`session_id`、`branch`、`body` 和 `correction`（同样的字段；它会先收取暂存区）。不认识的字段忽略；0.1.0 没有 `last_seen`，0.2.0 及更早的 `list` 不认识 `--json`（退出码 2），都照样能用。cairn P1-27 起 `status --json` 多一家 `agents.canter`（同样的 `installed`、`last_seen`），`list --json` 的 `agent` 和账的 `created_by` 多一个 `canter`；没有 `agents.canter` 的旧版当作不知道（§13 P5-200） |
@@ -1317,3 +1318,15 @@ paddock 与 Saddle 在代码上完全分开：用到的 Saddle 代码迁入 padd
   - 彩色：薄荷绿 #8dddb5 加深，原来像白字；淡紫 #c8aefb 加深，代码关键字原来和代码正文几乎同色；珊瑚红 #f87271、黄 #f5c758 收一点；强调蓝 #84a3f7、粉 #f99fbd 提亮一点。
   - 最弱的字落在选中行的底上仍只有 2.7:1（原来 2.3）：再亮就和上一档分不开。
   - 三条由测试管住（`memphis_words_read_and_stand_apart`）：最弱的字够清楚、四档字拉得开、关键字和代码分得开。
+- **swarm 圆桌（P5-265，样稿 `docs/设计稿/P5-265-swarm页面/swarm.html` 的乙2）**（用户 12-31：“我不想命令行跑，因为我没法把控每一个agent的进度，而且我想实时的看留言板的讨论。”看过样稿：“可以，就定圆桌标签页，写 P5-265 任务文件吧”）：
+  - 讨论由 ranch 跑，paddock 只是看它的窗口：关掉标签页、关掉 paddock 讨论照跑，再打开接着看。没有带 `swarm` 标签的 agent、也没开着圆桌时，一次 `ranch` 都不跑，画面、存盘、起的命令都和以前一样。只在本机；正看别的机器时照 `New Shell` 的办法。
+  - 入口：左下角菜单、菜单栏 Agent 菜单和 ⌘P 的 `New Swarm…`。开场窗口写题目、选 2 到 4 家（先选好 claude、codex、agy）、选目录（先填当前窗格的）；次数和时间用 ranch 的默认。题目写进临时文件用 `--file` 传，用完就删：直接写在命令行上，`-` 开头的会被 ranch 当成选项。开不起来时 ranch 的原因写在窗口里，填好的都在。
+  - 圆桌是窗格里显示的第四种内容（`Shown::Swarm(场号)`），不算空窗格：点 agent、新开 shell、新开 agent 都不占它。同一场只有一张桌子，再点左侧栏那行就回到它。
+  - 存盘：标签页里写成空窗格，另有一个可选字段 `swarms` 记哪个标签页的哪个窗格是哪一场，没有时不写。旧版读新文件时那里是空窗格，别的标签页都在；这个字段读不懂或对不上空窗格时，只当没有圆桌。
+  - 桌子：组长坐最上面，别人按 `members` 的顺序均匀排开。桌沿一圈是总时间，名字外一圈是还剩几条，谁叫了谁是沿桌沿的一道弧。座位分三档：6 个以内全写，13 个以内写名字、正在想的写用时、出了事的写状态，再多只剩图标和要紧的名字。“想了多久、手上在做什么”来自 `corral status`。
+  - 窄于 800 时一次只显示圆桌或留言板，标题行给切换；只看留言板时，卡住的那家在输入框上面有一条，带打开它的按钮。
+  - 点名字：在圆桌右边分出一格打开它的窗口，再点别人就换掉这一格；已在别处开着的，照点左侧栏卡片的规矩跳过去。
+  - 不认识的阶段、角色、状态、结束原因都照原文显示。后台程序没了、已解散、ranch 没有 swarm 命令、ranch 没有这一场，各有一句话写明；后两种不自己重试，给 `Try again`。
+  - 读取：`ranch swarm ls` 10 秒一次；`show --after` 每场同时只有一个，桌子露着时 1 秒一次，只露出左侧栏那行时 3 秒，窗口看不见时 10 秒，连着读不到时 30 秒，已解散的读完就停。
+  - 左侧栏：没解散的每场一行，在最上面，它的 agent 收进这一行，不再出卡片；ranch 读不到这一场时那一行不在，agent 照旧出卡片。左侧栏收窄时每场一格。标题上的 agent 总数照旧把它们算在内。总览页、菜单栏面板、收件箱不变。
+  - `paddock ctl inspect` 里这样的窗格 `kind` 是 `swarm`，多一个 `swarm` 字段写场号。

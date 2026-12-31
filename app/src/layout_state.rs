@@ -120,6 +120,36 @@ pub struct Layout {
     /// P5-237); left out while nobody set it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chat_width: Option<f32>,
+    /// The panes of this Mac that show a swarm's round table (DESIGN §13 P5-265), which are saved
+    /// in their tabs as [`Content::Empty`]: a paddock from before knows no other way to read them,
+    /// and opens them as empty panes with every other tab in its place. Left out while there are
+    /// none. One that cannot be read, or that names no empty pane, is no table: nothing else of
+    /// the layout suffers for it.
+    #[serde(
+        default,
+        deserialize_with = "tables",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub swarms: Vec<SavedSwarm>,
+}
+
+/// The pane `pane` of the tab `tab`, by their places in the file, shows the swarm `id`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SavedSwarm {
+    pub tab: usize,
+    pub pane: usize,
+    pub id: String,
+}
+
+/// [`Layout::swarms`], leaving out what cannot be read.
+fn tables<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<SavedSwarm>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    let entries = value.as_array().cloned().unwrap_or_default();
+    Ok(entries
+        .into_iter()
+        .filter_map(|entry| serde_json::from_value(entry).ok())
+        .filter(|table: &SavedSwarm| crate::swarm::valid_id(&table.id))
+        .collect())
 }
 
 /// Another machine's tabs and panes as saved, and its sidebar's folded groups.
@@ -162,6 +192,7 @@ impl Board {
             machines: BTreeMap::new(),
             chats: BTreeSet::new(),
             chat_width: None,
+            swarms: Vec::new(),
         }
     }
 
@@ -294,7 +325,19 @@ impl Layout {
                 }
             })
             .collect();
+        let swarms = workspace.tabs.iter().enumerate().flat_map(|(tab, t)| {
+            let panes = t.panes().into_iter().enumerate();
+            panes.filter_map(move |(pane, id)| match workspace.shown(id) {
+                Shown::Swarm(id) => Some(SavedSwarm {
+                    tab,
+                    pane,
+                    id: id.clone(),
+                }),
+                Shown::Empty | Shown::Shell | Shown::Agent(_) => None,
+            })
+        });
         Layout {
+            swarms: swarms.collect(),
             version: VERSION,
             active_tab: workspace.active_tab,
             tabs,
@@ -335,7 +378,8 @@ impl Layout {
         let mut next: PaneId = 0;
         let mut tabs = Vec::new();
         let mut contents = Vec::new();
-        for tab in &self.tabs {
+        let mut swarms: HashMap<PaneId, &str> = HashMap::new();
+        for (index, tab) in self.tabs.iter().enumerate() {
             let ids: Vec<PaneId> = tab
                 .panes
                 .iter()
@@ -347,13 +391,21 @@ impl Layout {
             for (id, content) in ids.iter().zip(&tab.panes) {
                 contents.push((*id, content.clone()));
             }
+            for table in self.swarms.iter().filter(|table| table.tab == index) {
+                if let Some(id) = ids.get(table.pane) {
+                    swarms.insert(*id, &table.id);
+                }
+            }
             tabs.push((node(&tab.tree, &ids), ids[tab.active]));
         }
         let shown = contents
             .iter()
             .map(|(id, content)| {
                 let shown = match content {
-                    Content::Empty => Shown::Empty,
+                    Content::Empty => match swarms.get(id) {
+                        Some(swarm) => Shown::Swarm((*swarm).to_owned()),
+                        None => Shown::Empty,
+                    },
                     Content::Shell { .. } => Shown::Shell,
                     Content::Agent { name, .. } => Shown::Agent(name.clone()),
                 };
@@ -494,6 +546,7 @@ mod tests {
         w.select_tab(0);
         let content = |pane: PaneId| match w.shown(pane) {
             Shown::Empty => Content::Empty,
+            Shown::Swarm(_) => Content::Empty,
             Shown::Shell => Content::Shell {
                 cwd: format!("/work/{pane}"),
             },
@@ -899,6 +952,163 @@ mod tests {
         cases.push(bad);
         for case in cases {
             assert!(case.validate().is_err(), "{case:?}");
+        }
+    }
+
+    /// The layout as a paddock from before P5-265 reads it, copied from that version and not
+    /// to be brought up to date: an unknown `kind` fails the whole file there.
+    mod before {
+        use serde::Deserialize;
+
+        #[derive(Debug, PartialEq, Deserialize)]
+        #[serde(tag = "kind", rename_all = "snake_case")]
+        pub enum Content {
+            Empty,
+            Shell {
+                cwd: String,
+            },
+            Agent {
+                name: String,
+                cwd: Option<String>,
+                instance: Option<String>,
+            },
+        }
+
+        #[derive(Debug, Deserialize)]
+        pub struct SavedTab {
+            pub tree: super::SavedNode,
+            pub active: usize,
+            pub panes: Vec<Content>,
+        }
+
+        #[derive(Debug, Deserialize)]
+        pub struct Layout {
+            pub version: u32,
+            pub active_tab: usize,
+            pub tabs: Vec<SavedTab>,
+        }
+    }
+
+    /// Two tables among a shell, an agent and an empty pane, one of them in a split.
+    fn with_tables() -> (Workspace, Layout) {
+        let (mut w, _) = Workspace::new(Shown::Shell);
+        w.split(Direction::Right, Shown::Swarm("261231-1".into()));
+        w.new_tab(Shown::Agent("p/main".into()));
+        w.new_tab(Shown::Swarm("261231-2".into()));
+        w.new_tab(Shown::Empty);
+        w.select_tab(2);
+        let layout = Layout::of(&w, |pane| match w.shown(pane) {
+            Shown::Shell => Content::Shell { cwd: "/w".into() },
+            Shown::Agent(name) => Content::Agent {
+                name: name.clone(),
+                cwd: Some("/w".into()),
+                instance: None,
+            },
+            Shown::Empty | Shown::Swarm(_) => Content::Empty,
+        });
+        (w, layout)
+    }
+
+    fn all_shown(w: &Workspace) -> Vec<Vec<Shown>> {
+        let tabs = w.tabs.iter().map(|tab| tab.panes());
+        tabs.map(|panes| panes.iter().map(|pane| w.shown(*pane).clone()).collect())
+            .collect()
+    }
+
+    #[test]
+    fn a_table_is_saved_and_an_older_paddock_opens_every_other_tab() {
+        let (w, layout) = with_tables();
+        layout.validate().unwrap();
+        let text = serde_json::to_string(&layout).unwrap();
+        let back: Layout = serde_json::from_str(&text).unwrap();
+        back.validate().unwrap();
+        let (restored, contents) = back.workspace();
+        assert_eq!(all_shown(&restored), all_shown(&w));
+        assert_eq!(restored.active_tab, 2);
+        // What a pane's terminal is made of: nothing, for a table.
+        assert_eq!(contents[1].1, Content::Empty);
+
+        // The version before: the same tabs, each table an empty pane.
+        let old: before::Layout = serde_json::from_str(&text).unwrap();
+        assert_eq!((old.version, old.active_tab, old.tabs.len()), (1, 2, 4));
+        assert_eq!(old.tabs[0].active, 1);
+        assert!(matches!(old.tabs[0].tree, SavedNode::Split { .. }));
+        assert_eq!(
+            old.tabs[0].panes,
+            [
+                before::Content::Shell { cwd: "/w".into() },
+                before::Content::Empty
+            ]
+        );
+        assert_eq!(
+            old.tabs[1].panes,
+            [before::Content::Agent {
+                name: "p/main".into(),
+                cwd: Some("/w".into()),
+                instance: None
+            }]
+        );
+        assert_eq!(old.tabs[2].panes, [before::Content::Empty]);
+
+        // And a file of that version reads here as it did, with nothing added on its way back.
+        let (w, layout) = sample();
+        let text = serde_json::to_string(&layout).unwrap();
+        assert!(!text.contains("swarm"));
+        let back: Layout = serde_json::from_str(&text).unwrap();
+        assert_eq!(all_shown(&back.workspace().0), all_shown(&w));
+        assert_eq!(serde_json::to_string(&back).unwrap(), text);
+    }
+
+    #[test]
+    fn a_table_that_cannot_be_read_is_an_empty_pane_and_the_rest_restores() {
+        let (w, layout) = with_tables();
+        let good = serde_json::json!({ "tab": 0, "pane": 1, "id": "261231-1" });
+        // What the file holds, and how many tables are left of it.
+        for (saved, left) in [
+            (serde_json::json!("nonsense"), 0),
+            (serde_json::json!(null), 0),
+            (serde_json::json!({ "261231-1": 3 }), 0),
+            (serde_json::json!([good, 7, { "tab": -1 }]), 1),
+            (
+                serde_json::json!([good, { "tab": 9, "pane": 0, "id": "a" }]),
+                1,
+            ),
+            (
+                serde_json::json!([good, { "tab": 0, "pane": 9, "id": "a" }]),
+                1,
+            ),
+            // The shell's place, and the agent's: they stay what they are.
+            (
+                serde_json::json!([good, { "tab": 0, "pane": 0, "id": "a" }]),
+                1,
+            ),
+            (
+                serde_json::json!([good, { "tab": 1, "pane": 0, "id": "a" }]),
+                1,
+            ),
+            // Not a number ranch could be asked about.
+            (
+                serde_json::json!([good, { "tab": 2, "pane": 0, "id": "--file" }]),
+                1,
+            ),
+            (
+                serde_json::json!([good, { "tab": 2, "pane": 0, "id": "" }]),
+                1,
+            ),
+        ] {
+            let mut file = serde_json::to_value(&layout).unwrap();
+            file["swarms"] = saved.clone();
+            let back: Layout = serde_json::from_value(file).unwrap();
+            back.validate().unwrap();
+            let (restored, _) = back.workspace();
+            let (mut got, mut want) = (all_shown(&restored), all_shown(&w));
+            assert_eq!(restored.swarms().len(), left, "{saved}");
+            for shown in got.iter_mut().chain(&mut want).flatten() {
+                if matches!(shown, Shown::Swarm(_)) {
+                    *shown = Shown::Empty;
+                }
+            }
+            assert_eq!(got, want, "{saved}");
         }
     }
 }

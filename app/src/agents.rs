@@ -62,6 +62,9 @@ pub struct Panel {
     /// The voice hub is kept off the list, as the ear stands for it (P5-209): set while this
     /// Mac's sidebar shows the ear.
     pub tucked: bool,
+    /// The agents, by name, a swarm's row over the list stands for (P5-265): they are listed, but
+    /// have no row of their own.
+    pub gathered: HashSet<String>,
 }
 
 /// The groups folded to their heading and the workspaces folded to their title, their cards out
@@ -482,7 +485,10 @@ impl Panel {
     /// neither is its group, but for the row that stands for the group itself (P5-227).
     fn in_view(&self, agent: &Agent) -> bool {
         let workspace = self.workspace(agent);
-        if !self.listed(agent) || workspace.is_some_and(|name| self.folded.workspace(name)) {
+        if !self.listed(agent)
+            || self.gathered.contains(&agent.name)
+            || workspace.is_some_and(|name| self.folded.workspace(name))
+        {
             return false;
         }
         let group = self.group(agent);
