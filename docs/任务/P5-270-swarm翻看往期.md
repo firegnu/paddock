@@ -1,10 +1,13 @@
 # 任务：swarm 翻看往期
 
-2026-12-31，paddock/main 写。写细了，等用户看过开工。
+2026-12-31，paddock/main 写，用户当天看过同意开工（“可以，推送吧，派人开工 P5-270”），交给 paddock/dev-p5-270（Claude Code，中：`opus[1m]` / high）。
+路由：中 / 交叉审查不做 / 影响面：改行为（路由：常规（置信 0.58）、拿不准（安全和隐私 0.51）、拿不准（看得见 0.02）；样稿已选定、弹窗沿用 ⌘P 的，没有待定的设计，按中算；交叉审查：用户定主控直接审；影响面：多一种弹窗，会动左侧栏和圆桌，按改行为算）
 类型：功能变更
 依据：用户 12-31 开完第一场后：“现在做完之后，就停那了？”；看过主控列的四样缺口：“这些我觉得其实都是建立在ranch实现上的ui交互，并不是核心的东西，所以可以paddock继续做。”“把这些都记成一个个的任务，需要ranch的就写上需要ranch。”又定：“P5-270 排最前面”。“翻看往期只是看过程，不会重新开agents吧？”看过样稿：“按照你的建议来吧。”（列表选甲 弹出列表）
 执行：派出
-（理由：新弹窗、菜单、左侧栏和圆桌都要动，还要做图；和 P5-268 由同一个 agent 接着做，两件串行。）
+（理由：新弹窗、菜单、左侧栏和圆桌都要动，还要做图，派出去做、主控审更合适。P5-268 等它合并后另派。）
+提示：围绕已确认的使用目标完成变更，优先沿用现有机制。
+你是被委派的 agent：照本文件做，不要再开别的 agent。
 需要 ranch：否
 优先：高
 
@@ -12,10 +15,15 @@
 解散后左侧栏那一行就没了，再关掉标签页，paddock 里就打不开那一场了。留言和结论还在 ranch 那边，没丢。
 
 ## 先读
+- `AGENTS.md`「规矩」一节（编译目录、桌面窗口测试、截图不入库）。
 - 样稿 `docs/设计稿/P5-270-swarm往期和谈完以后/`：README 和 `swarm.html`，浏览器打开。这件只看第一排，列表只做「甲 弹出列表」；乙、丙没选。
-- ranch 仓库 `docs/CONTRACT.md`「ranch swarm」一节（`ls`、`show`），只读。
+- ranch 仓库 `/Users/firegnu/Developer/personal_projs/ranch/docs/CONTRACT.md`「ranch swarm」一节（`ls`、`show`），只读，不改 ranch。
 - `docs/DESIGN.md` §13：P5-3（⌘P）、P5-265（圆桌）。
 - 代码：`app/src/window_swarm.rs`、`swarm.rs`、`sidebar_swarm.rs`、`swarm_view.rs`、`swarm_draw.rs`、`menu.rs`、`local_only.rs`，⌘P 的弹窗怎么画（`window.rs`、`popover`）。
+
+## 在哪里干活
+- worktree：`/Users/firegnu/Developer/personal_projs/paddock-worktrees/p5-270-past-swarms`，分支 `p5-270-past-swarms`（已从 main 建好）。只动 `app/` 和 `docs/`。
+- 编译前设 `CARGO_TARGET_DIR=$HOME/Developer/personal_projs/paddock-worktrees/.target/p5-270-past-swarms`。
 
 ## 要做的
 样子、文案照样稿，界面文字用英文，颜色从主题取。
@@ -41,12 +49,23 @@
   1. 列表：新的在前、按天分开、解散的也在，不认识的原因照原文；找题目和目录。
   2. 打开解散了的一场：看得到留言和结论，读完不再读，除了 `ls`、`show` 不跑别的命令；重开 paddock 标签页还在。
   3. 不打开列表时，一次 `ranch swarm` 都不多跑；左侧栏不出现解散的。
-- `app/` 下 `cargo test --all-targets`、`cargo clippy --all-targets -- -D warnings`、`cargo fmt --check`，`git diff --check`。
-- 给 `shot` 加画法，交图：左下角菜单、左侧栏的小时钟、列表、找到和找不到、一场都没有、打开解散了的一场；列表再交一张浅色。左侧栏没有 swarm 时改前、改后各一张。
-- 交图前用 `shot --do` 走一遍：打开菜单 → `Past Swarms…` → 打字找 → 回车打开 → 关掉再从小时钟打开。
+- `app/` 下 `cargo test --all-targets`、`cargo clippy --all-targets -- -D warnings`、`cargo fmt --check`各跑一次，`git diff --check`。
+- 给 `shot` 加画法，交图（编的数据，放 `/private/tmp` 下自己的目录，不入库，回复里写路径）：左下角菜单、左侧栏的小时钟、列表、找到和找不到、一场都没有、打开解散了的一场；列表再交一张浅色。左侧栏没有 swarm 时改前、改后各一张。
+- 交图前用 `shot --do` 走一遍，逐步看图，不对的先改好：打开菜单 → `Past Swarms…` → 打字找 → 回车打开 → 关掉再从小时钟打开。
 - `docs/DESIGN.md` §13 加 P5-270 一条。
+- 觉得不够，在回复里说，不要自己加。
 
 ## 不做
 - 列表里预览结论（乙）、左侧栏常驻往期（丙）、删除往期、拿旧题目再开一场。
 - `Send to…` 和解散的改动：P5-268。
 - 同一件任务的几场归在一起：P5-266 再定。
+- 不真的开一场 swarm，也不停、不解散：真的 `ranch` 只跑 `ranch swarm ls`、`ranch swarm show <场号>` 和 `ranch swarm --help`。
+- 不改 ranch、corral，不改任何别的仓库；不碰用户现有的 agent（`corral ls` 里的都不要 `send`、`stop`、`keys`）。测试和画图不读写用户真实的 `~/.local/state/paddock`。
+- 真实往期的题目和内容不写进测试、图、文档和提交：仓库是公开的。
+- 不要按项目名或路径批量杀进程（`pkill -f paddock` 这类）；停自己起的进程用起的时候记下的 PID。
+- 不用脚本模拟系统按键或鼠标，不截全屏。
+- 字段不够用、行为和约定不符，或者碰到别的要拿主意的事：停下来，在回复里写清问题、可选办法和你的建议，结束这一轮，等主控回复。主控的决定写进完成记录。
+- 不合并到 main，不推送。只在 `p5-270-past-swarms` 上提交。
+
+## 做完
+在本文件末尾追加「## 完成记录」（在你的分支里提交）：做了什么、验证了什么（包括用 `shot --do` 走了哪几步、结果怎样）、拿主意的地方、没做的事、踩过的坑，各几句话；试不到、要留给用户的写明。回复里只写这几样，加上图放在哪、有没有要主控决定的事。命令都在前台跑完，全部做完后，回复最后一行写 DONE。
