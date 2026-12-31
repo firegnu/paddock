@@ -381,9 +381,10 @@ impl Swarm {
 
     /// What closing it does, to be asked about before it is done.
     pub fn closes(&self) -> String {
-        let kept = match self.concluded() {
-            true => "The board and conclusion are kept.",
-            false => "The board is kept.",
+        let kept = match self.paper() {
+            Some(_) if self.concluded() => "The board and conclusion are kept.",
+            Some(_) => "The board and draft are kept.",
+            None => "The board is kept.",
         };
         match self.agents() {
             (0, _) => kept.to_owned(),
@@ -1129,6 +1130,39 @@ exit {exit}
         assert_eq!(
             (seconds(9.9), seconds(71.0)),
             ("9s".into(), "1m 11s".into())
+        );
+    }
+
+    #[test]
+    fn closing_says_what_is_kept() {
+        let closes = |conclusion: Option<&str>, draft: Option<&str>| {
+            let member = Member {
+                state: "waiting".into(),
+                ..Member::default()
+            };
+            let swarm = Swarm {
+                members: vec![member.clone(), member],
+                conclusion: conclusion.map(str::to_owned),
+                draft: draft.map(str::to_owned),
+                ..Swarm::default()
+            };
+            swarm.closes()
+        };
+        assert_eq!(
+            closes(Some("By pane."), Some("By pane?")),
+            "Closes its 2 agents. The board and conclusion are kept."
+        );
+        assert_eq!(
+            closes(None, Some("By pane?")),
+            "Closes its 2 agents. The board and draft are kept."
+        );
+        assert_eq!(
+            closes(None, Some(" \n")),
+            "Closes its 2 agents. The board is kept."
+        );
+        assert_eq!(
+            closes(None, None),
+            "Closes its 2 agents. The board is kept."
         );
     }
 }

@@ -84,15 +84,15 @@
 - `shot` 加了 `--swarm unclosed`（第一次解散剩两个），假 corral 对正在干活的 `paddock/icons` 回 `not_idle`。DESIGN §13 加了 P5-268，改了 P5-270 里“解散了的只能看”那句；P5-265 没有写错的地方，没改。
 
 **验证了什么**
-- `cargo test --all-targets`（库测试 1184 条，另有 1 条原来就跳过）、`cargo clippy --all-targets -- -D warnings`、`cargo fmt --check`、`git diff --check` 都通过。现有测试没改。
-- 新测试 10 条，都用假 ranch、假 corral，任务里列的 4 类都有。测试和实现是一起写的，没有先单独跑红；事后故意弄坏三处（不理用户的话、不认 worktree、讨论中也给 `×`），对应的测试都红了，再还原。
+- `cargo test --all-targets`（库测试 1184 条，审后加的那条另跑，另有 1 条原来就跳过）、`cargo clippy --all-targets -- -D warnings`、`cargo fmt --check`、`git diff --check` 都通过。现有测试没改。
+- 新测试 11 条，都用假 ranch、假 corral，任务里列的 4 类都有。解散确认的文案那条是先跑红再改的；其余 10 条和实现一起写，没有先单独跑红，事后故意弄坏三处（不理用户的话、不认 worktree、讨论中也给 `×`），对应的测试都红了，再还原。
 - `shot --do` 走了三趟，逐步看过图，结果都对：
   - `Send to…` → 往下换两次人 → 写一句 → 回车（对方正忙，写明原因，人和话都在）；另一趟用默认的主控直接送到，那一条写明送给谁、几点。送出的原文在 `shot` 的输出里核对过。
   - `Close swarm` → 确认 → 两个没关掉 → 再点 → 确认 → 解散后的那句。
   - 左侧栏移上去出 `×` → `Cancel` → `×` → 确认 → 写明没关掉的两个。
 
 **拿主意的地方**
-- 只有初稿时，解散的确认写 `The board is kept.`，照任务文件“没有结论时只说 board”；初稿其实也留着。
+- 只有初稿时，解散的确认写 `The board and draft are kept.`，圆桌和左侧栏都是；结论和初稿都没有时写 `The board is kept.`（主控定，照样稿；上文“没有结论时只说 board”以这条为准）。
 - 同一仓库有好几个主控时不预选。选中的 agent 退出后也不换成别人，写 `… is no longer running.`。
 - 面板关掉再打开，没送成的话和选的人还在；paddock 退出就没了。面板在送的途中被关掉，没送成的原因写在下面那一条。
 - corral 说不准有没有送到时，写 `Sent to …. corral can’t tell if it arrived. Check its pane.`。
