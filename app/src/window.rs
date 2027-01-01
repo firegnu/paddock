@@ -2282,7 +2282,8 @@ impl PaddockWindow {
     /// The other machines' rows that ring, for the bell on show: it counts every machine's.
     /// Loop and swarm notices ring it too, whichever machine is on show.
     fn rung_elsewhere(&self, cx: &gpui::App) -> Vec<crate::attention::Item> {
-        let notices = self.inbox_notices(cx).into_iter().map(|notice| {
+        let notices = self.inbox_notices(cx).into_iter();
+        let notices = notices.filter(|notice| notice.rings()).map(|notice| {
             use crate::attention::{Item, Kind};
             Item {
                 failed_turn: false,
@@ -8191,6 +8192,7 @@ impl Render for PaddockWindow {
             looks: self.looks.ids(),
             queued_answers: self.looks.queued(),
             talks: self.talks(),
+            set_up: self.set_up(),
         };
         let cairn = cairn_view::Frame {
             cwd: follow.as_ref().map(|f| f.cwd.clone()),

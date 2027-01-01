@@ -19,6 +19,11 @@ const HELP: &str = "paddock ctl (JSON output)\n\
   task ask ID REASON | task ask ID --clear\n\
   Private tasks only, in your repository. Use --file - for stdin (64 KiB JSON limit).\n\
   Task commands accept --instance ID and writes accept --request-id ID.\n\
+  swarm suggest --file PATH|- [--instance ID] [--request-id ID]\n\
+  swarm suggestion ID [--instance ID]\n\
+  Controllers only. Sets a swarm up for the user, who starts it or not; it starts nothing.\n\
+  The file is JSON: topic and why, and if wanted cwd, task, members, leader, turns, minutes\n\
+  (members and leader as in ranch swarm start --roster).\n\
   request REQUEST --instance ID\n\
   close (--pane PANE|--tab TAB) --instance ID [--request-id ID]\n\
         [--confirmation TOKEN --confirm-shells]\n\n\
@@ -40,6 +45,9 @@ fn parse(args: Vec<String>, caller: Caller) -> Result<Message> {
     let verb = args.first().context("missing ctl command")?;
     if verb == "task" {
         return task::parse(&args[1..], caller);
+    }
+    if verb == "swarm" {
+        return swarm::parse(&args[1..], caller);
     }
     let mut values = BTreeMap::new();
     let mut command = Vec::new();
@@ -250,7 +258,14 @@ fn execute(args: Vec<String>) -> Result<Value> {
             instance = caller.paddock_instance.clone();
         } else {
             let mut found = instances(caller)?;
-            if found.is_empty() && matches!(message.operation, Operation::Task { .. }) {
+            if found.is_empty()
+                && matches!(
+                    message.operation,
+                    Operation::Task { .. }
+                        | Operation::Suggest { .. }
+                        | Operation::Suggestion { .. }
+                )
+            {
                 return Ok(error("instance_unavailable", "paddock is not running"));
             }
             if found.len() > 1 && (caller.name.is_some() || caller.corral_instance.is_some()) {
@@ -288,6 +303,9 @@ fn execute(args: Vec<String>) -> Result<Value> {
     message.instance = instance.context("no paddock instance available")?;
     match exchange(&message) {
         Ok(mut value) => {
+            if matches!(message.operation, Operation::Suggest { .. }) {
+                value = swarm::settled(&message, value);
+            }
             value["instance"] = json!(message.instance);
             if message.request_id.is_some() {
                 value["request_id"] = json!(message.request_id);
@@ -304,7 +322,7 @@ fn execute(args: Vec<String>) -> Result<Value> {
     }
 }
 
-fn expand_home(path: &str) -> Result<PathBuf> {
+pub(super) fn expand_home(path: &str) -> Result<PathBuf> {
     if path == "~" || path.starts_with("~/") {
         let home = std::env::var_os("HOME").context("HOME is not set")?;
         Ok(PathBuf::from(home).join(path.strip_prefix("~/").unwrap_or("")))

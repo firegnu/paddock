@@ -57,6 +57,12 @@ impl Row {
 pub enum Target {
     Loop(std::path::PathBuf),
     Swarm(String),
+    /// A swarm a controller set up, by the suggestion's id, and whether the user has had it open
+    /// (DESIGN §13 P5-277).
+    Suggestion {
+        id: String,
+        seen: bool,
+    },
 }
 
 impl From<&str> for Target {
@@ -81,7 +87,7 @@ impl Notice {
     pub fn kind(&self) -> &'static str {
         match self.repo {
             Target::Loop(_) => "Loop",
-            Target::Swarm(_) => "Swarm",
+            Target::Swarm(_) | Target::Suggestion { .. } => "Swarm",
         }
     }
 
@@ -89,10 +95,19 @@ impl Notice {
         format!("{} · {}", self.kind(), self.name)
     }
 
-    /// Its row, under `Needs you` or `New replies`.
+    /// Whether the bell counts it: not a suggestion the user has looked at.
+    pub fn rings(&self) -> bool {
+        !matches!(self.repo, Target::Suggestion { seen: true, .. })
+    }
+
+    /// Its row, under `Needs you` or `New replies`, or `Read` once it does not ring.
     fn row(&self) -> Row {
         Row {
-            group: if self.needs { Group::Needs } else { Group::New },
+            group: match self.rings() {
+                false => Group::Read,
+                true if self.needs => Group::Needs,
+                true => Group::New,
+            },
             agent: None,
             machine: None,
             notice: Some(self.clone()),
@@ -492,7 +507,8 @@ pub fn line(
         sent: None,
     };
     if let Some(notice) = &row.notice {
-        let tone = if notice.needs {
+        let suggested = matches!(notice.repo, Target::Suggestion { .. });
+        let tone = if notice.needs && !suggested {
             Tone::Waiting
         } else {
             Tone::New

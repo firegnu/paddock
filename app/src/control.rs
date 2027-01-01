@@ -29,6 +29,8 @@ use std::os::unix::fs::PermissionsExt;
 #[path = "control_cli.rs"]
 mod cli;
 pub use cli::run;
+#[path = "control_swarm.rs"]
+mod swarm;
 #[path = "control_task.rs"]
 mod task;
 pub use task::{Changes, TaskCommand};
@@ -103,6 +105,14 @@ pub enum Operation {
     },
     AgentShell {
         name: String,
+    },
+    /// A swarm set up for the user to look over; it starts nothing (DESIGN §13 P5-277).
+    Suggest {
+        suggestion: crate::swarm_suggest::Asked,
+    },
+    /// What became of one, by its ID.
+    Suggestion {
+        id: String,
     },
     Inspect,
     Instances,
@@ -567,7 +577,11 @@ impl Operation {
         }
         matches!(
             self,
-            Self::Open { .. } | Self::Close { .. } | Self::Browse { .. } | Self::AgentShell { .. }
+            Self::Open { .. }
+                | Self::Close { .. }
+                | Self::Browse { .. }
+                | Self::AgentShell { .. }
+                | Self::Suggest { .. }
         )
     }
 }

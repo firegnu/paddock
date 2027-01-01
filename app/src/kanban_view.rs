@@ -178,6 +178,9 @@ pub struct Frame {
     pub queued_answers: Vec<(PathBuf, String)>,
     /// The swarms on a task, whichever repository's (P5-266).
     pub talks: Vec<Talk>,
+    /// The tasks a controller set a swarm up for, which waits for the user: their repository, id
+    /// and the controller (P5-277).
+    pub set_up: Vec<(PathBuf, String, String)>,
 }
 
 /// What the tab asks of the window.
@@ -359,6 +362,8 @@ pub struct KanbanView {
     /// The swarms on a task, as the window gives them; and of those on the board's own tasks, by
     /// task, the one started last, with its time as the card shows it.
     told: Vec<Talk>,
+    /// The tasks a controller set a swarm up for (P5-277).
+    set_up: Vec<(PathBuf, String, String)>,
     talks: HashMap<String, (Talk, String)>,
     /// The repository whose board is before the user's eyes, once the window was told.
     shown: Option<PathBuf>,
@@ -483,6 +488,7 @@ impl KanbanView {
             looks: Vec::new(),
             queued_answers: Vec::new(),
             told: Vec::new(),
+            set_up: Vec::new(),
             talks: HashMap::new(),
             shown: None,
             wanted: None,
@@ -556,6 +562,10 @@ impl KanbanView {
             }
             // The open menu lists their repositories.
             changed |= self.rebuild() || self.menu.is_some();
+        }
+        if frame.set_up != self.set_up {
+            self.set_up = frame.set_up;
+            changed = true;
         }
         if frame.talks != self.told {
             self.told = frame.talks;
@@ -4960,8 +4970,8 @@ impl KanbanView {
             };
             footer_icon::icon(icon, color, ui.scale(15.0 / footer_icon::SIZE))
         };
-        let button = |id: &'static str, icon: Icon, words: &'static str| {
-            let tip = Tip::new(words, &theme, ui);
+        let button = |id: &'static str, icon: Icon, words: &str| {
+            let tip = Tip::new(words.to_owned(), &theme, ui);
             div()
                 .id(id)
                 .flex()
@@ -5061,6 +5071,14 @@ impl KanbanView {
                 Some(_) => "Open swarm",
                 None => "Discuss in swarm",
             };
+            let by = self
+                .set_up
+                .iter()
+                .find(|(repo, id, _)| going.is_none() && (repo, id) == (&board.repo, &card.id));
+            let words = match by {
+                Some((_, _, by)) => format!("{words} · {by} set one up"),
+                None => words.to_owned(),
+            };
             let task = new_swarm_view::Task {
                 id: card.id.clone(),
                 title: card.title.clone(),
@@ -5071,7 +5089,7 @@ impl KanbanView {
                 },
             };
             bar = bar.child(
-                button("kanban-discuss", Icon::Swarm, words)
+                button("kanban-discuss", Icon::Swarm, &words)
                     .debug_selector(|| "kanban-discuss".into())
                     .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
                         cx.stop_propagation();

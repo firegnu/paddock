@@ -205,6 +205,8 @@ pub struct SendSwarmView {
     own: Vec<String>,
     /// To whom: nobody until it is clear who, or the person says.
     chosen: Option<String>,
+    /// The controller that suggested the swarm (P5-277).
+    by: Option<String>,
     input: Entity<TextInput>,
     typed: ScrollHandle,
     list: ScrollHandle,
@@ -239,6 +241,7 @@ impl SendSwarmView {
     pub fn new(
         paper: Paper,
         swarm: &Swarm,
+        by: Option<String>,
         sidebar: Entity<Sidebar>,
         at: Rc<Cell<Bounds<Pixels>>>,
         theme: Rc<Theme>,
@@ -272,6 +275,7 @@ impl SendSwarmView {
             homes: HashMap::new(),
             own: Vec::new(),
             chosen: None,
+            by,
             input,
             typed: ScrollHandle::new(),
             list: ScrollHandle::new(),
@@ -285,8 +289,8 @@ impl SendSwarmView {
         this
     }
 
-    /// Finds the controller of the swarm's repository, and picks it unless one is picked: again
-    /// once there are others.
+    /// Picks the controller that suggested the swarm (P5-277), if it is there. Finds that of the
+    /// swarm's repository, and picks it unless one is picked: again once there are others.
     fn find(&mut self, cx: &mut Context<Self>) {
         let seen = self.sidebar.read(cx).seen().into_iter();
         let seen: Vec<Seen> = seen.filter(|agent| agent.controller).collect();
@@ -298,6 +302,10 @@ impl SendSwarmView {
             return;
         }
         self.looked = seen.clone();
+        let by = self.by.as_ref().filter(|_| self.chosen.is_none());
+        if by.is_some_and(|by| seen.iter().any(|agent| &agent.name == by)) {
+            self.chosen = self.by.clone();
+        }
         let cwd = self.cwd.clone();
         let found = cx.background_spawn(async move { controllers(&cwd, seen) });
         self.finding = cx.spawn(async move |this, cx| {

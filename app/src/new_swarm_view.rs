@@ -7,7 +7,9 @@
 //! reason. How often each may speak and how long they talk are Settings' own, to be changed for this
 //! one only (P5-267). Opened from a card on the board it is on that task (P5-266): the topic and
 //! the folder filled in, the task's id beside its title for as long as the folder is in the task's
-//! repository.
+//! repository. One a controller set up is filled in from that (P5-277), with who suggested it and
+//! why over the rest, and can be refused; once the controller has another for it, what is here stays
+//! and the other is offered.
 use crate::{
     activity, card,
     fonts::UiFont,
@@ -18,6 +20,7 @@ use crate::{
     right_panel::Tip,
     swarm::{self, Limits, Start},
     swarm_roster::{self, Choice, Defaults, Listed, Offer, Roster, Row},
+    swarm_suggest::Suggestion,
     text_input::{self, Changed, TextInput},
     theme::Theme,
     view::hsla,
@@ -72,6 +75,10 @@ pub enum NewSwarmEvent {
     Failed(String),
     /// Esc, ⌘W, the × or a click on the dimmed window.
     Close,
+    /// The suggestion is not needed.
+    Decline,
+    /// The newer suggestion is to take the place of what is here.
+    UseNewer,
 }
 
 /// The task on the board a swarm is to discuss (P5-266).
@@ -119,6 +126,9 @@ enum Menu {
     Add,
 }
 
+/// What the user can change: the topic, who takes part, the folder and how long.
+type Filled = (String, Roster, String, Limits);
+
 pub struct NewSwarmView {
     theme: Rc<Theme>,
     /// The code font, for the task's id.
@@ -147,6 +157,11 @@ pub struct NewSwarmView {
     /// It did: nothing more is to be done here.
     started: bool,
     failure: Option<String>,
+    /// The suggestion it was filled in from, and the one offered in place of what is here.
+    from: Option<Suggestion>,
+    newer: Option<Suggestion>,
+    /// As it was filled in, to tell whether the user changed anything.
+    first: Filled,
     rise: f32,
     _typing: [Subscription; 2],
 }
@@ -231,6 +246,7 @@ impl NewSwarmView {
     ) -> Self {
         let colors = colors(&theme);
         let words = task.as_ref().map(Task::topic).unwrap_or_default();
+        let first = (words.clone(), Roster::default(), cwd.clone(), limits);
         let topic = cx.new(|cx| TextInput::new(words, "", colors, cx).wrapping(true));
         let typing = cx.subscribe(&topic, |this, topic, _: &Changed, cx| {
             if topic.read(cx).at_end() {
@@ -260,11 +276,89 @@ impl NewSwarmView {
             starting: false,
             started: false,
             failure: None,
+            from: None,
+            newer: None,
+            first,
             rise: 0.0,
             _typing: [typing, finding],
         };
         this.look(cx);
         this
+    }
+
+    /// Filled in as `one` has it, the rest as Settings has it.
+    pub fn suggested(
+        theme: Rc<Theme>,
+        mono: Font,
+        one: Suggestion,
+        usual: Limits,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let on = one.asked.task.clone().zip(one.repo.clone());
+        let task = on.map(|(id, repo)| Task {
+            id,
+            title: one.name(),
+            repo,
+            file: String::new(),
+        });
+        let cwd = one.asked.cwd.clone().unwrap_or_default();
+        let mut this = Self::new(theme, mono, task, cwd, usual, cx);
+        let words = one.asked.topic.trim().to_owned();
+        this.topic.update(cx, |topic, cx| topic.set_text(words, cx));
+        (this.roster, this.limits) = (one.asked.roster(), one.asked.limits(usual));
+        this.from = Some(one);
+        this.first = this.filled_in(cx);
+        this
+    }
+
+    fn filled_in(&self, cx: &App) -> Filled {
+        let topic = self.topic.read(cx).text().to_owned();
+        (topic, self.roster.clone(), self.cwd.clone(), self.limits)
+    }
+
+    /// Whether the user changed anything in it, or it is starting: nothing takes its place then.
+    pub fn changed(&self, cx: &App) -> bool {
+        self.starting || self.filled_in(cx) != self.first
+    }
+
+    /// Does `change` for paddock: what the user changed is told from it still.
+    fn by_itself(
+        &mut self,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&mut Self, &mut Context<Self>),
+    ) {
+        let changed = self.changed(cx);
+        change(self, cx);
+        if !changed {
+            self.first = self.filled_in(cx);
+        }
+    }
+
+    /// The suggestion it was filled in from.
+    pub fn from(&self) -> Option<&Suggestion> {
+        self.from.as_ref()
+    }
+
+    /// The suggestion that is decided with it: the newer one if there is one.
+    pub fn stands_for(&self) -> Option<&str> {
+        let one = self.newer.as_ref().or(self.from.as_ref());
+        one.map(|one| one.id.as_str())
+    }
+
+    /// Offers `newer` in place of what is here, or nothing any more.
+    pub fn offer(&mut self, newer: Option<Suggestion>, cx: &mut Context<Self>) {
+        if self.newer != newer {
+            self.newer = newer;
+            cx.notify();
+        }
+    }
+
+    pub fn task(&self) -> Option<&Task> {
+        self.task.as_ref()
+    }
+
+    pub fn starting(&self) -> bool {
+        self.starting
     }
 
     /// Finds out what can be chosen now and what each uses by itself: each time it is opened.
@@ -288,6 +382,9 @@ impl NewSwarmView {
             let kinds = kinds.await;
             let _ = this.update(cx, |this, cx| {
                 this.offer.take_kinds(kinds);
+                if this.from.is_some() && !this.starting {
+                    this.by_itself(cx, |this, _| this.offer.fit(&mut this.roster));
+                }
                 cx.notify();
             });
         })
@@ -356,7 +453,9 @@ impl NewSwarmView {
         let was = self.task.as_ref().map(Task::topic);
         if !self.starting && was.as_deref() == Some(self.topic.read(cx).text()) {
             let words = task.topic();
-            self.topic.update(cx, |topic, cx| topic.set_text(words, cx));
+            self.by_itself(cx, |this, cx| {
+                this.topic.update(cx, |topic, cx| topic.set_text(words, cx));
+            });
         }
         self.task = Some(task);
     }
@@ -375,16 +474,23 @@ impl NewSwarmView {
     /// something already, or is on a task; numbers not changed here follow Settings even then. Who
     /// takes part is kept or not as the numbers are.
     pub fn reopen(&mut self, cwd: String, usual: Limits, cx: &mut Context<Self>) {
-        if !self.starting {
-            let empty = self.task.is_none() && self.topic.read(cx).text().is_empty();
-            if empty {
-                self.cwd = cwd;
-                self.roster = Roster::default();
-            }
-            if empty || self.limits == self.usual {
-                self.limits = usual;
-            }
-            self.usual = usual;
+        // A suggestion is as it came until the user changes it, whatever could not be shown before.
+        if let Some(one) = self.from.as_ref().filter(|_| !self.changed(cx)) {
+            (self.roster, self.limits) = (one.asked.roster(), one.asked.limits(usual));
+            self.first = self.filled_in(cx);
+        }
+        if !self.starting && self.from.is_none() {
+            self.by_itself(cx, |this, cx| {
+                let empty = this.task.is_none() && this.topic.read(cx).text().is_empty();
+                if empty {
+                    this.cwd = cwd;
+                    this.roster = Roster::default();
+                }
+                if empty || this.limits == this.usual {
+                    this.limits = usual;
+                }
+                this.usual = usual;
+            });
         }
         self.open = None;
         self.look(cx);
@@ -1330,6 +1436,118 @@ impl NewSwarmView {
             .child(task.id.clone())
     }
 
+    /// A strip over the rest about `one`, on `ground`: whose it is, and then what is put in it.
+    fn strip(&self, one: &Suggestion, ground: Hsla, ui: &UiFont) -> Div {
+        let kind = one.by.kind.as_deref().unwrap_or_default();
+        let color = self.fg(card::brand(kind).color);
+        let icon = match kind_icon::of(kind) {
+            Some(icon) => icon.render(ui.px(18.0), color),
+            None => footer_icon::sized(Icon::Swarm, color, ui.scale(18.0)).into_any_element(),
+        };
+        div()
+            .flex_shrink_0()
+            .flex()
+            .gap(ui.px(10.0))
+            .px(ui.px(14.0))
+            .py(ui.px(11.0))
+            .rounded(ui.px(12.0))
+            .bg(ground)
+            .line_height(ui.px(20.0))
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .w(ui.px(20.0))
+                    .pt(ui.px(1.0))
+                    .child(icon),
+            )
+    }
+
+    fn strong(&self, words: String) -> Div {
+        div()
+            .text_color(self.fg(|t| t.bright))
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(words)
+    }
+
+    /// Who suggested what is here, how long ago and why.
+    fn suggestion(&self, one: &Suggestion, ui: &UiFont) -> Div {
+        let age = card::short_time(Some(models::now() as f64 - one.at));
+        let age = div()
+            .flex_shrink_0()
+            .text_size(ui.px(12.5))
+            .text_color(self.fg(|t| t.agents_dimmer))
+            .child(format!("{age} ago"));
+        let why = div()
+            .id("new-swarm-reason")
+            .mt(ui.px(2.0))
+            .max_h(ui.px(REASON))
+            .overflow_y_scroll()
+            .child(one.asked.why.trim().to_owned());
+        let who = self.strong(format!("{} suggests this", one.by.name));
+        let first = div().flex().justify_between().gap(ui.px(10.0));
+        let words = div()
+            .flex_1()
+            .min_w(px(0.0))
+            .child(first.child(who).child(age))
+            .child(why);
+        let ground = self.fg(|t| t.agents_accent).opacity(0.10);
+        self.strip(one, ground, ui)
+            .child(words)
+            .debug_selector(|| "new-swarm-suggested".into())
+    }
+
+    /// A newer one came while this was open or changed: the user says whether it takes its place.
+    fn newer(&self, one: &Suggestion, ui: &UiFont, cx: &mut Context<Self>) -> Div {
+        let what = match self.from {
+            Some(_) => "changed its suggestion.",
+            None => "set one up for this task.",
+        };
+        let words = div()
+            .flex_1()
+            .min_w(px(0.0))
+            .flex()
+            .flex_wrap()
+            .gap_x(ui.px(5.0))
+            .child(self.strong(format!("{} {what}", one.by.name)))
+            .child("Yours is kept.");
+        let button = self
+            .second("new-swarm-use-newer", "Use the new one", ui)
+            .when(!self.starting, |button| {
+                button.on_click(
+                    cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(NewSwarmEvent::UseNewer)),
+                )
+            });
+        let ground = self.fg(|t| t.agents_yellow).opacity(0.14);
+        self.strip(one, ground, ui)
+            .child(words)
+            .child(button)
+            .items_center()
+            .debug_selector(|| "new-swarm-newer".into())
+    }
+
+    /// A button beside the one that starts it, which is off while it starts.
+    fn second(&self, id: &'static str, words: &'static str, ui: &UiFont) -> Stateful<Div> {
+        let (text, bright) = (self.fg(|t| t.agents_text), self.fg(|t| t.bright));
+        div()
+            .id(id)
+            .debug_selector(move || id.into())
+            .flex_shrink_0()
+            .h(ui.px(32.0))
+            .px(ui.px(13.0))
+            .flex()
+            .items_center()
+            .rounded(ui.px(9.0))
+            .bg(text.opacity(0.075))
+            .whitespace_nowrap()
+            .child(words)
+            .map(|button| match self.starting {
+                true => button.opacity(OFF),
+                false => button
+                    .cursor_pointer()
+                    .hover(move |button| button.text_color(bright)),
+            })
+    }
+
     /// Why it could not be started, as ranch says it.
     fn failure(&self, why: &str, ui: &UiFont) -> Div {
         let (text, red) = (self.fg(|t| t.agents_text), self.fg(|t| t.agents_red));
@@ -1499,6 +1717,14 @@ impl Render for NewSwarmView {
                     })),
                 false => start.opacity(OFF),
             });
+        let decline = self.from.is_some().then(|| {
+            self.second("new-swarm-decline", "Not needed", &ui)
+                .when(!self.starting, |button| {
+                    button.on_click(
+                        cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(NewSwarmEvent::Decline)),
+                    )
+                })
+        });
         let note = "A Lead (Claude Code) joins to run it, and wraps up when time is out. \
                     They’re asked not to change any files, but nothing stops them.";
         let foot = div()
@@ -1515,8 +1741,11 @@ impl Render for NewSwarmView {
                     .text_color(dim)
                     .child(note),
             )
+            .children(decline)
             .child(start);
         let failure = self.failure.as_ref().map(|why| self.failure(why, &ui));
+        let newer = self.newer.as_ref().map(|one| self.newer(one, &ui, cx));
+        let suggested = self.from.as_ref().map(|one| self.suggestion(one, &ui));
         let panel = div()
             .id("new-swarm")
             .debug_selector(|| "new-swarm".into())
@@ -1543,6 +1772,8 @@ impl Render for NewSwarmView {
             .text_color(text)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(header)
+            .children(newer)
+            .children(suggested)
             // Only this scrolls when there are more lines than room: Start stays in view.
             .child(
                 div()

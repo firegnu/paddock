@@ -51,7 +51,7 @@ impl TaskCommand {
     }
 }
 
-fn body(path: String) -> Result<String> {
+pub(super) fn body(path: String) -> Result<String> {
     let input: Box<dyn Read> = if path == "-" {
         Box::new(std::io::stdin())
     } else {

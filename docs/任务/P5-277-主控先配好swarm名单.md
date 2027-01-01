@@ -84,3 +84,41 @@
 
 ## 做完
 在本文件末尾加「## 完成记录」，在分支里提交：做了什么、验证了什么、拿主意的地方、没做的事、踩过的坑（没有就写没有），各几句话，再写图放在哪里（放 worktree 外的临时目录，给绝对路径，改前、改后成对命名）。回复里只写这几样和要主控决定的事。命令都在前台跑完，全部做完后，回复最后一行写 DONE。
+
+## 完成记录
+
+**做了什么**
+- 命令：`paddock ctl swarm suggest --file <文件或 ->` 交建议，`paddock ctl swarm suggestion <编号>` 查结果（`waiting`、`started` 带场号、`declined`、`replaced`）。建议存在 `swarm-suggestions.json`，不动界面，也不会答 `busy`。主要在 `swarm_suggest.rs`、`control_swarm.rs`、`window_swarm_suggest.rs`。
+- 界面照样稿甲：铃铛多一条，点开是填好的开场窗口，最上面写谁建议、为什么，多一个 `Not needed`；改到一半主控又交，保留用户的，问要不要换；看板卡片的蜂巢提示写明谁配好了，点开就是填好的。
+- 由建议开的场，`Send to…` 先选交建议的主控，不在了照旧。谁建议的留在记录里，P5-279 可以用。
+- `docs/DESIGN.md` 先改（§13 P5-39、P5-277），再写代码；`paddock` 技能加了一节；`shot` 加了 `--do 'suggest 文件'` 这一步。
+
+**验证了什么**
+- 「怎么算做完」列的 5 项各一个测试，写完先跑，5 个都因为还没有这个功能而失败，做完后通过。现有测试一个没改。
+- 最终代码上：`cargo test --all-targets` 分成 lib 和其余两部分跑，1227 + 1545 过，0 失败，2 个忽略；`cargo clippy --all-targets -- -D warnings`、`cargo fmt --check`、`git diff --check` 都过。测试和 clippy 比要求多跑了一次：第一遍全过之后又修了一处（见「踩过的坑」）。
+- `shot --do` 走了两遍：
+  1. 铃铛点开 → claude 加到 3 个 → 主控又交一份 → Start。用户改的还在，假 `ranch` 收到的是 3 个 claude，页面打开，铃铛里那条没了。
+  2. 铃铛点开 → `Not needed`，铃铛里那条没了。另外试了只按 Esc：不算决定，挪到 Read，不计数，能再打开。
+- 命令行到程序这一段没有自动测试，起了一个隔离的测试实例（自己的 HOME、假 `corral` 和 `ranch`，按 PID 停）手工试过：交、从标准输入交、查都对；强度写错、多写字段、不是主控、编号不存在都当场拒绝；重开后还查得到。
+
+**拿主意的地方**
+- 没写任务编号的建议各算各的，不互相替换；写了任务编号，目录就得在 Git 仓库里。
+- 主控又交了一份，用户没换、照自己的开了：新那份也算 `started`，记同一个场号。
+- 查结果不限是谁；交建议要主控。`Send to…` 按名字认主控，重开过的同名主控也算。
+- 看板卡片的窗口用户自己已经改过时，点蜂巢仍打开用户那份，上面提示主控配好了一份，可以换。
+- 打开窗口时 `ranch` 答不出能选什么，就和现在一样只显示种类；这时点 Start 也只按种类开，不会带着看不见的模型和强度。
+
+**没做的事**
+- 没开真的 swarm，没碰正在跑的 paddock，没跑 `install-skills`。留给用户装上以后试：真主控交一份，从铃铛打开、开场；`Send to…` 先选中那个主控（`shot` 没走到这一步，也没有专门的测试）。
+- 用户改到一半的内容只在内存里，退出 paddock 就没了，建议本身还在。
+- 900 点高的窗口里多了上面那条，`How long they talk` 要往下滚才看得到，`Start swarm` 一直在。
+
+**踩过的坑**
+- 第一次打开时 `ranch` 答不出，名单里的模型和强度会被清掉，再打开也回不来。已修：用户没改过的，每次打开都照建议重填；在第 2 项测试里补了这一步，先看它失败再修。
+
+**图**（都在 `/private/tmp/claude-501/s/471501597162/scratchpad/p5-277/pictures/`，是编的数据）
+- 铃铛：`01-bell-before-dark.png`、`01-bell-after-dark.png`；选中那条 `02-bell-preview-after-dark.png`；看过以后 `03-bell-read-after-dark.png`
+- 开场窗口：`04-dialog-before-dark.png`、`04-dialog-after-dark.png`、`04-dialog-after-light.png`
+- 主控又换了一份（改前没有这个）：`05-changed-after-dark.png`
+- 看板蜂巢提示：`06-hive-before-dark.png`、`06-hive-after-dark.png`
+- 走完以后：`07-started-after-dark.png`（假 `ranch` 回的是固定的一场，题目和人数对不上是正常的）、`08-not-needed-after-dark.png`
