@@ -8,7 +8,7 @@ use crate::{
     fonts::UiFont,
     footer_icon::{self, Icon},
     kind_icon, menu, popover, search,
-    swarm::{self, LEADER, Listed, Refusal, Tone},
+    swarm::{self, Listed, Refusal, Tone},
     text_input::{self, Changed, TextInput},
     theme::Theme,
     view::hsla,
@@ -339,9 +339,11 @@ impl PastSwarmsView {
         if let Some(cwd) = &swarm.cwd {
             facts.push(short_dir(cwd, home().as_deref()));
         }
-        let kinds = swarm.members.iter().filter(|id| *id != LEADER);
-        let kinds = kinds.map(|id| -> AnyElement {
-            match kind_icon::of(swarm::kind(id)) {
+        if let Some(groups) = swarm.groups {
+            facts.insert(2, format!("{groups} groups"));
+        }
+        let kinds = swarm.kinds().into_iter().map(|kind| -> AnyElement {
+            match kind_icon::of(kind) {
                 Some(icon) => icon.render(ui.px(14.0), dimmer),
                 None => div()
                     .size(ui.px(9.0))

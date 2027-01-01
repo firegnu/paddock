@@ -6,6 +6,9 @@ use anyhow::{Context as _, Result, bail};
 use serde_json::{Value, json};
 use std::{fs, path::Path};
 
+#[path = "groups.rs"]
+mod groups;
+
 pub const ID: &str = "261231-1";
 const TOPIC: &str = "右侧栏的网页该跟着谁走";
 const LEAD: &str = "组长";
@@ -57,6 +60,8 @@ pub enum Scene {
     Models,
     /// `Talk` with this many at the table beside the leader.
     Many(usize),
+    /// Split into groups, with this many in all beside their leaders (P5-279).
+    Groups(groups::Stage, usize),
 }
 
 impl Scene {
@@ -88,6 +93,13 @@ impl Scene {
             "past" => Scene::Past,
             "past-only" => Scene::PastOnly,
             "tasks" => Scene::Tasks,
+            "groups-opening" => Scene::Groups(groups::Stage::Opening, 15),
+            "groups-untold" => Scene::Groups(groups::Stage::Untold, 15),
+            "groups" => Scene::Groups(groups::Stage::Talk, 15),
+            "groups-30" => Scene::Groups(groups::Stage::Talk, 30),
+            "groups-failed" => Scene::Groups(groups::Stage::Failed, 15),
+            "groups-meeting" => Scene::Groups(groups::Stage::Meeting, 15),
+            "groups-done" => Scene::Groups(groups::Stage::Done, 15),
             many => match many.parse() {
                 Ok(count @ 2..=60) => Scene::Many(count),
                 _ => bail!("--swarm takes no {many}"),
@@ -115,6 +127,7 @@ impl Scene {
                 | Scene::Past
                 | Scene::PastOnly
                 | Scene::Tasks
+                | Scene::Groups(groups::Stage::Untold, _)
         )
     }
 }
@@ -541,14 +554,24 @@ fn write_past(home: &Path, cwd: &Path, now: f64) -> Result<()> {
         let done = reason == "done";
         let mut ids = kinds.to_vec();
         ids.push(LEAD);
-        lines.push(
-            json!({"id": id, "topic": topic, "cwd": place, "task": null, "phase": "closed",
+        // One of them was in groups (P5-279): `ls` names their members so.
+        let groups = (nth == 5).then_some(3);
+        let all: Vec<String> = match groups {
+            Some(groups) => (1..=groups)
+                .flat_map(|g| ids.iter().map(move |id| format!("g{g}/{id}")))
+                .chain(["总组长".to_owned()])
+                .collect(),
+            None => ids.iter().map(|id| (*id).to_owned()).collect(),
+        };
+        let mut line = json!({"id": id, "topic": topic, "cwd": place, "task": null, "phase": "closed",
                 "end_reason": reason, "postman": "exited", "started_at": started,
-                "ended_at": started + minutes * 60.0, "members": ids, "has_conclusion": done,
+                "ended_at": started + minutes * 60.0, "members": all, "has_conclusion": done,
                 // One of them was asked on, twice.
-                "round": if nth == 1 { 3 } else { 1 }})
-            .to_string(),
-        );
+                "round": if nth == 1 { 3 } else { 1 }});
+        if let Some(groups) = groups {
+            line["groups"] = json!(groups);
+        }
+        lines.push(line.to_string());
         let (mut swarm, _) = swarm(if done { Scene::Done } else { Scene::Nothing }, cwd);
         for (key, value) in [
             ("id", json!(id)),
@@ -718,6 +741,12 @@ fn write_followed(scene: Scene, dir: &Path, cwd: &Path, now: f64) -> Result<()> 
 pub fn write(scene: Scene, home: &Path, cwd: &Path, now: f64) -> Result<()> {
     let dir = home.join("swarm");
     fs::create_dir_all(dir.join("status"))?;
+    if let Scene::Groups(stage, count) = scene {
+        return groups::write(stage, count, &dir, cwd, now);
+    }
+    if scene == Scene::New {
+        groups::write_played(&dir, cwd, now)?;
+    }
     let (mut swarm, said) = swarm(scene, cwd);
     let elapsed = swarm["elapsed"].as_f64().unwrap_or(0.0);
     // When the first round began, and the one it is in.
@@ -867,14 +896,18 @@ pub fn write(scene: Scene, home: &Path, cwd: &Path, now: f64) -> Result<()> {
 }
 
 /// The run's `ranch`: what it is asked to do is noted down for the report, a roster as it reads.
-pub const RANCH: &str = r##"#!/bin/sh
+pub fn ranch() -> String {
+    RANCH.replacen("SPLIT\n", groups::SPLIT, 1)
+}
+
+const RANCH: &str = r##"#!/bin/sh
 dir="$HOME/swarm"
 if [ "$1" != swarm ]; then
     printf 'cannot run ranch %s in shot\n' "$*" >> "$HOME/blocked"
     exit 1
 fi
 shift
-case "$1" in ls|show|kinds) ;; *) printf '%s\0' "$(($# + 1))" swarm "$@" >> "$HOME/ranch-calls" ;; esac
+case "$1" in ls|show|kinds|plan) ;; *) printf '%s\0' "$(($# + 1))" swarm "$@" >> "$HOME/ranch-calls" ;; esac
 show() {
     [ -d "$dir/$2" ] && dir="$dir/$2"
     /bin/cat "$dir/head"
@@ -886,6 +919,7 @@ show() {
     done
     echo ']}'
 }
+SPLIT
 case "$1" in
 kinds)
     if [ -f "$dir/old" ]; then
@@ -893,7 +927,7 @@ kinds)
         exit 2
     fi
     all='"off","minimal","low","medium","high","xhigh","max"'
-    printf '{"ok":true,"min":2,"max":10,"kinds":[%s,%s,%s,%s,%s,%s]}\n' \
+    printf '{"ok":true,"min":2,"max":10,"grouped_max":30,"kinds":[%s,%s,%s,%s,%s,%s]}\n' \
         '{"kind":"claude","efforts":["low","medium","high","xhigh","max"],"model_list":false}' \
         '{"kind":"codex","efforts":["low","medium","high","xhigh","max","ultra","persistent"],"model_list":false}' \
         '{"kind":"agy","efforts":null,"model_list":true}' \

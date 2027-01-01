@@ -22,6 +22,9 @@ use gpui::{
 };
 use std::time::Duration;
 
+#[path = "swarm_overview.rs"]
+mod overview;
+
 /// How many lines say who is thinking; more of them are counted in one.
 pub(super) const MOST_THINKING: usize = 5;
 
@@ -216,11 +219,9 @@ impl Look {
     }
 
     /// `runs` with the names, the numbers and the places among them set apart.
-    fn marked(&self, text: &str, runs: Vec<Run>, swarm: &Swarm) -> Vec<Run> {
+    fn marked(&self, text: &str, runs: Vec<Run>, scope: Scope) -> Vec<Run> {
         let ink = self.ink;
-        let mut marks = swarm::marks(text, &swarm.members, swarm.read())
-            .into_iter()
-            .peekable();
+        let mut marks = swarm::marks_in(text, scope).into_iter().peekable();
         let (mut out, mut at) = (Vec::new(), 0);
         for run in runs {
             let end = at + run.len;
@@ -242,7 +243,7 @@ impl Look {
                         part.color = ink.accent;
                         part.font.weight = FontWeight::SEMIBOLD;
                     }
-                    Some(Mark::Message(_)) => part.color = ink.accent,
+                    Some(Mark::Message(_)) | Some(Mark::Elsewhere(..)) => part.color = ink.accent,
                     Some(Mark::Place) => {
                         (part.color, part.size) = (ink.dimmer, run.size * 0.93);
                     }
@@ -261,6 +262,16 @@ impl Look {
 
     /// The icon of `id`'s kind, `size` tall, in the kind's colour unless `color` is another.
     fn icon(&self, id: &str, size: f32, theme: &Theme, color: Option<Hsla>) -> AnyElement {
+        // Who speaks for a group is known by its number (P5-279).
+        if let Some(n) = swarm_groups::number(id) {
+            return div()
+                .text_size(self.ui.px(size * 0.9))
+                .line_height(self.ui.px(size))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(color.unwrap_or(self.ink.bright))
+                .child(n.to_string())
+                .into_any_element();
+        }
         let kind = swarm::kind(id);
         let own: Pick = card::brand(kind).color;
         let own = palette::legible(theme.fg(own), rgb(self.ink.ground), 3.0);
@@ -289,7 +300,7 @@ impl Look {
         if !swarm.closed() {
             return self.icon(id, size, theme, color);
         }
-        match kind_icon::of(swarm::kind(id)) {
+        match kind_icon::of(swarm::kind(id)).filter(|_| swarm_groups::number(id).is_none()) {
             Some(icon) => icon.greyed(true).render(self.ui.px(size), self.ink.dimmer),
             None => self.icon(id, size, theme, Some(self.ink.dimmer)),
         }
@@ -315,26 +326,35 @@ impl SwarmView {
 
     /// Whether its window can be shown.
     fn opens(swarm: &Swarm, member: &Member) -> bool {
-        !swarm.closed() && member.state != "gone" && !member.agent.is_empty()
+        let open = member.state != "gone" && !member.unopened();
+        !swarm.closed() && open && !member.agent.is_empty()
     }
 
     /// Those that wait for the person and whose windows are not beside the page, each with what
-    /// opens its window.
+    /// opens its window; in a split swarm called by their groups too.
     fn stuck<'a>(
         &self,
         swarm: &'a Swarm,
         look: &Look,
         cx: &mut Context<Self>,
-    ) -> Vec<(&'a Member, Stateful<Div>)> {
+    ) -> Vec<(String, &'a Member, Stateful<Div>)> {
         let (ui, ink) = (&look.ui, look.ink);
         let beside = self.beside();
-        let stuck = swarm.stuck().into_iter();
+        let live = swarm.live();
+        let stuck = swarm.at_it().into_iter();
         stuck
-            .filter(|member| !beside.contains(member.agent.as_str()))
-            .map(|member| {
+            .filter(|(_, member)| live && member.stuck())
+            .filter(|(_, member)| !beside.contains(member.agent.as_str()))
+            .map(|(name, member)| {
                 let agent = member.agent.clone();
-                let id = format!("swarm-open-{}", member.id);
-                let open = pill(id, format!("Open {}", member.name()), ui, ink)
+                let (id, words) = match swarm.grouped() {
+                    true => (format!("swarm-open-{agent}"), "Open it".to_owned()),
+                    false => (
+                        format!("swarm-open-{}", member.id),
+                        format!("Open {}", member.name()),
+                    ),
+                };
+                let open = pill(id, words, ui, ink)
                     .bg(ink.yellow)
                     .text_color(on(ink.yellow, ink))
                     .font_weight(FontWeight::SEMIBOLD)
@@ -342,7 +362,7 @@ impl SwarmView {
                     .on_click(
                         cx.listener(move |this, _: &ClickEvent, _, cx| this.open(&agent, cx)),
                     );
-                (member, open)
+                (name, member, open)
             })
             .collect()
     }
@@ -366,8 +386,12 @@ impl SwarmView {
             true => HEAD * 0.85,
             false => HEAD,
         };
-        let stuck = self.stuck(swarm, look, cx);
-        let stuck = stuck.into_iter().map(|(_, open)| open);
+        // In a split one each is at its group's table, lit up.
+        let stuck = match swarm.grouped() {
+            true => Vec::new(),
+            false => self.stuck(swarm, look, cx),
+        };
+        let stuck = stuck.into_iter().map(|(_, _, open)| open);
         let topic = swarm.topic.trim();
         let line = topic.lines().next().unwrap_or_default().to_owned();
         let tip = Tip::new(topic.to_owned(), &self.theme, ui);
@@ -526,7 +550,7 @@ impl SwarmView {
         });
         let words = match last {
             Some(message) => message.text.trim().to_owned(),
-            None => "Each answers on its own first.".to_owned(),
+            None => swarm.unsaid(),
         };
         let tall = 160.0;
         div()
@@ -880,7 +904,7 @@ impl SwarmView {
                 .children(note)
                 .children(before)
                 .children(question)
-                .child(self.blocks(&blocks.1, swarm, look)),
+                .child(self.blocks(&blocks.1, look)),
         )
     }
 
@@ -992,7 +1016,7 @@ impl SwarmView {
     }
 
     /// The conclusion's blocks, their words to be selected and their numbers to be clicked.
-    fn blocks(&self, blocks: &[Block], swarm: &Swarm, look: &Look) -> Div {
+    fn blocks(&self, blocks: &[Block], look: &Look) -> Div {
         let (ui, ink) = (&look.ui, look.ink);
         let item = self.messages().len();
         let body = Set {
@@ -1015,7 +1039,7 @@ impl SwarmView {
         };
         let mut styled = |spans: &[Span], how: Set| {
             let text: String = spans.iter().map(|span| span.text.as_str()).collect();
-            let runs = look.marked(&text, look.runs(spans, how), swarm);
+            let runs = look.marked(&text, look.runs(spans, how), self.scope(None));
             set(text, runs, how)
         };
         let mut out = div().flex().flex_col();
@@ -1209,9 +1233,11 @@ impl SwarmView {
     /// Stop while it goes on; asked about once more in its place.
     fn act(&self, swarm: &Swarm, look: &Look, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let (ui, ink) = (&look.ui, look.ink);
-        if !swarm.live() {
+        // The leads' meeting alone cannot be stopped.
+        if !swarm.live() || swarm.part() == Some(swarm_groups::TOP) {
             return Vec::new();
         }
+        let group = swarm.part().map(swarm::name);
         let small = || {
             let words = div().text_size(ui.px(SMALL));
             words.line_height(ui.px(15.0)).text_color(ink.dim)
@@ -1222,7 +1248,8 @@ impl SwarmView {
         }
         if self.asking != Some(Ending::Stop) {
             let icon = footer_icon::sized(Icon::Stop, ink.bright, ui.scale(13.0));
-            let stop = button("swarm-stop", "Stop", ui, ink)
+            let words = group.map_or("Stop".into(), |group| format!("Stop {group}"));
+            let stop = button("swarm-stop", words, ui, ink)
                 // Before the word.
                 .flex_row_reverse()
                 .child(icon)
@@ -1232,7 +1259,10 @@ impl SwarmView {
             return vec![stop.into_any_element()];
         }
         let words = small().flex_1().min_w(px(0.0));
-        let words = words.child("No conclusion will be written.");
+        let words = words.child(match group {
+            Some(_) => "It won’t write a conclusion. The other groups go on.",
+            None => "No conclusion will be written.",
+        });
         let buttons = self.asked(Ending::Stop, ("Stop it", "Keep going"), look, cx);
         let buttons = buttons.into_iter().map(IntoElement::into_any_element);
         [words.into_any_element()]
@@ -1245,7 +1275,8 @@ impl SwarmView {
     /// `Send to…` with something to send.
     fn bar(&self, swarm: &Swarm, look: &Look, cx: &mut Context<Self>) -> Option<Div> {
         let (ui, ink) = (&look.ui, look.ink);
-        if swarm.live() {
+        // A part is closed and sent with the whole of it.
+        if swarm.live() || swarm.part().is_some() {
             return None;
         }
         let place = self.bar.clone();
@@ -1392,10 +1423,10 @@ impl SwarmView {
         };
         let stuck: Vec<Div> = stuck
             .into_iter()
-            .map(|(member, open)| {
+            .map(|(name, member, open)| {
                 let why = member.problem.as_deref().filter(|why| !why.is_empty());
                 let why = why.map_or(String::new(), |why| format!(" · {why}"));
-                let strong = format!("{} needs you", member.name());
+                let strong = format!("{name} needs you");
                 let alert = self.alert(&strong, &why, ink.yellow, look);
                 alert.mb(ui.px(8.0)).child(open)
             })
@@ -1423,7 +1454,10 @@ impl SwarmView {
                     )
                     .on_mouse_move(cx.listener(Self::drag))
                     .on_mouse_up(MouseButton::Left, cx.listener(Self::release))
-                    .child(list(self.list.clone(), lines).size_full()),
+                    .map(|board| match swarm.grouped() && swarm.meeting.is_none() {
+                        true => board.child(self.latest(swarm, look, cx)),
+                        false => board.child(list(self.list.clone(), lines).size_full()),
+                    }),
             )
             .child(
                 div()
@@ -1454,6 +1488,12 @@ impl SwarmView {
         // What Stop asks has the row to itself.
         let asking = self.asking == Some(Ending::Stop);
         let switch = (!asking).then(|| self.switch(swarm, look, cx));
+        // A split one has no board of its own: first its groups' latest, then the leads'.
+        let (title, count) = match (swarm.grouped(), &swarm.meeting) {
+            (false, _) => ("Board", Some(swarm.messages.len())),
+            (true, None) => ("Latest from each group", None),
+            (true, Some(_)) => ("Leads’ board", Some(self.messages().len())),
+        };
         div()
             .flex_shrink_0()
             .px(ui.px(BOARD_SIDE))
@@ -1475,15 +1515,16 @@ impl SwarmView {
                                 .text_size(ui.px(13.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(ink.bright)
-                                .child("Board"),
+                                .whitespace_nowrap()
+                                .child(title),
                         )
-                        .child(
+                        .children(count.map(|count| {
                             div()
                                 .debug_selector(|| "swarm-count".into())
                                 .text_size(ui.px(13.0))
                                 .text_color(ink.dimmer)
-                                .child(swarm.messages.len().to_string()),
-                        )
+                                .child(count.to_string())
+                        }))
                         .child(div().flex_1())
                     })
                     .children(switch.flatten())
@@ -1495,7 +1536,7 @@ impl SwarmView {
 
     /// The line `at` of the board: a message, or after them all who is thinking.
     fn line(&mut self, at: usize, cx: &mut Context<Self>) -> AnyElement {
-        let Some(swarm) = self.facts.swarm.clone() else {
+        let Some(swarm) = self.on_board().cloned() else {
             return div().into_any_element();
         };
         let look = self.look(cx);
@@ -1506,7 +1547,7 @@ impl SwarmView {
         match swarm.messages.get(at) {
             Some(message) => line
                 .children(self.round_line(&swarm, message, &look))
-                .child(self.message(&swarm, message, at, &look))
+                .child(self.message(message, at, &look, cx))
                 .into_any_element(),
             None => line
                 .pb(ui.px(8.0))
@@ -1547,7 +1588,7 @@ impl SwarmView {
         )
     }
 
-    fn message(&self, swarm: &Swarm, message: &Message, at: usize, look: &Look) -> Div {
+    fn message(&self, message: &Message, at: usize, look: &Look, cx: &mut Context<Self>) -> Div {
         let (ui, ink) = (&look.ui, look.ink);
         let person = message.role == "user";
         let leader = message.role == "leader";
@@ -1563,7 +1604,7 @@ impl SwarmView {
             .within((at, 0, text.len()), |id| self.place(id))
             .map(|range| (range, ink.selected));
         let runs = vec![look.run(text.len(), set)];
-        let runs = look.marked(&text, runs, swarm);
+        let runs = look.marked(&text, runs, self.scope(Some(message)));
         let words = look.words(text, runs, set).selected(selected);
         let words = self.drawn.words(&message.n.to_string(), 0, words);
         let small = |words: String| {
@@ -1603,29 +1644,33 @@ impl SwarmView {
                         .child(words),
                 );
         }
-        let (ground, icon) = match leader {
-            true => (ink.accent, Some(on(ink.accent, ink))),
-            false => (ink.text.opacity(0.08), None),
-        };
+        // A group's conclusion, in short: whole it is on that group's page (P5-279).
+        let group = swarm_groups::number(&message.from).filter(|_| message.role == "conclusion");
+        let whole = group.map(|group| {
+            div()
+                .id(SharedString::from(format!("swarm-whole-g{group}")))
+                .debug_selector(move || format!("swarm-whole-g{group}"))
+                .mt(ui.px(2.0))
+                .text_size(ui.px(13.0))
+                .line_height(ui.px(20.0))
+                .text_color(ink.accent)
+                .cursor_pointer()
+                .hover(|link| link.underline())
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.turn_to(Cited { group, n: None }, cx)
+                }))
+                .child("Read all of it")
+        });
         let role = match message.role.as_str() {
             "opener" => Some("started this".to_owned()),
+            "conclusion" => Some("Its conclusion".to_owned()),
             "member" | "leader" => None,
             other => Some(other.to_owned()),
         };
         row.flex()
             .items_start()
             .gap(ui.px(12.0))
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .size(ui.px(FACE))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(ui.px(8.0))
-                    .bg(ground)
-                    .child(look.icon(&message.from, 16.0, &self.theme, icon)),
-            )
+            .child(self.face(&message.from, leader, look))
             .child(
                 div()
                     .flex_1()
@@ -1647,8 +1692,27 @@ impl SwarmView {
                             .child(small(time))
                             .child(small(format!("#{n}"))),
                     )
-                    .child(words),
+                    .child(words)
+                    .children(whole),
             )
+    }
+
+    /// The icon of the one who said something, beside it.
+    fn face(&self, from: &str, leader: bool, look: &Look) -> Div {
+        let (ui, ink) = (&look.ui, look.ink);
+        let (ground, icon) = match leader {
+            true => (ink.accent, Some(on(ink.accent, ink))),
+            false => (ink.text.opacity(0.08), None),
+        };
+        div()
+            .flex_shrink_0()
+            .size(ui.px(FACE))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(ui.px(8.0))
+            .bg(ground)
+            .child(look.icon(from, 16.0, &self.theme, icon))
     }
 
     /// Who is thinking, each with what it does; before anything was said, what will come.
@@ -1713,7 +1777,10 @@ impl SwarmView {
             return field.map(IntoElement::into_any_element);
         }
         if swarm.lost() {
-            let rest = " The program behind this swarm quit. Stop it, then close it.";
+            let rest = match swarm.part() {
+                Some(_) => " The program behind this swarm quit. Stop and close it from All.",
+                None => " The program behind this swarm quit. Stop it, then close it.",
+            };
             let lost = self.alert("Nobody will be called any more.", rest, ink.red, look);
             return Some(
                 lost.debug_selector(|| "swarm-lost".into())
@@ -1721,7 +1788,13 @@ impl SwarmView {
             );
         }
         if !swarm.takes_words() {
-            let words = "The Lead is writing the final version. It’s too late to add anything.";
+            let words = match (swarm.grouped(), &swarm.meeting) {
+                (true, None) => "The groups are done. Their leads are about to meet.",
+                (false, _) if swarm.part() != Some(swarm_groups::TOP) => {
+                    "The Lead is writing the final version. It’s too late to add anything."
+                }
+                _ => "The head lead is writing the final version. It’s too late to add anything.",
+            };
             let late = div()
                 .debug_selector(|| "swarm-end".into())
                 .min_h(ui.px(46.0))
@@ -1878,6 +1951,7 @@ impl SwarmView {
         let (ui, ink) = (&look.ui, look.ink);
         let id = &self.id;
         let (strong, rest) = match &self.facts.trouble {
+            None if id.contains('/') => ("Reading the board…".to_owned(), String::new()),
             None => ("Reading the swarm…".to_owned(), String::new()),
             Some(Trouble::Old) => (
                 "This ranch has no swarm command yet.".to_owned(),
@@ -1938,11 +2012,22 @@ impl Render for SwarmView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let look = self.look(cx);
         let (ui, ink) = (&look.ui, look.ink);
-        // What had the keyboard in here is not there any more.
+        // What had the keyboard in here is not there any more; nor is the page that had it, once
+        // another part of a split one shows.
         let keys = self.focus_handle(cx);
         let input = self.input.read(cx).focus_handle(cx);
-        if !keys.is_focused(window) && (input.is_focused(window) || self.focus.is_focused(window)) {
+        let mut others = self
+            .parts
+            .values()
+            .filter(|part| Some(*part) != self.part_shown());
+        let other = others.any(|part| part.read(cx).focused(window, cx));
+        if !keys.is_focused(window)
+            && (input.is_focused(window) || self.focus.is_focused(window) || other)
+        {
             window.focus(&keys, cx);
+        }
+        if let Some(part) = self.part_shown() {
+            return div().id("swarm").size_full().child(part.clone());
         }
         self.drawn.clear();
         self.written.clear();
@@ -2008,7 +2093,8 @@ impl Render for SwarmView {
         let stage = |this: &mut Self, wide: f32, tall: f32, cx: &mut Context<Self>| {
             let head = this.head(&swarm, &look, cx);
             if shown == Page::Paper {
-                let strip = (swarm.members.len() <= 6).then(|| this.strip(&swarm, &look, cx));
+                let few = swarm.members.len() <= 6 && !swarm.grouped();
+                let strip = few.then(|| this.strip(&swarm, &look, cx));
                 return div().size_full().flex().flex_col().child(head).child(
                     div()
                         .flex_1()
@@ -2023,7 +2109,10 @@ impl Render for SwarmView {
                         .child(this.paper(&swarm, &look, cx)),
                 );
             }
-            let table = this.table(&swarm, (wide, tall), &look, cx);
+            let table = match swarm.grouped() {
+                true => this.overview(&swarm, (wide, tall), &look, cx),
+                false => this.table(&swarm, (wide, tall), &look, cx),
+            };
             div()
                 .debug_selector(|| "swarm-table".into())
                 .relative()
@@ -2033,7 +2122,8 @@ impl Render for SwarmView {
                 .child(div().absolute().top_0().left_0().right_0().child(head))
         };
         // What it takes from the stage, which is drawn that much smaller.
-        let barred = |wide: f32| match (swarm.live(), wide < BAR_ROW) {
+        let barless = swarm.live() || swarm.part().is_some();
+        let barred = |wide: f32| match (barless, wide < BAR_ROW) {
             (true, _) => 0.0,
             (_, false) => BAR_ROWS.0,
             (_, true) => BAR_ROWS.1,

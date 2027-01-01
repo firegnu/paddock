@@ -9,7 +9,8 @@
 //! the folder filled in, the task's id beside its title for as long as the folder is in the task's
 //! repository. One a controller set up is filled in from that (P5-277), with who suggested it and
 //! why over the rest, and can be refused; once the controller has another for it, what is here stays
-//! and the other is offered.
+//! and the other is offered. More of them than one table holds are split into groups, which ranch
+//! works out and the dialog shows (P5-279).
 use crate::{
     activity, card,
     fonts::UiFont,
@@ -18,7 +19,8 @@ use crate::{
     new_agent_view::hold_main_window,
     popover::{self, Hang},
     right_panel::Tip,
-    swarm::{self, Limits, Start},
+    swarm::{self, Limits, Plan, Start},
+    swarm_groups,
     swarm_roster::{self, Choice, Defaults, Listed, Offer, Roster, Row},
     swarm_suggest::Suggestion,
     text_input::{self, Changed, TextInput},
@@ -33,7 +35,7 @@ use gpui::{
 };
 use std::{
     cell::RefCell, collections::HashMap, ops::RangeInclusive, path::PathBuf, rc::Rc,
-    sync::atomic::AtomicBool,
+    sync::atomic::AtomicBool, time::Duration,
 };
 
 /// The key context of the dialog: ⌘↩ starts, Esc closes.
@@ -129,6 +131,17 @@ enum Menu {
 /// What the user can change: the topic, who takes part, the folder and how long.
 type Filled = (String, Roster, String, Limits);
 
+/// How long those chosen stay as they are before ranch is asked how it would split them.
+const PLANNING: Duration = Duration::from_millis(200);
+
+/// What ranch said of how it would split them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Planned {
+    Asking,
+    There(Plan),
+    Failed(String),
+}
+
 pub struct NewSwarmView {
     theme: Rc<Theme>,
     /// The code font, for the task's id.
@@ -143,6 +156,10 @@ pub struct NewSwarmView {
     /// What can be chosen in it, and what is used where nothing is.
     offer: Offer,
     defaults: Defaults,
+    /// How those chosen would be split, with whom that was asked of; none for one table. And the
+    /// last answer there was, which shows until the next.
+    planned: Option<(Roster, Planned)>,
+    plan: Option<Plan>,
     open: Option<Menu>,
     /// Where what opens a menu was last drawn.
     spots: Rc<RefCell<HashMap<Menu, Bounds<Pixels>>>>,
@@ -164,6 +181,7 @@ pub struct NewSwarmView {
     first: Filled,
     rise: f32,
     _typing: [Subscription; 2],
+    _planning: Subscription,
 }
 
 impl EventEmitter<NewSwarmEvent> for NewSwarmView {}
@@ -267,6 +285,8 @@ impl NewSwarmView {
             roster: Roster::default(),
             offer: Offer::default(),
             defaults: Defaults::default(),
+            planned: None,
+            plan: None,
             open: None,
             spots: Rc::default(),
             model,
@@ -281,6 +301,7 @@ impl NewSwarmView {
             first,
             rise: 0.0,
             _typing: [typing, finding],
+            _planning: cx.observe_self(Self::replan),
         };
         this.look(cx);
         this
@@ -385,6 +406,54 @@ impl NewSwarmView {
                 if this.from.is_some() && !this.starting {
                     this.by_itself(cx, |this, _| this.offer.fit(&mut this.roster));
                 }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Asks ranch how it would split those chosen now, when that is not known and they are too many
+    /// for one table.
+    fn replan(&mut self, cx: &mut Context<Self>) {
+        if self.starting || self.started {
+            return;
+        }
+        if !self.offer.splits(self.roster.count()) {
+            (self.planned, self.plan) = (None, None);
+            return;
+        }
+        if (self.planned.as_ref()).is_some_and(|(of, _)| *of == self.roster) {
+            return;
+        }
+        let of = self.roster.clone();
+        self.planned = Some((of.clone(), Planned::Asking));
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(PLANNING).await;
+            let still = |this: &Self| this.planned.as_ref().is_some_and(|(now, _)| *now == of);
+            if !this.read_with(cx, |this, _| still(this)).unwrap_or(false) {
+                return;
+            }
+            let (rows, leader) = (of.rows.clone(), of.leader.clone());
+            let plan = cx.background_spawn(async move {
+                swarm::plan(swarm::PROGRAM, &rows, &leader, &AtomicBool::new(false))
+            });
+            let plan = plan.await;
+            let _ = this.update(cx, |this, cx| {
+                // Of others meanwhile.
+                if !still(this) {
+                    return;
+                }
+                let said = match plan {
+                    Ok(plan) => {
+                        this.plan = Some(plan.clone());
+                        Planned::There(plan)
+                    }
+                    Err(refusal) => {
+                        this.plan = None;
+                        Planned::Failed(refusal.message)
+                    }
+                };
+                this.planned = Some((of.clone(), said));
                 cx.notify();
             });
         })
@@ -742,6 +811,116 @@ impl NewSwarmView {
         (words, self.enough())
     }
 
+    /// How they would be split into groups: who is in each and how many that opens in all. Without
+    /// an answer why there is none; they can be started all the same.
+    fn groups(&self, ui: &UiFont) -> Option<Div> {
+        let (_, said) = self.planned.as_ref()?;
+        let (text, dim) = (self.fg(|t| t.agents_text), self.fg(|t| t.agents_dim));
+        let bright = self.fg(|t| t.bright);
+        let small = || div().text_size(ui.px(12.5)).line_height(ui.px(18.0));
+        let frame = div()
+            .mt(ui.px(8.0))
+            .px(ui.px(14.0))
+            .py(ui.px(11.0))
+            .rounded(ui.px(12.0))
+            .border_1()
+            .border_color(text.opacity(0.14))
+            .flex()
+            .flex_col()
+            .gap(ui.px(9.0));
+        if let Planned::Failed(why) = said {
+            let words = "They split into groups. ranch can’t say which now; you can still start.";
+            return Some(
+                frame
+                    .debug_selector(|| "new-swarm-unplanned".into())
+                    .child(small().text_color(text).child(words))
+                    .child(small().text_color(dim).child(why.clone())),
+            );
+        }
+        let Some(plan) = &self.plan else {
+            let words = small().text_color(dim).child("Working out the groups…");
+            return Some(frame.child(words));
+        };
+        let groups = plan.groups.iter().enumerate().map(|(at, group)| {
+            let mut kinds: Vec<(&str, usize)> = Vec::new();
+            for id in group {
+                let kind = swarm::kind(id);
+                match kinds.iter_mut().find(|(of, _)| *of == kind) {
+                    Some((_, count)) => *count += 1,
+                    None => kinds.push((kind, 1)),
+                }
+            }
+            let kinds = kinds.into_iter().map(|(kind, count)| {
+                let color = self.fg(card::brand(kind).color);
+                let icon = kind_icon::of(kind).map(|icon| icon.render(ui.px(15.0), color));
+                let other = icon.is_none().then(|| small().child(kind.to_owned()));
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(ui.px(2.0))
+                    .children(icon)
+                    .children(other)
+                    .when(count > 1, |kind| {
+                        kind.child(small().text_color(dim).child(count.to_string()))
+                    })
+            });
+            div()
+                .debug_selector(move || format!("new-swarm-group-{}", at + 1))
+                .w(gpui::relative(1.0 / 3.0))
+                .pr(ui.px(6.0))
+                .flex()
+                .items_center()
+                .gap(ui.px(7.0))
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .min_w(ui.px(12.0))
+                        .text_size(ui.px(12.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(bright)
+                        .child((at + 1).to_string()),
+                )
+                .children(kinds)
+        });
+        let title = div()
+            .flex()
+            .justify_between()
+            .text_size(ui.px(13.0))
+            .line_height(ui.px(19.0))
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(bright)
+                    .child(format!("They split into {} groups", plan.groups.len())),
+            )
+            .child(
+                div()
+                    .text_color(dim)
+                    .child(format!("{} agents open in all", plan.agents)),
+            );
+        let note = format!(
+            "Each group has its own lead and talks for up to {} minutes. Then the leads meet for \
+             up to {} and write one conclusion.",
+            self.limits.minutes,
+            swarm_groups::MEETING,
+        );
+        Some(
+            frame
+                .debug_selector(|| "new-swarm-groups".into())
+                // What was so before the last change, until ranch says how it is now.
+                .when(*said == Planned::Asking, |frame| frame.opacity(0.55))
+                .child(title)
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_y(ui.px(6.0))
+                        .children(groups.collect::<Vec<_>>()),
+                )
+                .child(small().text_color(dim).child(note)),
+        )
+    }
+
     /// Why only the kinds can be chosen.
     fn limited(&self, ui: &UiFont) -> Option<Div> {
         let refusal = self.offer.refused()?;
@@ -1054,6 +1233,12 @@ impl NewSwarmView {
                     .border_color(text.opacity(0.08))
             })
             .collect();
+        // Each group has one, set up the same, and the one over them.
+        let split = self.planned.is_some();
+        let (name, runs) = match split {
+            true => ("Leads", "run it"),
+            false => ("Lead", "runs it"),
+        };
         let leader = self.offer.refused().is_none().then(|| {
             let runs = div()
                 .flex_shrink_0()
@@ -1061,10 +1246,10 @@ impl NewSwarmView {
                 .pl(ui.px(4.0))
                 .text_size(ui.px(12.5))
                 .text_color(self.fg(|t| t.agents_dimmer))
-                .child("runs it");
+                .child(runs);
             let line = self
                 .line(ui)
-                .child(self.name("claude", "Lead".into(), ui))
+                .child(self.name("claude", name.into(), ui))
                 .child(self.picker(Who::Leader, false, ui, cx))
                 .child(self.picker(Who::Leader, true, ui, cx))
                 .child(runs);
@@ -1084,6 +1269,7 @@ impl NewSwarmView {
             .child(label)
             .child(frame().children(rows).child(add))
             .children(leader)
+            .children(self.groups(ui))
             .children(self.limited(ui))
     }
 
@@ -1689,10 +1875,12 @@ impl Render for NewSwarmView {
                 .child(self.limit(Limit::Minutes, &ui, cx)),
         );
         let can = self.can_start(cx);
-        let words = match self.starting {
+        let words = match (self.starting, &self.planned) {
+            (false, _) => "Start swarm".to_owned(),
+            (true, Some((_, Planned::There(plan)))) => format!("Opening {} agents…", plan.agents),
+            (true, Some(_)) => "Opening the agents…".to_owned(),
             // The leader comes with them.
-            true => format!("Opening {} agents…", self.roster.count() + 1),
-            false => "Start swarm".to_owned(),
+            (true, None) => format!("Opening {} agents…", self.roster.count() + 1),
         };
         let start = div()
             .id("new-swarm-start")
@@ -1725,8 +1913,13 @@ impl Render for NewSwarmView {
                     )
                 })
         });
-        let note = "A Lead (Claude Code) joins to run it, and wraps up when time is out. \
-                    They’re asked not to change any files, but nothing stops them.";
+        let note = match self.planned {
+            Some(_) => "They’re asked not to change any files, but nothing stops them.",
+            None => {
+                "A Lead (Claude Code) joins to run it, and wraps up when time is out. \
+                 They’re asked not to change any files, but nothing stops them."
+            }
+        };
         let foot = div()
             .flex_shrink_0()
             .flex()

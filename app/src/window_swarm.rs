@@ -15,7 +15,7 @@ use crate::{
     swarm::{self, Limits, Listed, Swarm, Talk, Tone},
     swarm_send_view::{self, How, Paper, SendSwarmEvent, SendSwarmView, Sent},
     swarm_suggest::{self, State, Suggestions},
-    swarm_view::{Facts, SwarmEvent, SwarmView, Trouble},
+    swarm_view::{self, Facts, SwarmEvent, SwarmView, Tab, Trouble},
 };
 use std::{collections::BTreeSet, sync::atomic::AtomicBool};
 
@@ -37,6 +37,88 @@ const FAILING: Duration = Duration::from_secs(30);
 /// How often ranch is asked which swarms there are.
 const LISTING: Duration = Duration::from_secs(10);
 
+/// The switch between the parts of a split swarm in its pane's header (P5-279): the room around
+/// them, how tall they are, the room beside the words of each, and the dot before them with the gap
+/// after it. With more groups than this only their numbers show.
+const TABS_PAD: f32 = 2.0;
+const TAB: f32 = 21.0;
+const TAB_X: f32 = 9.0;
+const TAB_DOT: f32 = 7.0;
+const TAB_GAP: f32 = 5.0;
+const NAMED_TABS: usize = 4;
+
+/// How much the switch says of each part, by the room there is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Tabs {
+    Names,
+    Numbers,
+    /// Without their dots.
+    Bare,
+}
+
+impl Tabs {
+    pub(super) fn widest(tabs: &[Tab]) -> Tabs {
+        // All of it and the leads are none of the groups.
+        match tabs.len() > NAMED_TABS + 2 {
+            true => Tabs::Numbers,
+            false => Tabs::Names,
+        }
+    }
+
+    fn words(self, tab: &Tab) -> &str {
+        match self {
+            Tabs::Names => &tab.name,
+            _ => &tab.short,
+        }
+    }
+
+    fn dot(self, tab: &Tab) -> bool {
+        self != Tabs::Bare && tab.part.is_some()
+    }
+
+    fn width(self, tabs: &[Tab], window: &Window, ui: &UiFont) -> f32 {
+        let one = |tab: &Tab| {
+            let (size, weight) = (PANE_HEADER_TEXT, FontWeight::SEMIBOLD);
+            let dot = if self.dot(tab) {
+                TAB_DOT + TAB_GAP
+            } else {
+                0.0
+            };
+            ui_text_width(window, ui, self.words(tab), size, weight) + ui.scale(2.0 * TAB_X + dot)
+        };
+        tabs.iter().map(one).sum::<f32>() + ui.scale(2.0 * TABS_PAD)
+    }
+
+    /// The most it can say in `room`, from what it says now on, and how wide that is.
+    pub(super) fn fit(self, tabs: &[Tab], room: f32, window: &Window, ui: &UiFont) -> (Tabs, f32) {
+        let least = (Tabs::Bare, Tabs::Bare.width(tabs, window, ui));
+        let all = [Tabs::Names, Tabs::Numbers].into_iter();
+        all.skip_while(|one| *one != self)
+            .map(|one| (one, one.width(tabs, window, ui)))
+            .find(|(_, wide)| *wide <= room)
+            .unwrap_or(least)
+    }
+}
+
+/// A group of a split swarm, or its leads' meeting, by its own board (P5-279). It is read only while
+/// the swarm's table is before the user's eyes, and then when the whole tells of something new in
+/// it; the one on show as often as any swarm.
+#[derive(Default)]
+struct Part {
+    swarm: Option<Rc<Swarm>>,
+    trouble: Option<Trouble>,
+    failed: u32,
+    reading: bool,
+    /// Not before this.
+    due: Option<Instant>,
+    /// How the whole told of it when it was read last.
+    told: Option<Told>,
+}
+
+/// What of a part the whole tells that is a reason to read the part itself: its phase, its last
+/// message and whether it has a conclusion.
+type Told = (String, usize, bool);
+
 /// What is known of one swarm.
 #[derive(Default)]
 struct Room {
@@ -52,6 +134,8 @@ struct Room {
     unclosed: Option<String>,
     /// What became of the last time it was sent to an agent.
     sent: Option<Sent>,
+    /// Those of a split one that were read, by `g1` or `top`.
+    parts: BTreeMap<String, Part>,
 }
 
 #[derive(Default)]
@@ -133,9 +217,9 @@ impl PaddockWindow {
                 needs,
             };
             if swarm.live() {
-                for member in swarm.members.iter().filter(|m| m.starting(agents, now)) {
-                    let text =
-                        format!("{} hasn’t started.\nCheck the trust prompt.", member.name());
+                let at_it = swarm.at_it().into_iter();
+                for (name, _) in at_it.filter(|(_, m)| m.starting(agents, now)) {
+                    let text = format!("{name} hasn’t started.\nCheck the trust prompt.");
                     notices.push(notice(text, true));
                 }
                 continue;
@@ -244,6 +328,105 @@ impl PaddockWindow {
             Shown::Swarm(id) => self.swarms.views.get(id).cloned(),
             _ => None,
         }
+    }
+
+    /// The parts of the swarm `pane` shows; none for one at a single table.
+    pub(super) fn swarm_tabs(&self, pane: PaneId, cx: &gpui::App) -> Vec<Tab> {
+        let view = self.swarm_in(pane);
+        view.map_or_else(Vec::new, |view| view.read(cx).tabs())
+    }
+
+    /// The switch between them (P5-279).
+    pub(super) fn swarm_switch(
+        &self,
+        pane: PaneId,
+        tabs: Vec<Tab>,
+        says: Tabs,
+        ui: &UiFont,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        if tabs.is_empty() {
+            return None;
+        }
+        let (text, accent) = (self.fg(|t| t.agents_text), self.fg(|t| t.agents_accent));
+        let (bright, dim) = (self.fg(|t| t.bright), self.fg(|t| t.agents_dim));
+        let parts = tabs.into_iter().map(|tab| {
+            let id = format!("swarm-tab-{}", tab.part.as_deref().unwrap_or("all"));
+            let of = id.clone();
+            let color = self.fg(match tab.tone {
+                Tone::Work => |t| t.agents_blue,
+                Tone::Wait => |t| t.agents_yellow,
+                Tone::Bad => |t| t.agents_red,
+                Tone::Good => |t| t.agents_green,
+                Tone::Plain => |t| t.agents_dimmer,
+            });
+            let words = says.words(&tab).to_owned();
+            let tip = (words != tab.name)
+                .then(|| right_panel::Tip::new(tab.name.clone(), &self.theme, ui));
+            let dot = says
+                .dot(&tab)
+                .then(|| div().size(ui.px(TAB_DOT)).rounded_full().bg(color));
+            let part = tab.part;
+            div()
+                .id((SharedString::from(id), pane as usize))
+                .debug_selector(move || of)
+                .flex_shrink_0()
+                .h(ui.px(TAB))
+                .px(ui.px(TAB_X))
+                .flex()
+                .items_center()
+                .gap(ui.px(TAB_GAP))
+                .rounded(ui.px(7.0))
+                .whitespace_nowrap()
+                .text_color(if tab.on { bright } else { dim })
+                .children(dot)
+                .child(words)
+                .when_some(tip, |tab, tip| {
+                    tab.tooltip(move |_, cx| cx.new(|_| tip.clone()).into())
+                })
+                .map(|one| match (tab.on, tab.off) {
+                    (true, _) => one
+                        .bg(accent.opacity(0.2))
+                        .font_weight(FontWeight::SEMIBOLD),
+                    (_, true) => one.opacity(0.45),
+                    _ => one
+                        .cursor_pointer()
+                        .hover(|tab| tab.text_color(bright))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            this.show_swarm_part(pane, part.as_deref(), window, cx)
+                        })),
+                })
+        });
+        let parts: Vec<_> = parts.collect();
+        Some(
+            div()
+                .debug_selector(|| "swarm-tabs".into())
+                .min_w(px(0.0))
+                .overflow_hidden()
+                .flex()
+                .items_center()
+                .p(ui.px(TABS_PAD))
+                .rounded(ui.px(9.0))
+                .bg(text.opacity(0.08))
+                .children(parts),
+        )
+    }
+
+    fn show_swarm_part(
+        &mut self,
+        pane: PaneId,
+        part: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(view) = self.swarm_in(pane) else {
+            return;
+        };
+        view.update(cx, |view, cx| view.show_part(part, cx));
+        let focus = view.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+        // What was not read while another showed is read at once.
+        self.read_swarms(window, cx);
     }
 
     pub(super) fn swarm_subject(&self, id: &str) -> Subject {
@@ -393,10 +576,35 @@ impl PaddockWindow {
                 SwarmEvent::Close => this.close_swarm(&of, window, cx),
                 SwarmEvent::Send => this.send_swarm(&of, window, cx),
                 SwarmEvent::Again => this.read_again(&of, window, cx),
+                SwarmEvent::In(part, event) => {
+                    let part = format!("{of}/{part}");
+                    match &**event {
+                        SwarmEvent::Open(agent) => this.open_member(&of, agent, window, cx),
+                        SwarmEvent::Tell(text) => this.tell_swarm(&part, text.clone(), window, cx),
+                        SwarmEvent::Stop => this.stop_swarm(&part, window, cx),
+                        SwarmEvent::Again => this.read_again(&part, window, cx),
+                        // These are for the whole alone.
+                        SwarmEvent::Ask(_)
+                        | SwarmEvent::Close
+                        | SwarmEvent::Send
+                        | SwarmEvent::In(..) => {}
+                    }
+                }
             },
         )
         .detach();
         self.swarms.views.insert(id, view);
+    }
+
+    /// The page of the swarm `id`, or of a part of it: `270102-1/g2`.
+    fn swarm_page(&self, id: &str, cx: &gpui::App) -> Option<Entity<SwarmView>> {
+        match id.split_once('/') {
+            Some((whole, part)) => {
+                let view = self.swarms.views.get(whole)?.read(cx);
+                view.part_page(part).cloned()
+            }
+            None => self.swarms.views.get(id).cloned(),
+        }
     }
 
     /// The swarms whose tables are before the user's eyes.
@@ -439,7 +647,94 @@ impl PaddockWindow {
         for (id, read) in ready {
             self.read_swarm(id, read, window, cx);
         }
+        for id in &shown {
+            self.read_parts(id, window, cx);
+        }
         if shown.is_empty() { SLOW_BEAT } else { BEAT }
+    }
+
+    /// Reads those parts of the split swarm `id` that there is something new in.
+    fn read_parts(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let now = cx.background_executor().now();
+        let view = self.swarms.views.get(id).map(|view| view.read(cx));
+        let front = view.and_then(|view| view.part()).map(str::to_owned);
+        let Some(room) = self.swarms.rooms.get_mut(id) else {
+            return;
+        };
+        let Some(whole) = room.swarm.clone() else {
+            return;
+        };
+        let mut ready = Vec::new();
+        for group in whole.parts() {
+            let part = room.parts.entry(group.part().to_owned()).or_default();
+            let told = (group.phase.clone(), group.last_n, group.has_conclusion);
+            let own = part.swarm.as_deref();
+            let old = own.map_or(group.last_n > 0 || !group.live(), |own| {
+                group.last_n > own.read()
+                    || group.phase != own.phase
+                    || group.has_conclusion != own.concluded()
+            });
+            // What was not in it the last time is not waited for again and again.
+            let new = old && (part.failed > 0 || part.told.as_ref() != Some(&told));
+            let front = front.as_deref() == Some(group.part()) && group.live();
+            if !(new || front) || part.reading || part.due.is_some_and(|due| due > now) {
+                continue;
+            }
+            let settled = matches!(part.trouble, Some(Trouble::Old | Trouble::NoSuch));
+            if settled && part.told.as_ref() == Some(&told) {
+                continue;
+            }
+            let every = if part.failed > 1 { FAILING } else { SHOWN };
+            (part.reading, part.due, part.told) = (true, Some(now + every), Some(told));
+            let read = own.map_or(0, |own| own.read());
+            ready.push((group.part().to_owned(), read));
+        }
+        for (part, read) in ready {
+            self.read_part(id.to_owned(), part, read, window, cx);
+        }
+    }
+
+    fn read_part(
+        &mut self,
+        id: String,
+        part: String,
+        after: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let of = format!("{id}/{part}");
+        let read = cx.background_spawn(async move {
+            swarm::show(swarm::PROGRAM, &of, after, &AtomicBool::new(false))
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = read.await;
+            let _ = this.update_in(cx, |this, _, cx| {
+                let room = this.swarms.rooms.get_mut(&id);
+                let Some(part) = room.and_then(|room| room.parts.get_mut(&part)) else {
+                    return;
+                };
+                part.reading = false;
+                match result {
+                    Ok(mut next) => {
+                        next.shorten();
+                        let mut swarm = part.swarm.as_deref().cloned().unwrap_or_default();
+                        swarm.take(next);
+                        (part.trouble, part.failed) = (None, 0);
+                        part.swarm = Some(Rc::new(swarm));
+                    }
+                    Err(refusal) => {
+                        part.failed += 1;
+                        let trouble = Trouble::of(refusal);
+                        // Once is nothing yet for one that shows already.
+                        if part.swarm.is_none() || part.failed > 1 {
+                            part.trouble = Some(trouble);
+                        }
+                    }
+                }
+                this.tell_swarms(cx);
+            });
+        })
+        .detach();
     }
 
     fn list_swarms(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -495,13 +790,7 @@ impl PaddockWindow {
                     Ok(next) => this.take_swarm(&id, next, cx),
                     Err(refusal) => {
                         room.failed += 1;
-                        let trouble = if refusal.no_swarm() {
-                            Trouble::Old
-                        } else if refusal.no_such() {
-                            Trouble::NoSuch
-                        } else {
-                            Trouble::Unread(refusal.message)
-                        };
+                        let trouble = Trouble::of(refusal);
                         // Ranch opens its agents before it writes it down: with them here and
                         // nothing read yet, it is still to come (P5-280).
                         let coming = trouble == Trouble::NoSuch && here && room.swarm.is_none();
@@ -561,11 +850,19 @@ impl PaddockWindow {
         cx.notify();
     }
 
-    /// `Try again`, and after something was done to it: it is read at once.
+    /// `Try again`, and after something was done to it: it is read at once. To one part of it, the
+    /// whole is too, which tells how that part stands.
     fn read_again(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let (id, part) = match id.split_once('/') {
+            Some((id, part)) => (id, Some(part)),
+            None => (id, None),
+        };
         if let Some(room) = self.swarms.rooms.get_mut(id) {
             room.due = Some(cx.background_executor().now());
             room.failed = 0;
+            if let Some(part) = part.and_then(|part| room.parts.get_mut(part)) {
+                (part.due, part.told, part.trouble, part.failed) = (None, None, None, 0);
+            }
         }
         self.read_swarms(window, cx);
     }
@@ -573,9 +870,17 @@ impl PaddockWindow {
     /// Every table told how things stand, and the sidebar which rows to show. The agents of a
     /// swarm are in its row from the first, read or not, and never have cards (P5-281).
     fn tell_swarms(&mut self, cx: &mut Context<Self>) {
-        let (sidebar, workspace, _) = self.parts(0);
-        let sidebar = sidebar.clone();
+        let sidebar = self.parts(0).0.clone();
         let agents = &sidebar.read(cx).panel().agents;
+        for (id, room) in &mut self.swarms.rooms {
+            if let Some(swarm) = room.swarm.as_mut().filter(|swarm| swarm.grouped()) {
+                let listed = agents.iter().filter(|a| swarm::of(a) == Some(id)).count();
+                if swarm.listed != listed {
+                    Rc::make_mut(swarm).listed = listed;
+                }
+            }
+        }
+        let workspace = self.parts(0).1;
         let doings = swarm::doings(agents);
         // One of its agents has no card of its own to be marked.
         let active = match workspace.shown(workspace.active_pane()) {
@@ -609,10 +914,7 @@ impl PaddockWindow {
             .iter()
             .filter_map(|(id, view)| {
                 let room = self.swarms.rooms.get(id)?;
-                let ours = |agent: &str| {
-                    let members = room.swarm.iter().flat_map(|swarm| &swarm.members);
-                    members.into_iter().any(|member| member.agent == agent)
-                };
+                let ours = |agent: &str| (room.swarm.iter()).any(|swarm| swarm.has(agent));
                 let pane = workspace.find_swarm(id);
                 let tab = workspace
                     .tabs
@@ -639,6 +941,18 @@ impl PaddockWindow {
                     closing: room.closing,
                     unclosed: room.unclosed.clone(),
                     now: now().floor(),
+                    parts: (room.parts.iter())
+                        .map(|(name, part)| {
+                            let part = swarm_view::Part {
+                                swarm: part.swarm.clone(),
+                                trouble: part.trouble.clone(),
+                            };
+                            (name.clone(), part)
+                        })
+                        .collect(),
+                    lasts: (room.swarm.iter())
+                        .flat_map(|swarm| swarm.groups().iter().map(|group| group.last_n))
+                        .collect(),
                 };
                 Some((view.clone(), facts))
             })
@@ -710,7 +1024,7 @@ impl PaddockWindow {
         cx.spawn_in(window, async move |this, cx| {
             let result = told.await.map_err(|refusal| refusal.message);
             let _ = this.update_in(cx, |this, window, cx| {
-                if let Some(view) = this.swarms.views.get(&id) {
+                if let Some(view) = this.swarm_page(&id, cx) {
                     view.update(cx, |view, cx| view.told(result, cx));
                 }
                 this.read_again(&id, window, cx);
@@ -751,7 +1065,7 @@ impl PaddockWindow {
             let result = stopped.await;
             let result = result.map_err(|refusal| format!("Couldn’t stop it: {refusal}"));
             let _ = this.update_in(cx, |this, window, cx| {
-                if let Some(view) = this.swarms.views.get(&id) {
+                if let Some(view) = this.swarm_page(&id, cx) {
                     view.update(cx, |view, cx| view.stopped(result, cx));
                 }
                 this.parts(0).0.read(cx).refresh();
@@ -785,8 +1099,10 @@ impl PaddockWindow {
                         }
                         (Ok(()), None) => {}
                         (Err(refusal), swarm) => {
-                            let members = swarm.as_ref().map(|swarm| swarm.members.as_slice());
-                            let left = swarm::called(&refusal.failed, members.unwrap_or_default());
+                            let left = match swarm {
+                                Some(swarm) => swarm.called(&refusal.failed),
+                                None => swarm::called(&refusal.failed, &[]),
+                            };
                             room.unclosed = Some(match left.is_empty() {
                                 false => format!("Couldn’t close {left}. Try again. {refusal}"),
                                 true => format!("Couldn’t close it: {refusal}"),
@@ -3970,5 +4286,480 @@ ls)"#,
         assert!(ringing(&fourth, vcx).is_empty());
         suggest(&fourth, json!({}), vcx);
         assert_eq!(ringing(&fourth, vcx).len(), 1);
+    }
+
+    /// A ranch that can split a swarm into groups (P5-279): it writes down all it is asked and
+    /// answers with the files [`splits`] and [`part`] leave. Without `plan` it knows no such
+    /// command, as one before R97.
+    const SPLIT: &str = r#"#!/bin/sh
+shift
+echo "$*" >> "$HOME/asked"
+case "$1" in
+kinds) cat "$HOME/kinds" ;;
+plan)
+    cat "$3" > "$HOME/planned"
+    if [ -f "$HOME/plan" ]; then cat "$HOME/plan"; exit; fi
+    echo '{"ok":false,"error":"usage","message":"unknown command"}'
+    exit 2 ;;
+ls) cat "$HOME/swarms" ;;
+show)
+    file="$HOME/show-$(echo "$2" | tr / _)-$4"
+    if [ -f "$file" ]; then cat "$file"; exit; fi
+    echo '{"ok":false,"error":"not_found","message":"no such swarm"}'
+    exit 3 ;;
+start)
+    cat "$5" > "$HOME/roster"
+    shift 5
+    echo "$*" > "$HOME/started"
+    cp "$HOME/agents" "$HOME/ls"
+    cat "$HOME/show-261231-1-0" ;;
+tell | stop | close) echo "$*" >> "$HOME/done"; echo '{"ok":true}' ;;
+*) echo '{"ok":true}' ;;
+esac
+"#;
+
+    /// Such a ranch, which splits more than ten when `most` is said.
+    fn splitting(most: Option<usize>) {
+        std::fs::write(home("ranch"), SPLIT).unwrap();
+        let kinds = ["claude", "codex", "agy", "canter", "pi"];
+        let kinds = kinds.map(|kind| json!({"kind": kind, "efforts": null, "model_list": false}));
+        let mut said = json!({"ok": true, "min": 2, "max": 10, "kinds": kinds});
+        if let Some(most) = most {
+            said["grouped_max"] = json!(most);
+            let groups = json!([
+                ["claude", "claude-2", "claude-3", "claude-4", "codex", "agy"],
+                ["claude", "claude-2", "claude-3", "claude-4", "claude-5"]
+            ]);
+            write(
+                "plan",
+                &json!({"ok": true, "grouped": true, "members": 11, "agents": 14, "groups": groups}),
+            );
+        }
+        write("kinds", &said);
+    }
+
+    /// The part `g1`, `g2` or `top` of [`ID`]'s swarm, with `said` on its board and its members
+    /// each in a state, changed by `with`; as the whole tells of it.
+    fn part(name: &str, phase: &str, said: usize, members: &[(&str, &str)], with: Value) -> Value {
+        let id = format!("{ID}/{name}");
+        let members: Vec<Value> = members
+            .iter()
+            .map(|(id, state)| {
+                let leads = matches!(*id, "组长" | "总组长");
+                // Who speaks for a group is the one that led it.
+                let agent = match *id {
+                    "组长" | "总组长" => format!("swarm/{ID}/{name}/leader"),
+                    id if id.starts_with('g') => format!("swarm/{ID}/{id}/leader"),
+                    id => format!("swarm/{ID}/{name}/{id}"),
+                };
+                let role = if leads { "leader" } else { "member" };
+                json!({"id": id, "role": role, "kind": "claude", "agent": agent, "state": state,
+                    "instance": if *state == "starting" { "" } else { "i" },
+                    "turns_left": null, "problem": null})
+            })
+            .collect();
+        let mut board = json!({"ok": true, "id": id, "topic": "Which pane?", "cwd": "/demo",
+            "phase": phase, "end_reason": null, "postman": "running", "started_at": now(),
+            "elapsed": 60, "minutes": 20, "turns": 4, "members": members, "draft": null,
+            "conclusion": null, "round": 1});
+        for (key, value) in with.as_object().into_iter().flatten() {
+            board[key] = value.clone();
+        }
+        let from = members[0]["id"].clone();
+        for after in 0..=said {
+            let messages = (after + 1..=said).map(|n| {
+                json!({"n": n, "from": from, "role": "member", "at": 1000.0,
+                    "text": format!("{name} says {n}")})
+            });
+            board["messages"] = messages.collect();
+            write(&format!("show-{}-{after}", id.replace('/', "_")), &board);
+        }
+        json!({"id": id, "phase": phase, "end_reason": board["end_reason"],
+            "postman": "running", "started_at": board["started_at"], "ended_at": null,
+            "last_n": said, "has_conclusion": board["conclusion"].is_string(),
+            "members": members})
+    }
+
+    /// [`ID`]'s swarm split into `groups`, and its `meeting` once there is one.
+    fn splits(phase: &str, groups: &[Value], meeting: Value, with: Value) {
+        let mut whole = json!({"ok": true, "id": ID, "topic": "Which pane?", "cwd": "/demo",
+            "phase": phase, "end_reason": null, "postman": "running", "started_at": now(),
+            "elapsed": 60, "minutes": 20, "turns": 4, "round": 1, "conclusion": null,
+            "groups": groups, "meeting": meeting});
+        for (key, value) in with.as_object().into_iter().flatten() {
+            whole[key] = value.clone();
+        }
+        write(&format!("show-{ID}-0"), &whole);
+        let listed = json!({"id": ID, "topic": "Which pane?", "phase": phase, "groups": 2,
+            "members": ["g1/claude", "g1/codex", "g1/组长", "g2/claude", "g2/codex", "g2/组长",
+                "总组长"]});
+        write("swarms", &json!({"ok": true, "swarms": [listed]}));
+    }
+
+    /// Its agents as corral lists them, each with its group.
+    fn split_agents() {
+        let mut names = vec!["demo/main".to_owned()];
+        for group in ["g1", "g2"] {
+            names
+                .extend(["claude", "codex", "leader"].map(|id| format!("swarm/{ID}/{group}/{id}")));
+        }
+        names.push(format!("swarm/{ID}/top/leader"));
+        for name in &names[1..] {
+            let group = name.split('/').nth(2).unwrap();
+            let status = json!({"ok": true, "name": name, "instance": "i", "kind": "claude",
+                "state": "idle", "state_started": 100.0, "cwd": "/demo",
+                "labels": {"swarm": ID, "group": group}});
+            write(&format!("status-{}", name.replace('/', "_")), &status);
+        }
+        let all: Vec<Value> = names
+            .iter()
+            .map(|name| json!({"name": name, "instance": "i"}))
+            .collect();
+        write("agents", &json!({"ok": true, "agents": all}));
+    }
+
+    const TALKING: [(&str, &str); 3] = [
+        ("claude", "waiting"),
+        ("codex", "thinking"),
+        ("组长", "waiting"),
+    ];
+    const OVER: [(&str, &str); 3] = [
+        ("claude", "waiting"),
+        ("codex", "waiting"),
+        ("组长", "waiting"),
+    ];
+
+    /// So many Claude Codes with a Codex and an Agy, as ranch is handed them.
+    fn with_claudes(count: usize) -> Value {
+        json!({"members": [{"kind": "claude", "count": count}, {"kind": "codex"}, {"kind": "agy"}]})
+    }
+
+    fn handed(file: &str) -> Value {
+        serde_json::from_str(&written(file)).unwrap()
+    }
+
+    fn times(asked: &str, what: &str) -> usize {
+        asked.lines().filter(|line| line.starts_with(what)).count()
+    }
+
+    /// Ten are still one table: ranch is asked just what it was before, though it could split.
+    #[gpui::test]
+    fn ten_at_one_table_run_the_same_commands(cx: &mut gpui::TestAppContext) {
+        if !at_home("ten_at_one_table_run_the_same_commands") {
+            return;
+        }
+        runs("first_round", 0, json!({}));
+        splitting(Some(30));
+        std::fs::copy(home("after-0"), home(&format!("show-{ID}-0"))).unwrap();
+        let (root, cx) = open(cx);
+        root.update_in(cx, |root, window, cx| root.new_swarm(window, cx));
+        cx.run_until_parked();
+        cx.simulate_input("Which pane?");
+        until(cx, "its kinds", |_| written("asked").contains("kinds"));
+        until(cx, "more of them", |cx| there(cx, "new-swarm-row-0-more"));
+        for _ in 0..7 {
+            click(cx, "new-swarm-row-0-more");
+        }
+        settle(cx, 2);
+        assert!(!there(cx, "new-swarm-groups"));
+        click(cx, "new-swarm-start");
+        until(cx, "a table", |cx| there(cx, "swarm-board"));
+        assert_eq!(written("started"), "--cwd / --turns 4 --minutes 20\n");
+        assert_eq!(handed("roster"), with_claudes(8));
+        settle(cx, 4);
+        assert!(there(cx, "swarm-table") && !there(cx, "swarm-tab-all"));
+        let asked = written("asked");
+        let mut kinds: Vec<&str> = asked
+            .lines()
+            .map(|line| match line.starts_with("start ") {
+                true => "start",
+                false => line,
+            })
+            .collect();
+        kinds.sort();
+        kinds.dedup();
+        assert_eq!(
+            kinds,
+            ["kinds", "ls", &format!("show {ID} --after 0"), "start"]
+        );
+    }
+
+    /// Eleven from their start to the one conclusion: what is asked of ranch on the way, what the
+    /// overview, a group and the leads' meeting show, and one row and one notice for it all.
+    #[gpui::test]
+    fn eleven_go_on_in_groups_to_one_conclusion(cx: &mut gpui::TestAppContext) {
+        if !at_home("eleven_go_on_in_groups_to_one_conclusion") {
+            return;
+        }
+        splitting(Some(30));
+        split_agents();
+        let opening = [
+            ("claude", "thinking"),
+            ("codex", "starting"),
+            ("组长", "starting"),
+        ];
+        let groups = ["g1", "g2"].map(|g| part(g, "first_round", 0, &opening, json!({})));
+        splits("groups", &groups, Value::Null, json!({}));
+        let (root, cx) = open(cx);
+        root.update_in(cx, |root, window, cx| root.new_swarm(window, cx));
+        cx.run_until_parked();
+        cx.simulate_input("Which pane?");
+        until(cx, "more of them", |cx| there(cx, "new-swarm-row-0-more"));
+        until(cx, "its kinds", |_| written("asked").contains("kinds"));
+        for _ in 0..8 {
+            click(cx, "new-swarm-row-0-more");
+        }
+        until(cx, "how they split", |cx| there(cx, "new-swarm-group-2"));
+        assert!(!there(cx, "new-swarm-group-3"));
+        let plans = |asked: &str| times(asked, "plan ");
+        settle(cx, 2);
+        assert_eq!(plans(&written("asked")), 1);
+        assert!(written("asked").contains("plan --roster "));
+        assert_eq!(handed("planned"), with_claudes(9));
+        click(cx, "new-swarm-start");
+        until(cx, "an overview", |cx| there(cx, "swarm-group-g2"));
+        assert_eq!(written("started"), "--cwd / --turns 4 --minutes 20\n");
+        assert_eq!(handed("roster"), with_claudes(9));
+        assert!(there(cx, "swarm-tab-all") && there(cx, "swarm-tab-g1"));
+        assert!(there(cx, "swarm-group-g1") && there(cx, "swarm-group-top"));
+
+        // They talk; only a board something was said on is read, and not over and over.
+        let groups = [
+            part("g1", "discussing", 3, &TALKING, json!({})),
+            part("g2", "discussing", 2, &TALKING, json!({})),
+        ];
+        splits("groups", &groups, Value::Null, json!({}));
+        until(cx, "the latest", |cx| {
+            written("asked").contains(&format!("show {ID}/g1"))
+                && written("asked").contains(&format!("show {ID}/g2"))
+                && there(cx, "swarm-latest-g1")
+        });
+        settle(cx, 3);
+        let before = written("asked");
+        settle(cx, 5);
+        let after = written("asked");
+        assert_eq!(
+            times(&after, &format!("show {ID}/")),
+            times(&before, &format!("show {ID}/"))
+        );
+        assert!(times(&after, &format!("show {ID} ")) > times(&before, &format!("show {ID} ")));
+
+        // One row, and of its agents none has a card.
+        root.read_with(cx, |root, _| assert_eq!(root.swarms.rooms.len(), 1));
+        assert_eq!(cards(&root, cx), ["demo/main"]);
+        assert!(there(cx, "swarm-tile-g1") && there(cx, "swarm-tile-top"));
+
+        // Into the first group, from its table.
+        click(cx, "swarm-group-g1");
+        until(cx, "its board", |cx| there(cx, "swarm-message-3"));
+        assert!(there(cx, "swarm-seat-codex") && !there(cx, "swarm-group-g1"));
+        click(cx, "swarm-seat-codex");
+        root.read_with(cx, |root, _| {
+            let panes = root.workspace.tab().panes().into_iter();
+            let shown: Vec<_> = panes
+                .map(|pane| root.workspace.shown(pane).clone())
+                .collect();
+            let agent = Shown::Agent(format!("swarm/{ID}/g1/codex"));
+            assert_eq!(shown, [Shown::Swarm(ID.into()), agent]);
+        });
+        cx.simulate_keystrokes("cmd-w");
+        settle(cx, 1);
+
+        // Done, their leads meet.
+        let said = json!({"conclusion": "## By pane\nAll of it.", "end_reason": "done"});
+        let groups = [
+            part("g1", "ended", 3, &OVER, said.clone()),
+            part("g2", "ended", 2, &OVER, said),
+        ];
+        let leads = [("g1", "thinking"), ("g2", "waiting"), ("总组长", "waiting")];
+        let meeting = part(
+            "top",
+            "discussing",
+            4,
+            &leads,
+            json!({"minutes": 15, "turns": 3}),
+        );
+        splits("meeting", &groups, meeting, json!({}));
+        click(cx, "swarm-tab-all");
+        until(cx, "the leads' board", |cx| {
+            there(cx, "swarm-group-top") && there(cx, "swarm-message-4")
+        });
+        click(cx, "swarm-tab-top");
+        until(cx, "the leads", |cx| there(cx, "swarm-seat-g1"));
+        assert!(there(cx, "swarm-seat-总组长") && !there(cx, "swarm-stop"));
+        assert!(ringing(&root, cx).is_empty());
+
+        // Away at something else, the one conclusion is told of once.
+        cx.simulate_keystrokes("cmd-w");
+        cx.run_until_parked();
+        let meeting = part(
+            "top",
+            "ended",
+            4,
+            &leads,
+            json!({"end_reason": "done",
+            "conclusion": "By pane."}),
+        );
+        let done = json!({"end_reason": "done", "conclusion": "By pane.", "postman": "exited"});
+        splits("ended", &groups, meeting, done);
+        until(cx, "a notice", |cx| !ringing(&root, cx).is_empty());
+        settle(cx, 4);
+        let items = ringing(&root, cx);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].note, "Conclusion ready");
+        root.read_with(cx, |root, _| assert_eq!(root.swarms.rooms.len(), 1));
+        cx.simulate_keystrokes("cmd-shift-a");
+        click(cx, "inbox-row-0");
+        until(cx, "the conclusion", |cx| there(cx, "swarm-paper"));
+        assert!(there(cx, "swarm-send-to") && there(cx, "swarm-close"));
+        // Ranch takes no follow-up from one that was split.
+        assert!(!there(cx, "swarm-input"));
+        assert!(ringing(&root, cx).is_empty());
+    }
+
+    /// What is said and stopped in one group is that group's alone; in the overview it is for all.
+    #[gpui::test]
+    fn words_and_stop_are_for_the_group_on_show(cx: &mut gpui::TestAppContext) {
+        if !at_home("words_and_stop_are_for_the_group_on_show") {
+            return;
+        }
+        splitting(Some(30));
+        split_agents();
+        std::fs::copy(home("agents"), home("ls")).unwrap();
+        let groups = ["g1", "g2"].map(|g| part(g, "discussing", 2, &TALKING, json!({})));
+        splits("groups", &groups, Value::Null, json!({}));
+        let (_, cx) = open(cx);
+        table(cx);
+        until(cx, "an overview", |cx| there(cx, "swarm-group-g2"));
+        let done = |cx: &mut VisualTestContext, line: String| {
+            until(cx, "done", |_| {
+                written("done").lines().last() == Some(line.as_str())
+            });
+        };
+        cx.simulate_input("For all");
+        cx.simulate_keystrokes("enter");
+        done(cx, format!("tell {ID} For all"));
+        click(cx, "swarm-tab-g2");
+        until(cx, "its board", |cx| there(cx, "swarm-message-2"));
+        // Typed at once: turning to it takes the keyboard along.
+        cx.simulate_input("For two");
+        cx.simulate_keystrokes("enter");
+        done(cx, format!("tell {ID}/g2 For two"));
+        click(cx, "swarm-stop");
+        click(cx, "swarm-yes");
+        done(cx, format!("stop {ID}/g2"));
+        assert!(!there(cx, "swarm-close"));
+        click(cx, "swarm-tab-all");
+        click(cx, "swarm-stop");
+        click(cx, "swarm-yes");
+        done(cx, format!("stop {ID}"));
+        assert_eq!(written("done").lines().count(), 4);
+    }
+
+    /// Agents that could not be opened and a group that came to nothing are told of in the
+    /// overview, and the other group goes on.
+    #[gpui::test]
+    fn a_group_that_fails_leaves_the_other_at_it(cx: &mut gpui::TestAppContext) {
+        if !at_home("a_group_that_fails_leaves_the_other_at_it") {
+            return;
+        }
+        splitting(Some(30));
+        split_agents();
+        std::fs::copy(home("agents"), home("ls")).unwrap();
+        let broken = [
+            ("claude", "failed"),
+            ("codex", "failed"),
+            ("组长", "waiting"),
+        ];
+        let short = [
+            ("claude", "failed"),
+            ("codex", "thinking"),
+            ("组长", "waiting"),
+        ];
+        let groups = [
+            part("g1", "discussing", 1, &short, json!({})),
+            part("g2", "ended", 0, &broken, json!({"end_reason": "failed"})),
+        ];
+        splits("groups", &groups, Value::Null, json!({}));
+        let (root, cx) = open(cx);
+        table(cx);
+        until(cx, "an overview", |cx| there(cx, "swarm-group-g2"));
+        assert!(there(cx, "swarm-lacks-g1") && there(cx, "swarm-failed-g2"));
+        let says = |root: &Entity<PaddockWindow>, cx: &VisualTestContext, at: usize| {
+            root.read_with(cx, |root, _| {
+                let group = &root.swarm(ID).unwrap().groups()[at];
+                (group.says().0, group.lacks())
+            })
+        };
+        assert_eq!(
+            says(&root, cx, 0),
+            ("codex is thinking".into(), Some("claude failed".into()))
+        );
+        assert_eq!(says(&root, cx, 1), ("Did not finish".into(), None));
+        until(cx, "read once", |_| {
+            written("asked").contains(&format!("show {ID}/g1 --after 0"))
+        });
+        settle(cx, 1);
+        // The other goes on, and what it says still comes.
+        let groups = [
+            part("g1", "reviewing", 3, &short, json!({})),
+            groups[1].clone(),
+        ];
+        splits("groups", &groups, Value::Null, json!({}));
+        until(cx, "read on", |_| {
+            written("asked").contains(&format!("show {ID}/g1 --after 1"))
+        });
+        click(cx, "swarm-group-g1");
+        until(cx, "the rest", |cx| there(cx, "swarm-message-3"));
+    }
+
+    /// A ranch from before it could split has ten at the most, and is not asked how it would.
+    #[gpui::test]
+    fn an_older_ranch_has_ten_at_most(cx: &mut gpui::TestAppContext) {
+        if !at_home("an_older_ranch_has_ten_at_most") {
+            return;
+        }
+        runs("first_round", 0, json!({}));
+        splitting(None);
+        std::fs::copy(home("after-0"), home(&format!("show-{ID}-0"))).unwrap();
+        let (root, cx) = open(cx);
+        root.update_in(cx, |root, window, cx| root.new_swarm(window, cx));
+        cx.run_until_parked();
+        cx.simulate_input("Which pane?");
+        until(cx, "its kinds", |_| written("asked").contains("kinds"));
+        until(cx, "more of them", |cx| there(cx, "new-swarm-row-0-more"));
+        for _ in 0..12 {
+            click(cx, "new-swarm-row-0-more");
+        }
+        settle(cx, 2);
+        assert!(!there(cx, "new-swarm-groups") && !written("asked").contains("plan"));
+        click(cx, "new-swarm-start");
+        until(cx, "started", |_| !written("started").is_empty());
+        assert_eq!(handed("roster"), with_claudes(8));
+    }
+
+    /// Ranch able to split but not to say how: the reason shows, and it can be started.
+    #[gpui::test]
+    fn no_plan_stands_in_nobodys_way(cx: &mut gpui::TestAppContext) {
+        if !at_home("no_plan_stands_in_nobodys_way") {
+            return;
+        }
+        splitting(Some(30));
+        split_agents();
+        std::fs::remove_file(home("plan")).unwrap();
+        let groups = ["g1", "g2"].map(|g| part(g, "first_round", 0, &TALKING, json!({})));
+        splits("groups", &groups, Value::Null, json!({}));
+        let (root, cx) = open(cx);
+        root.update_in(cx, |root, window, cx| root.new_swarm(window, cx));
+        cx.run_until_parked();
+        cx.simulate_input("Which pane?");
+        until(cx, "its kinds", |_| written("asked").contains("kinds"));
+        until(cx, "more of them", |cx| there(cx, "new-swarm-row-0-more"));
+        for _ in 0..8 {
+            click(cx, "new-swarm-row-0-more");
+        }
+        until(cx, "why not", |cx| there(cx, "new-swarm-unplanned"));
+        click(cx, "new-swarm-start");
+        until(cx, "an overview", |cx| there(cx, "swarm-group-g2"));
     }
 }

@@ -136,7 +136,10 @@ pub struct Kind {
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 pub struct Kinds {
     pub min: usize,
+    /// The most at one table, and the most in all where ranch can split them into groups (P5-279).
     pub max: usize,
+    #[serde(default)]
+    pub grouped_max: Option<usize>,
     pub kinds: Vec<Kind>,
 }
 
@@ -220,8 +223,16 @@ impl Offer {
     /// The fewest and the most that can take part.
     pub fn range(&self) -> (usize, usize) {
         match &self.kinds {
-            Some(Ok(kinds)) => (kinds.min, kinds.max),
+            Some(Ok(kinds)) => (kinds.min, kinds.grouped_max.unwrap_or(kinds.max)),
             _ => OLD_RANGE,
+        }
+    }
+
+    /// Whether ranch would split so many into groups.
+    pub fn splits(&self, count: usize) -> bool {
+        match &self.kinds {
+            Some(Ok(kinds)) => kinds.grouped_max.is_some() && count > kinds.max,
+            _ => false,
         }
     }
 

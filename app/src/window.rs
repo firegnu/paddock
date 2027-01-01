@@ -6223,6 +6223,9 @@ impl PaddockWindow {
         // the text as it is.
         let drawn = self.spots.borrow().get(&Spot::Pane(pane)).copied();
         let agent = matches!(subject, Subject::Agent(_));
+        // The parts of a swarm split into groups (P5-279), in the widest words there is room for.
+        let tabs = self.swarm_tabs(pane, cx);
+        let mut tabs_as = swarm_part::Tabs::widest(&tabs);
         let mut small = false;
         let (topic, dir) = match drawn {
             Some(bounds) => {
@@ -6267,6 +6270,15 @@ impl PaddockWindow {
                 };
                 small = agent && room < switch(false);
                 let room = room - switch(small);
+                let room = match tabs.is_empty() {
+                    true => room,
+                    false => {
+                        let gap = PANE_HEADER_GAP * scale;
+                        let wide;
+                        (tabs_as, wide) = tabs_as.fit(&tabs, room - gap, window, &ui);
+                        room - gap - wide
+                    }
+                };
                 fit_header(
                     topic.as_deref(),
                     dir.as_deref(),
@@ -6449,6 +6461,7 @@ impl PaddockWindow {
             }))
             .children(topic.map(|topic| faint(topic, self.fg(|t| t.agents_branch))))
             .children(dir.map(|dir| faint(dir, self.fg(|t| t.agents_dimmer))))
+            .children(self.swarm_switch(pane, tabs, tabs_as, &ui, cx))
             .child(div().flex_1())
             .when(signal.bell > 0.0, |header| {
                 header.child(footer_icon::posed(

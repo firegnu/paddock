@@ -43,7 +43,7 @@ paddock 与 Saddle 在代码上完全分开：用到的 Saddle 代码迁入 padd
   | --- | --- | --- |
   | `corral` 命令（`ls`/`status`/`attach`/`start`/`stop`/`reply`/`send` 等）及其 JSON 输出 | ranch（迁入前随 Saddle 安装） | 照公开格式调用，格式变化时 paddock 跟进。收件箱用 `send` 送用户打的字（§13 P5-87），干活中支持插话的 agent 用 `--steer`（P5-199）。总览页读 `ls`／`status` 的 `started_by`、`questions`、`command`，开着时一分钟读一次 `history`（ranch R61，旧版没有就不画以前的；§13 P5-216）。agent 窗格的聊天读 `transcript`，能不能读只看 `status` 的 `supports.transcript`（ranch R71，没有这个字段就当不支持），`Stop` 用 `keys <名字> esc`（§13 P5-230），模型和强度也从 `transcript` 来（ranch R83，旧版没有就用标签；§13 P5-241）。Voice 只在本机大主控空闲时送转写原文（P5-205b） |
   | `corral integration status`、`corral integration install\|uninstall --agent <种类> [--dry-run \| --yes]`（R6）、`corral install-skills --target <位置> --yes`、`ranch dispatch install-skills [--dry-run \| --target <位置> --yes]` 及其 JSON 输出 | ranch（R4 起，约定在 ranch `docs/CONTRACT.md`） | 只有 Settings › Agents › Integrations 用（§13 P5-94）：打开那一页、点 Refresh、装完后读；装技能、装／卸插件只在用户在确认框里点了之后跑（§13 P5-98）。不认识的 `hooks` 值照原样显示，不认识的技能状态当作没事可做 |
-  | `ranch swarm start\|ls\|show\|tell\|ask\|stop\|close\|kinds\|models` 及其 JSON 输出（R86、R91、R95） | ranch（约定在 ranch `docs/CONTRACT.md`） | 圆桌页面用（§13 P5-265、P5-271）：读只用 `ls` 和 `show --after`，其余只在用户点了之后跑；打开开场窗口时问一次 `kinds`，点开某一种的模型选单时才问 `models`（P5-275）；主控交建议时也问一次 `kinds`，只为查名单写得对不对（P5-277）。不认识的取值照原文显示，多出来的字段不理。哪些 agent 是哪一场的，看 `corral status` 的 `swarm` 标签 |
+  | `ranch swarm start\|ls\|show\|tell\|ask\|stop\|close\|kinds\|models\|plan` 及其 JSON 输出（R86、R91、R95、R97） | ranch（约定在 ranch `docs/CONTRACT.md`） | 圆桌页面用（§13 P5-265、P5-271）：读只用 `ls` 和 `show --after`，其余只在用户点了之后跑；打开开场窗口时问一次 `kinds`，点开某一种的模型选单时才问 `models`（P5-275）；主控交建议时也问一次 `kinds`，只为查名单写得对不对（P5-277）；`kinds` 有 `grouped_max`、选到超过 `max` 个时才问 `plan`，分了组的场另用 `<场号>/g1`、`<场号>/top` 读和说（P5-279）。不认识的取值照原文显示，多出来的字段不理。哪些 agent 是哪一场的，看 `corral status` 的 `swarm` 标签 |
   | `~/.claude/settings.json` 的 `model`、`effortLevel`，`~/.codex/config.toml` 的 `model`、`model_reasoning_effort` | Claude Code、Codex（不是给 paddock 的约定，随时可能变） | 只读这四项，只给 swarm 的开场窗口显示默认是什么（§13 P5-275），每次打开读一次。不写、不存、不传给 ranch；读不到或读不懂就只写 `Default model`、`Default` |
   | 插件协议 | ranch（迁入前在 Saddle） | paddock 做自己的插件系统：进程、命令、生命周期部分沿用这份协议，界面部分 paddock 自定（下文“插件”） |
   | 遥测命令（迁入前是 `saddle telemetry …`）、Drover 的公开命令 | 遥测归 ranch；Drover 在 Saddle（第 8 步再定） | 需要时照公开命令调用 |
@@ -1377,6 +1377,16 @@ paddock 与 Saddle 在代码上完全分开：用到的 Saddle 代码迁入 padd
   - 铃铛每一轮结束提醒一次，没谈成的写 `Follow-up has no result` 和原因，自己叫停的不提醒。
   - 看板卡片没谈成的写 `No result`，只有跟着的场知道；只从 `ranch swarm ls` 读到的分不出来，写 `Conclusion ready`。
   - ranch 旧、`show` 里没有 `round` 时没有追问的框，别的照旧。
+- **swarm 超过 10 个人时分组（P5-279，样稿 `docs/设计稿/P5-279-swarm分组/swarm.html` 的甲，ranch R97）**：11 到 30 个人由 ranch 分成几组各谈各的，再由各组组长开会写一个总结论。10 个人以内画面和命令都不变，只有开场窗口写的上限变大。
+  - 开场窗口：上限是 `ranch swarm kinds` 的 `grouped_max`，没有就照旧用 `max`；主控交的建议也按它收。超过 `max` 个时多一块，写分几组、每组有谁、一共开几个，全由 `ranch swarm plan` 给，paddock 不算；名单停下 0.2 秒才问，问到之前上一份变淡。问不到时写明原因，照样能开。
+  - 有没有分组只看 `show` 有没有 `groups`。圆桌页标题栏多一排标签：`All`、各组、`Leads`（组长会，开始前点不了），点前的圆点是它现在怎样。四组以内写 `Group 1`，再多或放不下写数字。
+  - `All`：每组一张小圆桌，中间写谈到哪一步，桌沿是时间，在想的蓝圈、等用户的黄圈、没开起来的红圈、还没开的空心；桌下一行话。组长会在最下面，开始前是虚线，座位写组号。点桌子进那一组，点座位开那个 agent 的窗口（名字用 `show` 给的 `agent`），还没开的点不了。三组以内桌子大些，再多小些；放不下时先缩到九成，再放不下就上下滚。
+  - `All` 的右边：组长会开始前是每组最新一句，点了进那一组；开始后是组长会的留言板，各组结论只给第一节的前 120 个字，`Read all of it` 去那一组看全。板上和总结论里的 `g1 #3` 点了跳到那一组的那一条；留言里的 `@g1` 写成 `@Group 1`，总结论原文不改。
+  - 某一组、组长会就是现在的圆桌和留言板，是同一个页面组件换了数据，各有各的输入框和滚动位置。
+  - 插话：`All` 说给整场（ranch 分给还在谈的各组，开会后给组长会），某一组里只给那组，输入框写着给谁。停：`All` 的 `Stop` 停整场，某一组里的 `Stop Group 2` 只停那组；组长会没有单独的停。解散只在 `All`，写明关几个（corral 列出的这一场的 agent 数）。分了组的场没有追问框。
+  - 结束：总结论照 P5-268 的那一页，缺哪组由 ranch 写在最前面，paddock 照原样给。总组长在开会前没了时，ranch 看不出是谁没了，只写没谈成、各组的结论还能看。只有一组谈成时没有组长会，步骤里也不写。没谈成又一句话没说的组，桌子中间写为什么。
+  - 左侧栏、往期、看板卡片、铃铛都是整场一份。左侧栏那一行下面是各组和 `Leads` 的小方块，不画每个人；有人等用户时写 `codex in Group 2 needs you`。往期里每种图标只画一个，多写 `3 groups`。刚开场还没读到时，按 agent 的 `group` 标签归到各组。
+  - 读取：整场照旧一秒一次。各组的板只在圆桌露出来时读，而且只读整场说有新东西的那几组；正打开看的那一组一秒一次。一组读不到只在那一组写明，别的照常。
 - **swarm 每家几条、讨论多久能改（P5-267，样稿 `docs/设计稿/P5-267-swarm每家几条和多久/swarm.html` 的甲）**（用户 12-31：“这个能做成设置项吗？”；看过样稿：“用一行两个数那种，开工吧”）：
   - 平时用的数在 Settings › Agents 的 `Swarm`：`Turns each`（`swarm_turns`，1 到 12，默认 4）、`Discussion`（`swarm_minutes`，5 到 60 分钟，默认 20，一次加减 5），保存立即生效。范围是 paddock 定的，ranch 自己没有上限；手写的配置超出范围算写错。
   - 开场窗口先填这两个数，改了只管这一场，不写回设置。每次起 `ranch swarm start` 都带 `--turns`、`--minutes`。窗口里有题目时关掉再开，改过的数还在；没改过的跟着设置走。

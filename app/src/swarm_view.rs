@@ -2,11 +2,16 @@
 //! it: the table with everybody round it, the board with what was said and where the person says
 //! something too, and the conclusion. It only shows what the window tells it ([`Facts`]) and asks
 //! the window for the rest ([`SwarmEvent`]); `swarm_draw.rs` draws it.
+//!
+//! One split into groups (P5-279) has a small table for each of them on its page, after the mockup
+//! `docs/设计稿/P5-279-swarm分组/swarm.html` (its 甲), and for each part a page like any other
+//! swarm's, which is a [`SwarmView`] too: [`SwarmView::show_part`] turns to it.
 use crate::{
     activity,
     chat_text::{self, Drawn, Selection, Spot},
     chat_view, markdown, menu, past_swarms_view,
-    swarm::{self, Doing, Mark, Message, Sheet, Swarm, Tone},
+    swarm::{self, Doing, Mark, Message, Refusal, Scope, Sheet, Swarm, Tone},
+    swarm_groups::{self, TOP},
     swarm_send_view::{How, Sent},
     text_input::{self, Changed, TextInput},
     theme::Theme,
@@ -19,7 +24,7 @@ use gpui::{
 };
 use std::{
     cell::Cell,
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     rc::Rc,
     time::Duration,
 };
@@ -43,6 +48,9 @@ pub const NAMES: &str = "PaddockSwarmNames";
 /// What the board's box says while it is empty: as it goes on, and once a follow-up can be asked.
 const SAY: &str = "Say something to everyone, or @ one of them";
 const ASK: &str = "Ask a follow-up…";
+/// The same for a split one: in its overview, and once the leads meet.
+const SAY_ALL: &str = "Say something to every group";
+const SAY_LEADS: &str = "Say something to the leads";
 
 /// How long a message jumped to stands out.
 const FLASH: Duration = Duration::from_millis(1600);
@@ -58,6 +66,25 @@ pub enum Trouble {
     NoSuch,
     /// It could not be read; it is tried again by itself.
     Unread(String),
+}
+
+impl Trouble {
+    pub fn of(refusal: Refusal) -> Trouble {
+        if refusal.no_swarm() {
+            Trouble::Old
+        } else if refusal.no_such() {
+            Trouble::NoSuch
+        } else {
+            Trouble::Unread(refusal.message)
+        }
+    }
+}
+
+/// What the window knows of a part of a split swarm by that part's own board.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Part {
+    pub swarm: Option<Rc<Swarm>>,
+    pub trouble: Option<Trouble>,
 }
 
 /// What the window knows.
@@ -77,6 +104,10 @@ pub struct Facts {
     pub unclosed: Option<String>,
     /// Unix seconds.
     pub now: f64,
+    /// The parts of a split one by `g1` or `top`, those that were read, and the number of each
+    /// group's last message, for those who mean one by it (P5-279).
+    pub parts: BTreeMap<String, Part>,
+    pub lasts: Vec<usize>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -92,6 +123,29 @@ pub enum SwarmEvent {
     Send,
     /// Look again, after there was nothing to read.
     Again,
+    /// Any of these of a part of it, `g1` or `top`, alone.
+    In(String, Box<SwarmEvent>),
+}
+
+/// To a group's page, from another part's: at the message of this number, if one is meant.
+struct Cited {
+    group: usize,
+    n: Option<usize>,
+}
+
+/// One of the pages of a split swarm, for the switch in its pane's header.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Tab {
+    /// None for the overview.
+    pub part: Option<String>,
+    pub name: String,
+    /// The same where there is little room.
+    pub short: String,
+    /// How it stands.
+    pub tone: Tone,
+    pub on: bool,
+    /// There is nothing to turn to yet.
+    pub off: bool,
 }
 
 /// What ends something, asked about once more before it is done.
@@ -158,21 +212,36 @@ pub struct SwarmView {
     drawn: Drawn,
     written: Drawn,
     /// The number the mouse went down on, and whether it is over one.
-    pressed: Option<usize>,
+    pressed: Option<Mark>,
     over: bool,
     /// The message jumped to, and which jump it was.
     flash: Option<(usize, usize)>,
     jumps: usize,
     /// How large the page was last drawn.
     room: Rc<Cell<Size<Pixels>>>,
+    /// What its box says while it is empty.
+    prompt: String,
+    /// The message to go to once it is there.
+    wanted: Option<usize>,
+    /// The pages of a split one's parts turned to so far, by `g1` or `top`, and the one on show:
+    /// without, the overview is.
+    parts: HashMap<String, Entity<SwarmView>>,
+    part: Option<String>,
+    /// How far the overview is scrolled, and the latest of each group.
+    tables: ScrollHandle,
+    latest: ScrollHandle,
     _typing: Subscription,
 }
 
 impl EventEmitter<SwarmEvent> for SwarmView {}
+impl EventEmitter<Cited> for SwarmView {}
 
 impl Focusable for SwarmView {
     /// The box, or while nothing can be said the page itself.
     fn focus_handle(&self, cx: &gpui::App) -> FocusHandle {
+        if let Some(part) = self.part_shown() {
+            return part.read(cx).focus_handle(cx);
+        }
         match self.typing(cx) {
             true => self.input.read(cx).focus_handle(cx),
             false => self.focus.clone(),
@@ -238,6 +307,12 @@ impl SwarmView {
             flash: None,
             jumps: 0,
             room: Rc::default(),
+            prompt: SAY.into(),
+            wanted: None,
+            parts: HashMap::new(),
+            part: None,
+            tables: ScrollHandle::new(),
+            latest: ScrollHandle::new(),
             _typing: typing,
         }
     }
@@ -264,7 +339,204 @@ impl SwarmView {
     /// Whether the keyboard is in it, in its box too when that was shut just now.
     pub fn focused(&self, window: &Window, cx: &gpui::App) -> bool {
         let input = self.input.read(cx).focus_handle(cx);
-        self.focus.contains_focused(window, cx) || input.is_focused(window)
+        self.focus.contains_focused(window, cx)
+            || input.is_focused(window)
+            || (self.parts.values()).any(|part| part.read(cx).focused(window, cx))
+    }
+
+    /// The part on show of a split one, `g1` or `top`; none for the overview.
+    pub fn part(&self) -> Option<&str> {
+        self.part.as_deref()
+    }
+
+    /// The page of the part `part`, if it was turned to.
+    pub fn part_page(&self, part: &str) -> Option<&Entity<SwarmView>> {
+        self.parts.get(part)
+    }
+
+    fn part_shown(&self) -> Option<&Entity<SwarmView>> {
+        self.parts.get(self.part.as_deref()?)
+    }
+
+    /// Turns to a part of a split one, or to all of it.
+    pub fn show_part(&mut self, part: Option<&str>, cx: &mut Context<Self>) {
+        if let Some(part) = part
+            && !self.parts.contains_key(part)
+        {
+            self.make_part(part.to_owned(), cx);
+        }
+        self.part = part.map(str::to_owned);
+        cx.notify();
+    }
+
+    fn make_part(&mut self, part: String, cx: &mut Context<Self>) {
+        let (id, theme, mono) = (self.id.clone(), self.theme.clone(), self.mono.clone());
+        let view = cx.new(|cx| SwarmView::new(format!("{id}/{part}"), theme, mono, cx));
+        let (facts, room) = (self.part_facts(&part), self.room.get());
+        view.update(cx, |view, cx| {
+            view.room.set(room);
+            view.tell(facts, cx);
+        });
+        let of = part.clone();
+        cx.subscribe(&view, move |_, _, event: &SwarmEvent, cx| {
+            cx.emit(SwarmEvent::In(of.clone(), Box::new(event.clone())));
+        })
+        .detach();
+        cx.subscribe(&view, |this, _, cited: &Cited, cx| this.cite(cited, cx))
+            .detach();
+        self.parts.insert(part, view);
+    }
+
+    /// What a part's page is told: its own board, or until that was read what the whole says of it.
+    fn part_facts(&self, part: &str) -> Facts {
+        let own = self.facts.parts.get(part).cloned().unwrap_or_default();
+        let alone = || {
+            let whole = self.swarm()?;
+            let group = whole.parts().find(|group| group.part() == part)?;
+            group.alone(whole).map(Rc::new)
+        };
+        Facts {
+            swarm: own.swarm.or_else(alone),
+            // With the whole out of reach, what is known of its parts is as old.
+            trouble: own.trouble.or_else(|| self.facts.trouble.clone()),
+            doings: self.facts.doings.clone(),
+            beside: self.facts.beside.clone(),
+            closing: self.facts.closing,
+            now: self.facts.now,
+            lasts: match part {
+                TOP => self.facts.lasts.clone(),
+                _ => Vec::new(),
+            },
+            ..Facts::default()
+        }
+    }
+
+    /// The pages there are to turn to; none for a swarm at one table.
+    pub fn tabs(&self) -> Vec<Tab> {
+        let Some(swarm) = self.swarm().filter(|swarm| swarm.grouped()) else {
+            return Vec::new();
+        };
+        let on = self.part();
+        let all = Tab {
+            part: None,
+            name: "All".into(),
+            short: "All".into(),
+            tone: Tone::Plain,
+            on: on.is_none(),
+            off: false,
+        };
+        let groups = swarm.groups().iter().map(|group| {
+            let (part, name) = (group.part(), group.name().to_owned());
+            Tab {
+                part: Some(part.into()),
+                short: swarm_groups::number(part).map_or(name.clone(), |n| n.to_string()),
+                name,
+                tone: group.says().1,
+                on: on == Some(part),
+                off: false,
+            }
+        });
+        let meeting = swarm.meeting.as_ref();
+        let leads = Tab {
+            part: Some(TOP.into()),
+            name: "Leads".into(),
+            short: "Leads".into(),
+            tone: meeting.map_or(Tone::Plain, |meeting| meeting.says().1),
+            on: on == Some(TOP),
+            off: meeting.is_none(),
+        };
+        [all].into_iter().chain(groups).chain([leads]).collect()
+    }
+
+    /// To what one part of it means of another.
+    fn cite(&mut self, cited: &Cited, cx: &mut Context<Self>) {
+        let part = format!("g{}", cited.group);
+        self.show_part(Some(&part), cx);
+        if let (Some(view), Some(n)) = (self.parts.get(&part), cited.n) {
+            view.update(cx, |view, cx| {
+                view.wanted = Some(n);
+                view.reach(cx);
+            });
+        }
+    }
+
+    /// To the page of a group, here or through the page this is a part of.
+    fn turn_to(&mut self, cited: Cited, cx: &mut Context<Self>) {
+        match self.id.contains('/') {
+            true => cx.emit(cited),
+            false => self.cite(&cited, cx),
+        }
+    }
+
+    /// To the message wanted, if it is there by now.
+    fn reach(&mut self, cx: &mut Context<Self>) {
+        let there = |n: &mut usize| self.messages().iter().any(|message| message.n == *n);
+        let mut wanted = self.wanted;
+        if let Some(n) = wanted.take_if(there) {
+            self.jump(n, cx);
+        }
+        self.wanted = wanted;
+    }
+
+    /// The swarm whose board shows beside the table: of a split one the leads', once they meet.
+    fn on_board(&self) -> Option<&Rc<Swarm>> {
+        let own = self.facts.swarm.as_ref()?;
+        match (own.grouped(), &own.meeting) {
+            (false, _) => Some(own),
+            (true, Some(_)) => self.facts.parts.get(TOP)?.swarm.as_ref(),
+            (true, None) => None,
+        }
+    }
+
+    /// What the names and the numbers mean in `message` of the board, or in the conclusion.
+    fn scope(&self, message: Option<&Message>) -> Scope<'_> {
+        let board = self.on_board();
+        let own = Scope {
+            members: board.map_or(&[], |board| &board.members),
+            last: board.map_or(0, |board| board.read()),
+            of: None,
+            groups: &self.facts.lasts,
+        };
+        // A group's own conclusion goes by the numbers of its own board.
+        let group = match message {
+            Some(message) if message.role == "conclusion" => swarm_groups::number(&message.from),
+            Some(_) => None,
+            // With no meeting the whole's is that of the one group that had one.
+            None => self.swarm().and_then(|swarm| {
+                let mut groups = swarm.groups().iter().filter(|_| swarm.meeting.is_none());
+                let one = groups.find(|group| group.has_conclusion)?;
+                swarm_groups::number(one.part())
+            }),
+        };
+        match group {
+            Some(group) => Scope {
+                members: &[],
+                last: (self.facts.lasts.get(group - 1))
+                    .copied()
+                    .unwrap_or_default(),
+                of: Some(group),
+                ..own
+            },
+            None => own,
+        }
+    }
+
+    /// What its box says while it is empty: for whom it is.
+    fn prompt(&self) -> String {
+        let Some(swarm) = self.swarm() else {
+            return self.prompt.clone();
+        };
+        match swarm.part() {
+            _ if swarm.takes_question() => ASK.into(),
+            Some(TOP) => SAY_LEADS.into(),
+            Some(group) => {
+                let name = swarm::name(group);
+                format!("Say something to {name}, or @ one of them")
+            }
+            None if swarm.meeting.is_some() => SAY_LEADS.into(),
+            None if swarm.grouped() => SAY_ALL.into(),
+            None => SAY.into(),
+        }
     }
 
     pub fn restyle(&mut self, theme: Rc<Theme>, mono: Font, cx: &mut Context<Self>) {
@@ -272,6 +544,10 @@ impl SwarmView {
         let colors = colors(&self.theme);
         self.input
             .update(cx, |field, cx| field.set_colors(colors, cx));
+        for part in self.parts.values() {
+            let (theme, mono) = (self.theme.clone(), self.mono.clone());
+            part.update(cx, |part, cx| part.restyle(theme, mono, cx));
+        }
         cx.notify();
     }
 
@@ -302,12 +578,13 @@ impl SwarmView {
         if facts.closing {
             self.asking = None;
         }
-        let asks = self.swarm().is_some_and(Swarm::takes_question);
         self.facts = facts;
-        if self.swarm().is_some_and(Swarm::takes_question) != asks {
-            let words = if asks { SAY } else { ASK };
+        let prompt = self.prompt();
+        if prompt != self.prompt {
+            let words = prompt.clone();
             self.input
                 .update(cx, |input, cx| input.set_placeholder(words, cx));
+            self.prompt = prompt;
         }
         let count = self.messages().len();
         if count != self.listed {
@@ -322,6 +599,11 @@ impl SwarmView {
             self.waits = waits;
         }
         self.lay_out();
+        for (part, view) in &self.parts {
+            let facts = self.part_facts(part);
+            view.update(cx, |view, cx| view.tell(facts, cx));
+        }
+        self.reach(cx);
         cx.notify();
     }
 
@@ -437,15 +719,16 @@ impl SwarmView {
         self.facts.swarm.as_deref()
     }
 
+    /// What is on the board.
     fn messages(&self) -> &[Message] {
-        self.swarm()
+        self.on_board()
             .map(|swarm| swarm.messages.as_slice())
             .unwrap_or_default()
     }
 
     /// The lines at the board's end: one for each who is thinking, one for all when there are many.
     fn waiting_lines(&self) -> usize {
-        let thinking = self.swarm().map_or(0, |swarm| swarm.thinking().len());
+        let thinking = self.on_board().map_or(0, |swarm| swarm.thinking().len());
         if thinking > draw::MOST_THINKING {
             1
         } else {
@@ -478,7 +761,7 @@ impl SwarmView {
 
     /// Opening from the Inbox leaves the board for the result, or the table without one.
     pub fn default_page(&mut self, cx: &mut Context<Self>) {
-        (self.page, self.sheet) = (None, None);
+        (self.page, self.sheet, self.part) = (None, None, None);
         self.lay_out();
         cx.notify();
     }
@@ -557,7 +840,7 @@ impl SwarmView {
         let at = before.rfind('@')?;
         let part = before[at + 1..].to_lowercase();
         let fits = |name: &str| name.to_lowercase().starts_with(&part);
-        let seats = self.swarm()?.seats();
+        let seats = self.on_board()?.seats();
         let found: Vec<_> = seats
             .into_iter()
             .filter(|member| fits(member.name()) || fits(&member.id))
@@ -659,20 +942,18 @@ impl SwarmView {
         }
     }
 
-    /// The number of the message named right under `position`.
-    fn number_at(&self, position: gpui::Point<Pixels>) -> Option<usize> {
+    /// The number of a message right under `position`.
+    fn number_at(&self, position: gpui::Point<Pixels>) -> Option<Mark> {
         let spot = self.drawn.under(position);
         let spot = spot.or_else(|| self.written.under(position))?;
-        let swarm = self.swarm()?;
-        let (text, _) = self
-            .pieces(self.place(&spot.item)?)
+        let at = self.place(&spot.item)?;
+        let (text, _) = self.pieces(at).into_iter().nth(spot.piece)?;
+        let marks = swarm::marks_in(&text, self.scope(self.messages().get(at)));
+        let mut marks = marks
             .into_iter()
-            .nth(spot.piece)?;
-        let marks = swarm::marks(&text, &swarm.members, swarm.read());
-        marks.into_iter().find_map(|(range, mark)| match mark {
-            Mark::Message(n) if range.contains(&spot.at) => Some(n),
-            _ => None,
-        })
+            .filter(|(range, _)| range.contains(&spot.at));
+        let (_, mark) = marks.next()?;
+        matches!(mark, Mark::Message(_) | Mark::Elsewhere(..)).then_some(mark)
     }
 
     /// The mouse pressed on something said: selects from there, twice a word, three times all of
@@ -733,11 +1014,16 @@ impl SwarmView {
     fn release(&mut self, event: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
         self.selection.dragging = false;
         let pressed = self.pressed.take();
-        if let Some(n) = pressed
-            && self.selection.is_empty()
-            && self.number_at(event.position) == Some(n)
+        if pressed.is_none()
+            || !self.selection.is_empty()
+            || self.number_at(event.position) != pressed
         {
-            self.jump(n, cx);
+            return;
+        }
+        match pressed {
+            Some(Mark::Message(n)) => self.jump(n, cx),
+            Some(Mark::Elsewhere(group, n)) => self.turn_to(Cited { group, n: Some(n) }, cx),
+            _ => {}
         }
     }
 
