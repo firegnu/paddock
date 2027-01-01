@@ -4,9 +4,17 @@
 类型：功能变更
 依据：用户 2027-01-01：“现在每场的agent每种只能有一个。你觉的合适吗？还是说每种agent的数量是可以定义的？”；“现在能选数量，但是model和effort呢？”；“omp，pi现在是否可以派进去？”；看样稿时：“甲中defaiultmodel是什么意思？”（所以默认要写出是哪个模型）；定甲以后：“可以接着往下做”
 依赖：P5-271
+执行：派出
+交给：`paddock/dev-p5-275`（Claude Code，`opus[1m]` / high）。
+路由：常规 / 交叉审查不要 / 影响面：改行为（路由：常规（置信 0.58）、拿不准（安全和隐私 0.53）、拿不准（看得见 0.03）；只多读两家设置里的模型和强度用来显示，不碰权限和数据；用户 10-19 定派活由主控直接审，不另开交叉审查）
 提示：围绕已确认的使用目标完成变更，优先沿用现有机制。
+你是被委派的 agent：照本文件做，不要再开别的 agent。
 
-需要 ranch：是。等 ranch 的 R95 合并、装到本机才派（ranch/dev-r95-1 正在做）。派之前问路由、定交给谁、建 worktree，并照 ranch 装好的那一版核对「ranch 给的」。
+需要 ranch：是，R95，已装到本机（`8fd9b89`）。
+
+## 在哪里干活
+- worktree：`/Users/firegnu/Developer/personal_projs/paddock-worktrees/p5-275-swarm-roster`，分支 `p5-275-swarm-roster`（已从 main 建好）。
+- 编译目录：命令前加 `CARGO_TARGET_DIR=$HOME/Developer/personal_projs/paddock-worktrees/.target/p5-275-swarm-roster`（已从 main 的复制好）。
 
 ## 为什么
 - 现在每种 agent 只有选和不选，都用各家自己的默认模型，pi、omp 进不去。
@@ -38,7 +46,7 @@
 ## 做成什么
 1. **一行一种配置**：种类、模型、强度、几个、去掉。同一种能有几行。`Add agents` 里选种类，加在最后。组长单独一行，只有模型和强度，种类还是 Claude Code。
 2. **模型**：claude、codex 用 New Agent 那份列表（`models.rs`），`model_list` 是 `true` 的用 `ranch swarm models`，别的没有列表。都能自己打模型名。问列表时不挡着别的操作；问不到时写明原因，照样能自己打。
-3. **强度**：照 `kinds`，选了模型又有自己的 `efforts` 就照它；换了模型、原来的强度不能选了就回到默认。不能选的写 `–`。`max`、`ultra` 不放出来（用户同意）。agy 先不能单独选：R95 里它是 `null`，paddock 不另外写死。
+3. **强度**：照 `kinds`，选了模型又有自己的 `efforts` 就照它；换了模型、原来的强度不能选了就回到默认。不能选的写 `–`。`max`、`ultra` 不放出来（用户同意）；`persistent` 也不放：codex 的这一档会自己去做没要求的后续工作，按 24 小时的预算干（主控定，01-01）。omp 的 `auto` 放，是它自己按题目选。agy 先不能单独选：R95 里它是 `null`，paddock 不另外写死。
 4. **默认写出是什么**：claude（组长也是）、codex 写 `Default (opus)`、`Default (xhigh)` 这样，从它们自己的用户设置里读（`~/.claude/settings.json` 的 `model`、`effortLevel`；`~/.codex/config.toml` 的 `model`、`model_reasoning_effort`），只读这几项，每次打开窗口读一次。读不到的和别的几家写 `Default model`、`Default`，鼠标移上去说明用它自己的设置。项目里单独设过模型的不管，这是用户知道的。这只是显示：选默认时，名单里不写这一项。
 5. **人数**：上面写一共几个，上下限照 `kinds`。到了上限不能再加，不在范围里不能开，都写明。
 6. **不动名单时，跑的命令和现在一样**（`--with claude,codex,agy`）。每种一个、都是默认时都走 `--with`；别的走 `--roster`。
@@ -76,3 +84,9 @@
 - 存常用的搭配、记住上次的名单（用户还没要）。
 - 分组、超过 `kinds` 给的上限、主控预先填名单。
 - 开真的 swarm：用假 `ranch`。真的 pi、omp 场由 ranch 那边和用户试。
+- 不按名字批量杀进程（`pkill -f paddock` 这类）；停自己起的进程用记下的 PID。不碰 `corral ls` 里现有的 agent，不开窗口抢用户的前台。
+- 不合并到 main，不推送，只在自己的分支上提交。图不进仓库。
+- 碰到要拿主意的事，停下来，在回复里写清问题、可选办法和你的建议，结束这一轮，等主控回复。不在自己窗口里问用户。
+
+## 做完
+在本文件末尾加「## 完成记录」，在分支里提交：做了什么、验证了什么、拿主意的地方、没做的事、踩过的坑（没有就写没有），各几句话，再写图放在哪里（放 worktree 外的临时目录，给绝对路径，改前、改后成对命名）。回复里只写这几样和要主控决定的事。命令都在前台跑完，全部做完后，回复最后一行写 DONE。
