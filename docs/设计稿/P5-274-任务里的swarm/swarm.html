@@ -86,7 +86,7 @@ const depth=i=>P[i-1].a.length?1+Math.max(...P[i-1].a.map(depth)):0;
 const pick=(key,html,menu,cls='')=>`<div class="pk ${cls}"><button data-o="${key}" class="${open===key?'op':''}">${html}${L(I.down,12)}</button>${open===key?menu():''}</div>`;
 const at=i=>i==='L'?LD:P[i-1];
 function who(i){const x=at(i),opt=(f,v,t,ic='')=>`<button class="${x[f]===v?'on':''}" data-v="${i}|${f}|${v}">${ic}${t}</button>`;
- return pick(`${i}k`,`${kind(x.k,16)}<span>${x.k}</span>`,()=>`<div class="mn">${ALL.map(k=>opt('k',k,k,kind(k,16))).join('')}</div>`)
+ return (i==="L"?`<span style="display:flex;gap:6px;align-items:center;padding:0 7px;font-size:13px">${kind(x.k,16)}claude</span>`:pick(`${i}k`,`${kind(x.k,16)}<span>${x.k}</span>`,()=>`<div class="mn">${ALL.map(k=>opt('k',k,k,kind(k,16))).join('')}</div>`))
  +pick(`${i}m`,`<span class="${x.m?'':'def'}">${x.m||'Default model'}</span>`,()=>`<div class="mn"><input placeholder="Find or type a model" data-in="${i}"><hr>${opt('m','','Default model')}${NM[x.k].map(m=>opt('m',m,m)).join('')}</div>`)
  +(EF[x.k]?pick(`${i}e`,`<span class="${x.e?'':'def'}">${x.e||'Default'}</span>`,()=>`<div class="mn">${opt('e','','Default')}<hr>${EF[x.k].map(m=>opt('e',m,m)).join('')}</div>`):'')}
 const short=f=>f.split('/').pop();
