@@ -3,6 +3,7 @@
 use super::*;
 use crate::{
     swarm::{self, Swarm},
+    swarm_groups,
     swarm_view::Trouble,
 };
 use std::collections::HashSet;
@@ -256,6 +257,7 @@ impl Sidebar {
                     })
                     .child(match asked {
                         true => self.swarm_sure(&swarm.id, ui, cx),
+                        false if swarm.grouped() => self.swarm_groups(swarm, ui),
                         false => self.swarm_heads(row, ui, cx),
                     }),
             )
@@ -429,6 +431,55 @@ impl Sidebar {
                         .child(format!("+{left}")),
                 )
             })
+    }
+
+    /// The groups of a split one and its leads, each in the tone of how it stands (P5-279): its
+    /// agents would be too many.
+    fn swarm_groups(&self, swarm: &Swarm, ui: &UiFont) -> Div {
+        let (text, dimmer) = (
+            hsla(self.theme.fg(|t| t.agents_text), 1.0),
+            hsla(self.theme.fg(|t| t.agents_dimmer), 1.0),
+        );
+        let closed = swarm.closed();
+        let tile = |part: &str, words: String, tone: swarm::Tone| {
+            let color = toned(&self.theme, tone);
+            let (ground, ink) = match tone {
+                swarm::Tone::Wait => (color, hsla(self.theme.bg(|t| t.agents_bg), 1.0)),
+                _ if closed => (text.opacity(0.09), dimmer),
+                swarm::Tone::Plain => (text.opacity(0.09), dimmer),
+                _ => (color.opacity(0.2), color),
+            };
+            let selector = format!("swarm-tile-{part}");
+            div()
+                .debug_selector(move || selector)
+                .flex_shrink_0()
+                .h(ui.px(HEAD))
+                .min_w(ui.px(24.0))
+                .px(ui.px(6.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(ui.px(7.0))
+                .bg(ground)
+                .text_size(ui.px(12.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(ink)
+                .child(words)
+        };
+        let groups = swarm.groups().iter().map(|group| {
+            let part = group.part();
+            let words = swarm_groups::number(part).map_or(part.to_owned(), |n| n.to_string());
+            tile(part, words, group.says().1)
+        });
+        let meeting = swarm.meeting.as_ref();
+        let leads = meeting.map_or(swarm::Tone::Plain, |meeting| meeting.says().1);
+        let leads = tile(swarm_groups::TOP, "Leads".into(), leads);
+        div()
+            .flex()
+            .flex_wrap()
+            .gap(ui.px(HEAD_GAP))
+            .mt(ui.px(5.0))
+            .children(groups.chain([leads]).collect::<Vec<_>>())
     }
 
     /// The collapsed strip's: a tile for each, over the agents'.

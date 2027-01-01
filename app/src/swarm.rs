@@ -9,12 +9,14 @@
 //! blocks, so call them off the UI thread.
 use crate::{
     corral::Agent,
+    swarm_groups::{self, Group},
     swarm_roster::{Choice, Handed, Row},
 };
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::Value;
 use std::{
-    collections::{BTreeSet, HashMap},
+    borrow::Cow,
+    collections::{BTreeMap, BTreeSet, HashMap},
     ffi::OsString,
     fmt, fs,
     io::Write,
@@ -27,8 +29,10 @@ use std::{
 
 /// The command, found on PATH.
 pub const PROGRAM: &str = crate::dispatch::PROGRAM;
-/// The label corral lists a swarm's agents with, its value the swarm's number.
+/// The label corral lists a swarm's agents with, its value the swarm's number; and the one that says
+/// which group of a split one each is in, `g1` or `top` (P5-279).
 pub const LABEL: &str = "swarm";
+const GROUP: &str = "group";
 /// The one that runs it, as ranch names it: `@组长` reaches it.
 pub const LEADER: &str = "组长";
 
@@ -85,7 +89,8 @@ pub struct Member {
     /// Its name in corral.
     pub agent: String,
     pub instance: Option<String>,
-    /// `waiting`, `thinking`, `needs_you`, `failed` or `gone`.
+    /// `waiting`, `thinking`, `needs_you`, `failed` or `gone`; `starting` while ranch has yet to
+    /// open it, which it says in the groups of a split swarm only.
     pub state: String,
     /// None for the leader.
     pub turns_left: Option<usize>,
@@ -107,6 +112,22 @@ impl Member {
 
     pub fn stuck(&self) -> bool {
         self.state == "needs_you"
+    }
+
+    /// Ranch has yet to open it.
+    pub fn unopened(&self) -> bool {
+        self.state == "starting"
+    }
+
+    /// The tone of its state in a discussion that is `live`, or `closed`.
+    pub(crate) fn tone(&self, live: bool, closed: bool) -> Tone {
+        match self.state.as_str() {
+            _ if closed => Tone::Plain,
+            "thinking" if live => Tone::Work,
+            "needs_you" => Tone::Wait,
+            "failed" | "gone" => Tone::Bad,
+            _ => Tone::Plain,
+        }
     }
 
     /// A trust prompt is possible only while this same agent is still starting. Go by corral's
@@ -148,12 +169,17 @@ impl Member {
 
 /// How a participant is called on the page.
 pub fn name(id: &str) -> &str {
-    if id == LEADER { "Lead" } else { id }
+    match id {
+        LEADER => "Lead",
+        swarm_groups::HEAD => "Head lead",
+        _ => swarm_groups::name(id).unwrap_or(id),
+    }
 }
 
-/// Its kind of agent, whose icon it has: the leader is a Claude Code.
+/// Its kind of agent, whose icon it has: the leader is a Claude Code, and so is who leads a group
+/// or the leads' meeting.
 pub fn kind(id: &str) -> &str {
-    if id == LEADER {
+    if id == LEADER || id == swarm_groups::HEAD || swarm_groups::number(id).is_some() {
         return "claude";
     }
     // `claude-2`: the second of its kind.
@@ -168,7 +194,8 @@ pub fn kind(id: &str) -> &str {
 pub struct Message {
     pub n: usize,
     pub from: String,
-    /// `member`, `leader`, `user` or `opener`.
+    /// `member`, `leader`, `user` or `opener`; `conclusion` for a group's, which ranch puts on the
+    /// leads' board.
     pub role: String,
     /// In Unix seconds.
     pub at: f64,
@@ -229,6 +256,14 @@ pub struct Swarm {
     pub round: Option<usize>,
     pub round_started_at: Option<f64>,
     pub rounds: Vec<Round>,
+    /// The groups it was split into, which have the members and what they said; none when it is all
+    /// at one table (P5-279).
+    pub groups: Option<Vec<Group>>,
+    /// The leads' meeting, from when the groups are done.
+    pub meeting: Option<Group>,
+    /// How many of a split one's agents corral lists, as the window counted them.
+    #[serde(skip)]
+    pub listed: usize,
 }
 
 /// The phases a discussion goes through, in order, and how each is called.
@@ -269,6 +304,7 @@ impl Swarm {
         messages.extend(next.messages.into_iter().filter(|message| message.n > last));
         *self = Swarm {
             messages: Vec::new(),
+            listed: self.listed,
             ..next
         };
         self.messages = messages;
@@ -281,7 +317,10 @@ impl Swarm {
 
     /// The swarm `id` by its agents alone, until ranch tells of it (P5-281).
     pub fn of_agents<'a>(id: &str, agents: impl Iterator<Item = &'a Agent>) -> Self {
-        let members = agents.map(|agent| {
+        let mut groups: BTreeMap<usize, Vec<Member>> = BTreeMap::new();
+        let mut split = false;
+        let mut members = Vec::new();
+        for agent in agents {
             let name = agent.name.rsplit('/').next().unwrap_or_default();
             let leads = name == "leader";
             let state = match agent.state.as_deref() {
@@ -289,20 +328,37 @@ impl Swarm {
                 Some("blocked") => "needs_you",
                 _ => "waiting",
             };
-            Member {
+            let member = Member {
                 id: if leads { LEADER } else { name }.into(),
                 role: if leads { "leader" } else { "member" }.into(),
                 agent: agent.name.clone(),
                 state: state.into(),
                 ..Member::default()
+            };
+            // Each group of a split one has its own `claude` (P5-279).
+            let group = agent.labels.get(GROUP).and_then(Value::as_str);
+            split |= group.is_some();
+            match group.and_then(swarm_groups::number) {
+                Some(group) => groups.entry(group).or_default().push(member),
+                // Whoever leads the meeting is at no group's table.
+                None if group.is_some() => {}
+                None => members.push(member),
+            }
+        }
+        members.sort_by_key(Member::leader);
+        let groups = groups.into_iter().map(|(group, mut members)| {
+            members.sort_by_key(Member::leader);
+            Group {
+                id: format!("{id}/g{group}"),
+                members,
+                ..Group::default()
             }
         });
-        let mut members: Vec<Member> = members.collect();
-        members.sort_by_key(Member::leader);
         Self {
             id: id.into(),
             topic: format!("Swarm {id}"),
             members,
+            groups: split.then(|| groups.collect()),
             ..Self::default()
         }
     }
@@ -391,9 +447,11 @@ impl Swarm {
         }
     }
 
-    /// Whether a follow-up can be asked: over with a conclusion, and its agents still there.
+    /// Whether a follow-up can be asked: over with a conclusion, and its agents still there. Ranch
+    /// takes none for a split one, nor for a part of it.
     pub fn takes_question(&self) -> bool {
-        self.round.is_some() && self.phase == "ended" && self.concluded()
+        let whole = !self.grouped() && self.part().is_none();
+        whole && self.round.is_some() && self.phase == "ended" && self.concluded()
     }
 
     /// What there is to read, the newest last: each round's conclusion, and the draft of the one
@@ -454,6 +512,7 @@ impl Swarm {
             "waiting" => "Waiting",
             "thinking" => "Thinking",
             "needs_you" => "Needs you",
+            "starting" => "Not open yet",
             "failed" => "Stopped working",
             "gone" => "Gone",
             other => other,
@@ -478,18 +537,13 @@ impl Swarm {
 
     /// The tone of `member`'s state; plain once the swarm is closed.
     pub fn tone(&self, member: &Member) -> Tone {
-        match member.state.as_str() {
-            _ if self.closed() => Tone::Plain,
-            "thinking" if self.live() => Tone::Work,
-            "needs_you" => Tone::Wait,
-            "failed" | "gone" => Tone::Bad,
-            _ => Tone::Plain,
-        }
+        member.tone(self.live(), self.closed())
     }
 
     /// The tone of the one among the agents that matters most, for the tab's dot.
     pub fn worst(&self) -> Tone {
-        let tones: Vec<Tone> = self.members.iter().map(|m| self.tone(m)).collect();
+        let own = self.members.iter().map(|m| self.tone(m));
+        let tones: Vec<Tone> = own.chain(self.split_tones()).collect();
         let first = [Tone::Wait, Tone::Bad, Tone::Work];
         let found = first.into_iter().find(|tone| tones.contains(tone));
         found.unwrap_or(Tone::Plain)
@@ -518,13 +572,20 @@ impl Swarm {
     }
 
     /// Who the discussion is at, what about them, and the tone of the first.
-    fn now(&self) -> (String, &'static str, Tone) {
+    fn now(&self) -> (String, String, Tone) {
+        if self.grouped() {
+            return self.split_now();
+        }
         let one = |member: &Member| member.name().to_owned();
         match (self.stuck().as_slice(), self.thinking().as_slice()) {
-            ([first, ..], _) => (one(first), " needs you", Tone::Wait),
-            (_, [first]) => (one(first), " is thinking", Tone::Work),
-            (_, []) => ("Waiting".into(), "", Tone::Plain),
-            (_, all) => (all.len().to_string(), " are thinking", Tone::Work),
+            ([first, ..], _) => (one(first), " needs you".into(), Tone::Wait),
+            _ if let Some((opened, all)) = self.opening() => {
+                let words = format!("Opening {opened} of {all}");
+                (String::new(), words, Tone::Plain)
+            }
+            (_, [first]) => (one(first), " is thinking".into(), Tone::Work),
+            (_, []) => ("Waiting".into(), String::new(), Tone::Plain),
+            (_, all) => (all.len().to_string(), " are thinking".into(), Tone::Work),
         }
     }
 
@@ -537,6 +598,16 @@ impl Swarm {
         if self.fruitless() {
             return plain("The follow-up has no result.");
         }
+        if let Some(part) = self.part().filter(|_| !self.live()) {
+            let what = match part {
+                swarm_groups::TOP => "The leads’ meeting",
+                group => name(group),
+            };
+            return plain(&match self.concluded() {
+                true => format!("{what} is done."),
+                false => format!("{what} did not finish."),
+            });
+        }
         if !self.live() {
             return match self.conclusion {
                 Some(_) if self.follow_ups() > 0 => plain("The new conclusion is ready."),
@@ -548,7 +619,20 @@ impl Swarm {
             return plain("Nobody will be called any more.");
         }
         let (who, rest, tone) = self.now();
-        (who, format!("{rest}."), tone)
+        if self.part() == Some(swarm_groups::TOP) && tone == Tone::Work {
+            return plain("The leads are meeting.");
+        }
+        // Of one in a group the name alone stands out.
+        let (who, rest) = match who.split_once(" in ").filter(|_| self.grouped()) {
+            Some((who, group)) => (who.to_owned(), format!(" in {group}{rest}")),
+            None => (who, rest),
+        };
+        let end = if rest == swarm_groups::OPENING {
+            "…"
+        } else {
+            "."
+        };
+        (who, format!("{rest}{end}"), tone)
     }
 
     /// The phase as it is called.
@@ -560,6 +644,9 @@ impl Swarm {
     /// The steps over the board; one alone for a phase this paddock does not know. A follow-up has
     /// no first round.
     pub fn steps(&self) -> Vec<Step> {
+        if self.grouped() {
+            return self.split_steps();
+        }
         let phases = match self.follow_ups() {
             0 => &PHASES[..],
             _ => &PHASES[1..],
@@ -609,6 +696,14 @@ impl Swarm {
         }
     }
 
+    /// [`Self::why_none`], of a split one too.
+    pub fn why_not(&self) -> Cow<'_, str> {
+        match self.grouped() {
+            true => self.split_why_none().into(),
+            false => self.why_none().into(),
+        }
+    }
+
     /// Why its last follow-up has no result, and that there is a conclusion all the same.
     fn why_fruitless(&self) -> String {
         let why = match self.reason() {
@@ -638,7 +733,7 @@ impl Swarm {
         let draft = self.paper().is_some();
         if detail && matches!(self.end_reason.as_deref(), Some("timeout" | "failed")) {
             let more = if draft { " There is a draft." } else { "" };
-            format!("No conclusion. {}{more}", self.why_none())
+            format!("No conclusion. {}{more}", self.why_not())
         } else {
             let more = if draft { "\nDraft available" } else { "" };
             format!("No conclusion · {}{more}", self.why())
@@ -661,7 +756,11 @@ impl Swarm {
 
     /// How many of its agents are still there, in words: `5 agents`.
     fn agents(&self) -> (usize, String) {
-        let left = self.members.iter().filter(|m| m.state != "gone").count();
+        let left = match self.grouped() {
+            // Ranch does not say which of them were never opened.
+            true => self.listed,
+            false => self.members.iter().filter(|m| m.state != "gone").count(),
+        };
         let plural = if left == 1 { "" } else { "s" };
         (left, format!("{left} agent{plural}"))
     }
@@ -669,6 +768,8 @@ impl Swarm {
     /// What closing it does, to be asked about before it is done.
     pub fn closes(&self) -> String {
         let kept = match self.paper() {
+            Some(_) if self.grouped() => "The boards and conclusions are kept.",
+            None if self.grouped() => "The boards are kept.",
             Some(_) if self.concluded() => "The board and conclusion are kept.",
             Some(_) => "The board and draft are kept.",
             None => "The board is kept.",
@@ -693,8 +794,8 @@ impl Swarm {
             return ("Finished.", still);
         }
         let why = match self.paper() {
-            Some(_) => "There is a draft.",
-            None => self.why_none(),
+            Some(_) => "There is a draft.".into(),
+            None => self.why_not(),
         };
         let gap = if why.is_empty() { "" } else { " " };
         ("No conclusion.", format!("{gap}{why}{still}"))
@@ -726,7 +827,8 @@ impl Swarm {
 
     /// Whether something can be said now, and why not once it is too late.
     pub fn takes_words(&self) -> bool {
-        self.live() && !self.lost() && self.phase != "revising"
+        let open = !self.grouped() || self.split_takes_words();
+        self.live() && !self.lost() && self.phase != "revising" && open
     }
 
     /// As its task's card shows it; none without a task. Unlike [`Listed::talk`] it knows of an
@@ -747,8 +849,10 @@ impl Swarm {
             ..Listed::default()
         }
         .talk()?;
-        if let ([first, ..], false) = (self.stuck().as_slice(), self.lost()) {
-            (talk.words, talk.tone) = (format!("{} needs you", first.name()), Tone::Wait);
+        let at_it = if talk.live { self.at_it() } else { Vec::new() };
+        let stuck = at_it.into_iter().find(|(_, member)| member.stuck());
+        if let (Some((name, _)), false) = (stuck, self.lost()) {
+            (talk.words, talk.tone) = (format!("{name} needs you"), Tone::Wait);
         }
         if self.fruitless() && !self.closed() {
             (talk.words, talk.tone) = ("No result".into(), Tone::Plain);
@@ -792,12 +896,33 @@ pub struct Listed {
     /// Who takes part, by their numbers in `show`; the leader too.
     pub members: Vec<String>,
     pub has_conclusion: bool,
+    /// Into how many groups it was split, the members by theirs: `g1/claude` (P5-279).
+    pub groups: Option<usize>,
     /// As in [`Swarm`].
     pub round: Option<usize>,
     pub round_started_at: Option<f64>,
 }
 
 impl Listed {
+    /// The kinds of those who took part, the leads left out: each one's, or in a split one, where
+    /// they are many, each kind once.
+    pub fn kinds(&self) -> Vec<&str> {
+        let ids = self.members.iter().map(|id| match self.groups {
+            Some(_) => id.rsplit('/').next().unwrap_or_default(),
+            None => id.as_str(),
+        });
+        let kinds = ids
+            .filter(|id| ![LEADER, swarm_groups::HEAD].contains(id))
+            .map(kind);
+        let mut all: Vec<&str> = Vec::new();
+        for kind in kinds {
+            if self.groups.is_none() || !all.contains(&kind) {
+                all.push(kind);
+            }
+        }
+        all
+    }
+
     /// How it ended, or that it did not yet.
     pub fn end(&self) -> (&str, Tone) {
         let closed = self.phase == "closed";
@@ -905,6 +1030,8 @@ pub enum Mark {
     Name,
     /// `#7`: that message.
     Message(usize),
+    /// `g1 #7`: that message of another board, the group's of this number (P5-279).
+    Elsewhere(usize, usize),
     /// `window.rs:9244-48`: a place in a file.
     Place,
 }
@@ -915,22 +1042,57 @@ const SOURCES: [&str; 23] = [
     "yml", "yaml", "txt", "c", "h", "cpp", "go", "java", "kt", "sql",
 ];
 
+/// Whose names a text has among its words, and which messages it means by their numbers.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Scope<'a> {
+    pub members: &'a [Member],
+    /// The last message on the board `#7` is of, and the group whose board that is when it is not
+    /// the one at hand.
+    pub last: usize,
+    pub of: Option<usize>,
+    /// The last one of each group, for `g1 #7`; none where no group is meant.
+    pub groups: &'a [usize],
+}
+
 /// The marks in `text`, in order: names of `members`, `#n` up to `last`, and places in files.
 pub fn marks(text: &str, members: &[Member], last: usize) -> Vec<(Range<usize>, Mark)> {
+    let scope = Scope {
+        members,
+        last,
+        ..Scope::default()
+    };
+    marks_in(text, scope)
+}
+
+/// [`marks`] in a text that may mean other boards too.
+pub fn marks_in(text: &str, scope: Scope) -> Vec<(Range<usize>, Mark)> {
     let mut marks = Vec::new();
     let mut at = 0;
     while let Some(letter) = text[at..].chars().next() {
         let rest = &text[at..];
         let found = match letter {
             '@' => {
-                let named = members.iter().find(|m| names(&rest[1..], &m.id));
-                named.map(|member| (1 + member.id.len(), Mark::Name))
+                let mut found = scope.members.iter().filter_map(|m| {
+                    // A group is called by its name on the leads' board.
+                    let group = swarm_groups::name(&m.id);
+                    let ids = [Some(m.id.as_str()), group].into_iter().flatten();
+                    ids.into_iter().find(|id| names(&rest[1..], id))
+                });
+                found.next().map(|id| (1 + id.len(), Mark::Name))
             }
             '#' => {
                 let digits = digits(&rest[1..]);
                 let n = rest[1..1 + digits].parse().ok();
-                n.filter(|n| (1..=last).contains(n))
-                    .map(|n| (1 + digits, Mark::Message(n)))
+                n.filter(|n| (1..=scope.last).contains(n)).map(|n| {
+                    let mark = match scope.of {
+                        Some(group) => Mark::Elsewhere(group, n),
+                        None => Mark::Message(n),
+                    };
+                    (1 + digits, mark)
+                })
+            }
+            'g' | 'G' if let Some((len, group, n)) = cited(rest, scope.groups) => {
+                Some((len, Mark::Elsewhere(group, n)))
             }
             _ if in_path(letter) => {
                 let word = rest.find(|c| !in_path(c)).unwrap_or(rest.len());
@@ -954,6 +1116,19 @@ pub fn marks(text: &str, members: &[Member], last: usize) -> Vec<(Range<usize>, 
         }
     }
     marks
+}
+
+/// `g1 #7` or `Group 1 #7` where `text` begins: how long that is, the group and the number. `groups`
+/// has the last of each.
+fn cited(text: &str, groups: &[usize]) -> Option<(usize, usize, usize)> {
+    let name = text.strip_prefix("Group ").or(text.strip_prefix('g'))?;
+    let group: usize = name[..digits(name)].parse().ok()?;
+    let after = &name[digits(name)..];
+    let number = after.trim_start_matches(' ').strip_prefix('#')?;
+    let n: usize = number[..digits(number)].parse().ok()?;
+    let last = *groups.get(group.checked_sub(1)?)?;
+    let len = text.len() - number.len() + digits(number);
+    (1..=last).contains(&n).then_some((len, group, n))
 }
 
 /// Whether `text` begins with `id` and not with a longer name, as ranch tells `@claude-2` from
@@ -1172,6 +1347,48 @@ impl Drop for Topic {
     }
 }
 
+/// How ranch would split those chosen (P5-279).
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct Plan {
+    pub grouped: bool,
+    /// How many agents it would open in all, those that lead counted too.
+    pub agents: usize,
+    /// Each group's, without its lead.
+    pub groups: Vec<Vec<String>>,
+}
+
+fn passed(what: &str, text: &str) -> Result<Topic, Refusal> {
+    Topic::new(text).map_err(|error| Refusal {
+        message: format!("The {what} could not be passed on: {error}"),
+        ..Refusal::default()
+    })
+}
+
+/// Who takes part as ranch is told of it: an option and its value, and the file that is in, if it is
+/// in one, to be kept until ranch has read it.
+fn handed(with: &[Row], leader: &Choice) -> Result<(&'static str, String, Option<Topic>), Refusal> {
+    Ok(match Handed::of(with, leader) {
+        Handed::With(kinds) => ("--with", kinds, None),
+        Handed::Roster(json) => {
+            let roster = passed("agents", &json)?;
+            let path = roster.0.to_string_lossy().into_owned();
+            ("--roster", path, Some(roster))
+        }
+    })
+}
+
+/// Asks how those chosen would be split; nothing is opened.
+pub fn plan(
+    program: &str,
+    with: &[Row],
+    leader: &Choice,
+    cancel: &AtomicBool,
+) -> Result<Plan, Refusal> {
+    let (option, value, _roster) = handed(with, leader)?;
+    call(program, &["plan", option, &value], TIMEOUT, cancel)
+}
+
 /// Opens the agents and starts them on the topic; back once all are there. The topic goes in a
 /// file: as an argument ranch would take one that begins with `-` for an option.
 pub fn start(program: &str, start: &Start, cancel: &AtomicBool) -> Result<Swarm, Refusal> {
@@ -1187,23 +1404,9 @@ pub fn start_on(
     task: Option<&str>,
     cancel: &AtomicBool,
 ) -> Result<Swarm, Refusal> {
-    let pass = |what: &str, text: &str| {
-        Topic::new(text).map_err(|error| Refusal {
-            message: format!("The {what} could not be passed on: {error}"),
-            ..Refusal::default()
-        })
-    };
-    let topic = pass("topic", &start.topic)?;
+    let topic = passed("topic", &start.topic)?;
     let file = topic.0.to_string_lossy();
-    // Kept until ranch has read it.
-    let roster;
-    let (option, with) = match Handed::of(&start.with, leader) {
-        Handed::With(kinds) => ("--with", kinds),
-        Handed::Roster(json) => {
-            roster = pass("agents", &json)?;
-            ("--roster", roster.0.to_string_lossy().into_owned())
-        }
-    };
+    let (option, with, _roster) = handed(&start.with, leader)?;
     let turns = start.limits.turns.to_string();
     let minutes = start.limits.minutes.to_string();
     let mut args = vec![

@@ -302,6 +302,143 @@ pub fn paint_seat(bounds: Bounds<Pixels>, ground: Hsla, turns: Option<Turns>, wi
     }
 }
 
+/// One of the small tables of a swarm split into groups (P5-279), after the mockup
+/// `docs/设计稿/P5-279-swarm分组/swarm.html`: how wide a seat is, how far out the seats are and how
+/// large the table is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Small {
+    pub seat: f32,
+    reach: f32,
+    pub radius: f32,
+}
+
+impl Small {
+    /// How wide and how tall it is with its seats.
+    pub fn side(&self) -> f32 {
+        2.0 * self.reach + self.seat + 10.0
+    }
+
+    /// The middle of the seat `at` of `count`, as [`Table::place`] has them.
+    pub fn place(&self, at: usize, count: usize) -> (f32, f32) {
+        let angle = -90.0 + 360.0 * at as f32 / count.max(1) as f32;
+        let (sin, cos) = angle.to_radians().sin_cos();
+        let middle = self.side() / 2.0;
+        (middle + self.reach * cos, middle + self.reach * sin)
+    }
+
+    fn by(self, scale: f32) -> Small {
+        Small {
+            seat: self.seat * scale,
+            reach: self.reach * scale,
+            radius: self.radius * scale,
+        }
+    }
+}
+
+/// The small tables in the room there is: the groups' next to each other and the leads' under them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Overview {
+    pub group: Small,
+    pub leads: Small,
+    /// How many groups are in a row, and the room each has across.
+    pub across: usize,
+    pub cell: f32,
+}
+
+/// The most groups in a row, the room one has across and the line under it, and what is between
+/// two rows.
+const ACROSS_MOST: usize = 3;
+const CELL: f32 = 212.0;
+pub const SAYS: f32 = 22.0;
+pub const ROWS: f32 = 12.0;
+/// How much smaller and larger than the mockup's they get. Smaller than that the words in the
+/// middle would reach the seats, so the page scrolls instead.
+const LEAST: f32 = 0.9;
+const MOST: f32 = 1.2;
+
+impl Overview {
+    pub fn new(groups: usize, wide: f32, tall: f32) -> Overview {
+        let of = |seat, reach, radius| Small {
+            seat,
+            reach,
+            radius,
+        };
+        let (group, leads) = match groups {
+            0..=ACROSS_MOST => (of(28.0, 66.0, 41.0), of(34.0, 88.0, 58.0)),
+            _ => (of(24.0, 58.0, 37.0), of(28.0, 72.0, 47.0)),
+        };
+        let fits = |across: usize| {
+            let rows = groups.div_ceil(across) as f32;
+            let words = (rows + 1.0) * SAYS + rows * ROWS;
+            let high = (tall - words) / (rows * group.side() + leads.side());
+            let broad = wide / (across as f32 * group.side()).max(leads.side());
+            high.min(broad).min(MOST)
+        };
+        let most = groups.clamp(1, ACROSS_MOST);
+        // The more in a row the better, where it makes them no smaller.
+        let (across, scale) = (1..=most)
+            .map(|across| (across, fits(across)))
+            .max_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)))
+            .unwrap_or((1, 1.0));
+        let scale = scale.max(LEAST);
+        // At that size as many as the room takes, not as would fit without scrolling.
+        let broad = (wide / (group.side() * scale)) as usize;
+        let across = if scale > LEAST {
+            across
+        } else {
+            broad.clamp(1, most)
+        };
+        Overview {
+            group: group.by(scale),
+            leads: leads.by(scale),
+            across,
+            cell: (wide / across as f32).min(CELL * scale.max(1.0)),
+        }
+    }
+}
+
+/// Paints a small table in `bounds` and the line its seats stand on; its edge in dashes while
+/// nobody meets there yet.
+pub fn paint_small(
+    small: Small,
+    (gone, rim): (f32, Hsla),
+    dashed: bool,
+    ink: Ink,
+    bounds: Bounds<Pixels>,
+    unit: f32,
+    window: &mut Window,
+) {
+    let centre = bounds.center();
+    let (reach, radius) = (small.reach * unit, small.radius * unit);
+    let dots = (std::f32::consts::TAU * small.reach / 7.0) as usize;
+    for dot in 0..dots {
+        let at = on(centre, reach, 360.0 * dot as f32 / dots as f32);
+        disc(at, 0.75 * unit, ink.text.opacity(0.14), window);
+    }
+    let edge = ink.ground.blend(ink.text.opacity(0.14));
+    if dashed {
+        let dashes = (std::f32::consts::TAU * small.radius / 10.0) as usize;
+        let part = 360.0 / dashes as f32;
+        for dash in 0..dashes {
+            let from = part * dash as f32;
+            let line = (from, from + part * 0.45);
+            arc(centre, radius, line, 1.5 * unit, edge, window);
+        }
+        return;
+    }
+    disc(
+        centre,
+        radius,
+        ink.ground.blend(ink.text.opacity(0.06)),
+        window,
+    );
+    arc(centre, radius, (0.0, 360.0), 2.0 * unit, edge, window);
+    if gone > 0.0 {
+        let to = -90.0 + 360.0 * gone.min(1.0);
+        arc(centre, radius, (-90.0, to), 2.5 * unit, rim, window);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -325,6 +462,41 @@ mod tests {
         let table = Table::new(5, 662.0, 812.0, 78.0);
         assert_eq!((table.seat, table.radius), (70.0, 148.0));
         assert_eq!(table.centre.0, 331.0);
+    }
+
+    /// Thirty in six groups are all in sight in a pane of the usual size; nobody sits on another
+    /// nor over the words in the middle, and two tables never meet, however small the pane.
+    #[test]
+    fn small_tables_fit_and_keep_apart() {
+        let high = |groups: usize, of: &Overview| {
+            let rows = groups.div_ceil(of.across) as f32;
+            rows * (of.group.side() + SAYS + ROWS) + of.leads.side() + SAYS
+        };
+        for (groups, wide, tall) in [(2, 640.0, 620.0), (3, 640.0, 620.0), (6, 640.0, 620.0)] {
+            let of = Overview::new(groups, wide, tall);
+            assert!(high(groups, &of) <= tall, "{groups}");
+            assert_eq!(of.across, groups.min(3));
+        }
+        for (groups, seats) in [(2, 7), (3, 7), (6, 6), (6, 7)] {
+            for (wide, tall) in [
+                (1200.0, 900.0),
+                (640.0, 620.0),
+                (360.0, 400.0),
+                (200.0, 150.0),
+            ] {
+                let of = Overview::new(groups, wide, tall);
+                for (small, count) in [(of.group, seats), (of.leads, groups + 1)] {
+                    let places: Vec<_> = (0..count).map(|at| small.place(at, count)).collect();
+                    for (at, a) in places.iter().enumerate() {
+                        for b in &places[at + 1..] {
+                            assert!((a.0 - b.0).hypot(a.1 - b.1) > small.seat);
+                        }
+                    }
+                    assert!(small.reach - small.seat / 2.0 > 38.0, "{small:?}");
+                }
+                assert!(of.across == 1 || of.cell >= of.group.side(), "{of:?}");
+            }
+        }
     }
 
     /// A call goes the short way round, whichever side it is on.
