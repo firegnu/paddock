@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="zh"><meta charset="utf-8"><title>P5-274 任务里的 swarm 样稿</title>
+<!-- Icons follow Lucide (ISC) as in app/assets/icons; kind marks are simplified from app/assets/kinds; the hive is drawn here. -->
+<style>
+*{box-sizing:border-box}
+body{margin:0;font:14px/1.5 -apple-system,"SF Pro Text","PingFang SC",sans-serif;-webkit-font-smoothing:antialiased;background:var(--top);color:var(--text)}
+body{--top:#070c0c;--page:#0d1616;--card:#141e1d;--ctl:#1d2826;--float:#13201f;--field:#0c1514;--bright:#eef4f2;--text:#cbd8d4;--dim:#8ea29c;--faint:#6d817b;--line:#ffffff14;--line2:#ffffff24;--acc:#7fd4bf;--on:#0b1716;--work:#86aef5;--left:#b9c9c4;--used:#ffffff1f;--seat:#2a3634;--claude:#e8835f;--codex:#5fc7ae;--agy:#6aa6f2;--canter:#a7cf80;--pi:#e9eeec;--omp:#f08a4b;color-scheme:dark}
+body.light{--top:#dbe0dd;--page:#f3f7f5;--card:#fdfefd;--ctl:#eef3f1;--float:#fff;--field:#f3f7f5;--bright:#16211e;--text:#3b4945;--dim:#5f716b;--faint:#7c8d87;--line:#0000001a;--line2:#0000002e;--acc:#1f7f6b;--on:#fff;--work:#2f66c4;--left:#4f625c;--used:#0000001f;--seat:#e3ece8;--claude:#c4633f;--codex:#1f8a72;--agy:#2c6fbd;--canter:#5d8a30;--pi:#26312e;--omp:#c2611f;color-scheme:light}
+button,textarea{font:inherit;color:inherit;background:none;border:0;padding:0}button{cursor:pointer;text-align:left}
+button:focus-visible{outline:2px solid var(--acc);outline-offset:2px}button[disabled]{opacity:.35;cursor:default}
+svg{display:block;flex:none}.g{flex:1}.row{display:flex;align-items:center;gap:8px}.dim{color:var(--dim)}.faint{color:var(--faint)}.num{font-variant-numeric:tabular-nums}
+body{--wait:#e0bd70;--red:#ec8f8a;--ok:#93c78a;--sunk:#0c1514;--dlg:#13201f;--seg:#28453f}body.light{--wait:#8a5c05;--red:#c9403d;--ok:#4c7000;--sunk:#f3f7f5;--dlg:#fff;--seg:#c5d8d2}
+input{font:inherit;color:inherit;background:none;border:0;outline:0;padding:0;min-width:0}
+main{max-width:1440px;margin:0 auto;padding:20px 24px 60px}
+h1{font-size:21px;color:var(--bright);margin:0 0 3px}main>p{margin:0 0 12px;color:var(--dim);max-width:960px}
+.ctl{display:flex;flex-wrap:wrap;gap:7px;align-items:center;margin:0 0 9px}.ctl>span{color:var(--dim);width:58px}.ctl button{padding:5px 12px;border-radius:8px;background:var(--ctl)}.ctl .on{background:var(--seg);color:var(--bright)}
+.say{margin:12px 0 18px;color:var(--text);max-width:1000px;min-height:42px}.say b{color:var(--bright)}
+.stage{display:flex;gap:28px;align-items:flex-start}
+/* the board's column, as it is */
+.kb{width:400px;flex:none;background:var(--page);border:1px solid var(--line);border-radius:14px;padding:14px 8px 18px}
+.kb h4{margin:0;padding:4px 14px 10px;font-size:14px;color:var(--bright);font-weight:600;display:flex;gap:10px;align-items:center}.kb h4 i{font-style:normal;font-weight:400;font-size:12.5px;color:var(--dim);background:var(--line);border-radius:10px;padding:0 9px}
+.ks{border:1px solid var(--line2);border-radius:11px;background:var(--card);padding:0 15px;margin-bottom:16px}
+.kc{display:grid;grid-template-columns:12px auto 1fr auto;gap:2px 8px;padding:11px 0;align-items:center;font-size:13px}.kc+.kc{border-top:1px solid var(--line)}
+.kc .o{width:11px;height:11px;border-radius:9px;border:1.6px solid var(--dim)}.kc .o.w{border-color:var(--work);background:linear-gradient(90deg,transparent 50%,var(--work) 50%)}.kc code{font:12.5px "SF Mono",Menlo,monospace;color:var(--dim)}.kc b{color:var(--bright);font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.kl{grid-column:3/5;display:inline-flex;gap:7px;align-items:center;justify-self:start;border-radius:7px;padding:2px 8px 2px 6px;margin-left:-6px;color:var(--dim)}button.kl{color:var(--text)}button.kl svg:first-child{color:var(--acc)}button.kl:hover,button.kl.on{background:var(--line);color:var(--bright)}.kl.work,.kl.work svg:first-child{color:var(--work)!important}
+/* the task dialog, as it is */
+.dlg{background:var(--dlg);border:1px solid var(--line2);border-radius:18px;padding:20px 20px 16px;box-shadow:0 20px 50px #0007;width:720px;flex:none}.dlg.wide{width:940px}.light .dlg{box-shadow:0 20px 50px #0003}
+.dlg h3{margin:0;font-size:16px;color:var(--bright)}.path{font:12px "SF Mono","PingFang SC",monospace;color:var(--dim);margin:3px 0 14px}
+.ib{width:28px;height:28px;border-radius:7px;display:grid;place-items:center;color:var(--dim)}.ib:hover{background:var(--line);color:var(--bright)}
+.lb{font-size:12px;color:var(--dim);margin-bottom:6px}.fld{height:32px;border:1px solid var(--line);border-radius:8px;background:var(--sunk);padding:0 11px;display:flex;align-items:center;color:var(--bright);font-size:13px;gap:8px}
+.two{display:flex;gap:10px;margin-bottom:14px}.three{display:flex;gap:18px;margin-bottom:16px}
+.seg{display:flex;background:var(--sunk);border-radius:8px;padding:3px}.seg button{height:26px;padding:0 9px;border-radius:5px;font-size:12.5px;color:var(--dim);white-space:nowrap}.seg .on{background:var(--seg);color:var(--bright);font-weight:600}
+.bx{border:1px solid var(--line);border-radius:10px;background:var(--sunk)}
+.tabs{display:flex;padding:6px 8px 0;border-bottom:1px solid var(--line);gap:2px;align-items:flex-end}.tabs button{padding:6px 12px 8px;font-size:12.5px;color:var(--dim);border-bottom:2px solid transparent;margin-bottom:-1px}.tabs .on{color:var(--bright);font-weight:600;border-color:var(--acc)}.tabs small{margin-left:auto;padding:0 6px 9px;color:var(--faint);font-size:11.5px}
+.md{font:13px/1.65 "SF Mono","PingFang SC",monospace;padding:12px 14px;min-height:300px;white-space:pre-wrap;color:var(--text)}
+.why{display:flex;gap:9px;padding:11px 14px;color:var(--dim);font-size:13px;border-bottom:1px solid var(--line)}.why b{color:var(--bright);font-weight:600}
+/* one part */
+.pt{padding:9px 10px 9px 12px;display:grid;grid-template-columns:22px 1fr 26px;gap:3px 8px;align-items:center}.pt+.pt{border-top:1px solid var(--line)}
+.no{width:21px;height:21px;border-radius:7px;display:grid;place-items:center;background:var(--line);color:var(--bright);font-size:12px;font-weight:600}.hit .no{background:color-mix(in srgb,var(--wait) 24%,transparent);color:var(--wait)}
+.ti{height:28px;border-radius:7px;padding:0 7px;margin-left:-7px;color:var(--bright);font-weight:500;width:100%}.ti:hover{background:var(--line)}.ti:focus{background:var(--line);box-shadow:inset 0 0 0 1px var(--acc)}
+.cs{grid-column:2/4;display:flex;gap:2px;align-items:center;margin-left:-7px;flex-wrap:wrap}.cs .sp{flex:1}
+.pk{position:relative}.pk>button{height:27px;padding:0 7px;border-radius:7px;display:flex;align-items:center;gap:6px;font-size:13px;color:var(--text);white-space:nowrap;max-width:260px}.pk>button>span{overflow:hidden;text-overflow:ellipsis}.pk>button:hover,.pk>.op{background:var(--line);color:var(--bright)}.pk>button>svg:last-child{color:var(--faint)}.pk .def{color:var(--dim)}.pk.am>button{color:var(--wait)}
+.mn{position:absolute;z-index:9;top:31px;left:0;min-width:186px;max-height:270px;overflow:auto;background:var(--float);border:1px solid var(--line2);border-radius:12px;box-shadow:0 14px 36px #0009;padding:5px}.light .mn{box-shadow:0 14px 36px #0003}.pk.rt .mn{left:auto;right:0}
+.mn button{display:flex;align-items:center;gap:9px;width:100%;padding:6px 9px;border-radius:7px;white-space:nowrap;color:var(--text)}.mn button:hover{background:var(--line);color:var(--bright)}.mn .on{color:var(--acc)}.mn hr{border:0;border-top:1px solid var(--line);margin:5px 4px}
+.mn input{width:100%;border:1px solid var(--line2);border-radius:8px;padding:5px 9px;background:var(--sunk);color:var(--bright)}.mn input:focus{border-color:var(--acc)}.mn .fi{display:flex;align-items:center;gap:8px;font:12.5px "SF Mono",Menlo,monospace;padding:4px 4px 4px 9px;color:var(--bright);white-space:nowrap}.mn .fi button{width:24px;padding:4px;margin-left:auto}.mn.f{min-width:280px}.mn p{margin:4px 9px 6px;font-size:12.5px;color:var(--dim)}
+.ck{width:15px;height:15px;border-radius:4px;border:1.5px solid var(--faint);display:grid;place-items:center}.on .ck{background:var(--acc);border-color:var(--acc);color:var(--on)}
+.add{display:flex;gap:8px;align-items:center;height:30px;padding:0 9px 0 6px;margin:5px 7px;border-radius:8px;color:var(--dim);font-size:13px}.add:hover{background:var(--line);color:var(--bright)}
+.ld{border-top:1px solid var(--line);display:flex;align-items:center;gap:4px;padding:7px 10px 7px 12px}.ld .nm{display:flex;gap:9px;align-items:center;color:var(--bright);font-weight:500;margin-right:5px}.ld small{white-space:nowrap;color:var(--faint);font-size:12.5px;margin-left:5px}
+.st{display:inline-flex;align-items:center;height:28px;border-radius:8px;background:var(--ctl)}.st button{width:27px;height:28px;display:grid;place-items:center;color:var(--dim)}.st button:hover{color:var(--bright)}.st output{min-width:54px;text-align:center;color:var(--bright);font-size:13px;font-variant-numeric:tabular-nums}
+.al{display:flex;align-items:center;gap:10px;padding:8px 8px 8px 14px;font-size:13px;background:color-mix(in srgb,var(--wait) 13%,transparent);border-top:1px solid var(--line)}.al code{font:12.5px "SF Mono",Menlo,monospace}.al b{color:var(--wait);font-weight:600}.al button{margin-left:auto;height:28px;padding:0 11px;border-radius:8px;background:var(--wait);color:var(--sunk);font-weight:600;white-space:nowrap}
+.lk{display:flex;align-items:center;gap:10px;padding:9px 9px 9px 14px;font-size:13px;background:color-mix(in srgb,var(--work) 12%,transparent);border-bottom:1px solid var(--line)}.lk b{color:var(--work)}.lk button{margin-left:auto;height:28px;padding:0 11px;border-radius:8px;background:var(--ctl);color:var(--bright)}
+.ro .pk>button,.ro .ti{pointer-events:none}.ro .pk>button>svg:last-child{display:none}
+.ft{display:flex;align-items:center;gap:8px;margin-top:14px}.ft .hd{display:flex;gap:7px;align-items:center;font-size:12.5px;color:var(--dim)}.pri{height:32px;padding:0 16px;border-radius:99px;background:var(--acc);color:var(--on);font-weight:600}.pri[disabled]{opacity:.4}.sec{height:32px;padding:0 13px;color:var(--bright)}
+.ok{color:var(--ok);font-size:13px}
+/* 乙: in the order they go */
+.cols{display:flex;align-items:stretch}.col{flex:1;min-width:0;padding:10px 10px 12px}.col+.col{border-left:1px dashed var(--line2)}.col>small{display:block;color:var(--dim);font-size:12px;padding:0 3px 7px}
+.cd{border:1px solid var(--line2);border-radius:11px;background:var(--dlg);padding:9px 9px 8px 11px;margin-bottom:9px}.cd .top{display:flex;gap:8px;align-items:center}.cd .ti{margin:0;flex:1}.cd .v{display:grid;justify-items:start;margin:4px 0 0 21px}.cd.hit{border-color:var(--wait)}
+</style>
+<body><main>
+<div class="ctl" style="margin-bottom:2px"><h1>P5-274 任务里的 swarm：在界面上看拆法、改拆法</h1><button id="theme" style="margin-left:auto">看浅色</button></div>
+<p>主控写任务时就拆好；你在看板上点那一行，打开的是现在的任务弹框，多一个 Swarm 标签。什么都能点。</p>
+<div class="ctl" id="way"></div><div class="ctl" id="mom"></div><div class="say" id="say"></div>
+<div class="stage"><div class="kb" id="kb"></div><div id="dl"></div></div>
+</main>
+<script>
+const T='fill="currentColor" fill-opacity=".16"',L=(d,s=16)=>`<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
+const I={x:'<path d="M18 6 6 18M6 6l12 12"/>',plus:'<path d="M5 12h14M12 5v14"/>',minus:'<path d="M5 12h14"/>',down:'<path d="m6 9 6 6 6-6"/>',folder:`<path ${T} d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.7-.9L9.6 3.9A2 2 0 0 0 7.9 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>`,hive:`<path ${T} d="M8 2.8l4 2.3v4.6l-4 2.3-4-2.3V5.1z"/><path ${T} d="M16 2.8l4 2.3v4.6l-4 2.3-4-2.3V5.1z"/><path ${T} d="M12 9.7l4 2.3v4.6l-4 2.3-4-2.3V12z" transform="translate(0 2.3)"/>`};
+const K={pi:'<path fill="currentColor" d="M12 8H8V4H0V0H12V8ZM16 16H12V8H16V16ZM4 16H0V4H4V8H8V12H4V16Z" transform="translate(1.6 1.6) scale(.8)"/>',omp:'<g fill="currentColor"><rect x="1" y="1.8" width="14" height="2" rx=".4"/><rect x="3.2" y="3.8" width="2" height="10.4" rx=".4"/><rect x="10" y="3.8" width="2" height="7" rx=".4"/><rect x="9.3" y="9" width="3.4" height="2.8" rx=".5"/></g>',claude:'<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M8 1.75V14.25M2.59 4.88L13.41 11.12M2.59 11.12L13.41 4.88"/></g>',codex:'<g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="1.3" y="1.3" width="13.4" height="13.4" rx="3.6"/><path d="M4.9 5.4L7.4 8L4.9 10.6M8.9 10.6H11.3"/></g>',agy:'<g fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 9L8 4.5L12.5 9M4 13.25H12"/></g>',canter:'<path fill="none" stroke="currentColor" stroke-width="3" d="M12.6 4.1H7.6a3.9 3.9 0 0 0 0 7.8h5" transform="rotate(-14 8 8)"/>'};
+const kind=(k,s=18)=>`<svg width="${s}" height="${s}" viewBox="0 0 16 16" style="color:var(--${k})">${K[k]}</svg>`;
+const NM={claude:['opus[1m]','fable','opus','sonnet','haiku'],codex:['gpt-6.1-sol','gpt-6-astra','gpt-6-sol','gpt-6-luna'],agy:['gemini-4-neon-high','gemini-4-neon-low'],canter:[],pi:['deepseek/deepseek-flash','deepseek/deepseek-pro','openai/gpt-6-sol'],omp:['deepseek/deepseek-flash','openai/gpt-6-sol']};
+const DF={claude:['opus','xhigh'],codex:['gpt-6.3-astra','high']},df=(k,f)=>{const v=DF[k]?.[f==='m'?0:1];return v?`Default (${v})`:f==='m'?'Default model':'Default'};
+const E5=['low','medium','high','xhigh'],EF={claude:E5,codex:E5,agy:null,canter:null,pi:['off','minimal',...E5],omp:['off','minimal',...E5]};
+Object.assign(I,{check:'<path d="M20 6 9 17l-5-5"/>',file:`<path ${T} d="M14 3v5h5M6 3h8l5 5v11a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V4a1 1 0 0 1 1-1z"/>`,link:'<path d="M9 17H7A5 5 0 0 1 7 7h2M15 7h2a5 5 0 1 1 0 10h-2M8 12h8"/>',code:'<path d="m8 6-6 6 6 6M16 6l6 6-6 6"/>',right:'<path d="m9 6 6 6-6 6"/>',lock:'<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>'});
+const ALL=Object.keys(K).sort((a,b)=>['claude','codex','agy','canter','pi','omp'].indexOf(a)-['claude','codex','agy','canter','pi','omp'].indexOf(b));
+const WAY=['甲　一份一行','乙　按先后分列'],MOM=['主控刚拆好','两份撞了同一个文件','不想用 swarm','已经开工'];
+let way=0,mom=0,tab='s',by=3,open='',sel=1,P,LD,min,saved;
+const B='app/src/browser.rs',W='app/src/browser_view.rs',S='app/src/layout_state.rs',V='app/src/sidebar.rs';
+function set(m){mom=m;tab='s';by=m===2?2:3;if(m===2)tab='w';open='';saved=0;min=60;LD={k:'claude',m:'opus[1m]',e:'high'};
+ P=[{t:'每个 agent 各存各的网页',k:'claude',m:'opus[1m]',e:'high',f:[B],a:[]},{t:'切换 agent 时换过去，后台打开的只提示',k:'codex',m:'',e:'high',f:[W,V],a:[1]},{t:'退出重开以后还在',k:'codex',m:'',e:'high',f:m===1?[S,W]:[S],a:[1]}]}
+set(0);
+const esc=s=>s.replace(/[&<"]/g,c=>({'&':'&amp;','<':'&lt;','"':'&quot;'}[c]));
+/* does i wait for j, straight or through others? */
+const after=(i,j,seen=[])=>P[i-1].a.some(x=>x===j||(!seen.includes(x)&&after(x,j,[...seen,x])));
+function clash(){for(let i=1;i<=P.length;i++)for(let j=i+1;j<=P.length;j++){const f=P[i-1].f.find(x=>P[j-1].f.includes(x));if(f&&!after(i,j)&&!after(j,i))return{i,j,f}}}
+const depth=i=>P[i-1].a.length?1+Math.max(...P[i-1].a.map(depth)):0;
+const pick=(key,html,menu,cls='')=>`<div class="pk ${cls}"><button data-o="${key}" class="${open===key?'op':''}">${html}${L(I.down,12)}</button>${open===key?menu():''}</div>`;
+const at=i=>i==='L'?LD:P[i-1];
+function who(i){const x=at(i),opt=(f,v,t,ic='')=>`<button class="${x[f]===v?'on':''}" data-v="${i}|${f}|${v}">${ic}${t}</button>`;
+ return pick(`${i}k`,`${kind(x.k,16)}<span>${x.k}</span>`,()=>`<div class="mn">${ALL.map(k=>opt('k',k,k,kind(k,16))).join('')}</div>`)
+ +pick(`${i}m`,`<span class="${x.m?'':'def'}">${x.m||'Default model'}</span>`,()=>`<div class="mn"><input placeholder="Find or type a model" data-in="${i}"><hr>${opt('m','','Default model')}${NM[x.k].map(m=>opt('m',m,m)).join('')}</div>`)
+ +(EF[x.k]?pick(`${i}e`,`<span class="${x.e?'':'def'}">${x.e||'Default'}</span>`,()=>`<div class="mn">${opt('e','','Default')}<hr>${EF[x.k].map(m=>opt('e',m,m)).join('')}</div>`):'')}
+const short=f=>f.split('/').pop();
+function files(i){const x=P[i-1],c=clash(),am=c&&(c.i===i||c.j===i);return pick(`${i}f`,`${L(I.file,14)}<span>${x.f.length?short(am?c.f:x.f[0])+(x.f.length>1?` +${x.f.length-1}`:''):'No files yet'}</span>`,()=>`<div class="mn f"><p>Only this part changes these</p>${x.f.map((f,n)=>`<div class="fi">${esc(f)}<button data-fx="${i}|${n}" aria-label="Remove">${L(I.x,12)}</button></div>`).join('')}<input placeholder="Add a file or folder" data-fa="${i}"></div>`,(am?"am":"")+(way?"":" rt"))}
+function waits(i,rt){const x=P[i-1];return pick(`${i}a`,`${L(I.link,14)}<span class="${x.a.length?'':'def'}">${x.a.length?'After '+x.a.join(', '):'Starts right away'}</span>`,()=>`<div class="mn" style="min-width:250px"><p>Starts once these are done</p>${P.map((y,n)=>n+1===i||after(n+1,i)?'':`<button class="${x.a.includes(n+1)?'on':''}" data-w="${i}|${n+1}"><span class="ck">${x.a.includes(n+1)?L(I.check,11):''}</span>${n+1}  ${esc(y.t||'Untitled')}</button>`).join('')}</div>`,rt?'rt':'')}
+const ti=i=>`<input class="ti" data-t="${i}" aria-label="What this part does" placeholder="What this part does" value="${esc(P[i-1].t)}">`;
+const rm=i=>mom===3?'':`<button class="ib" title="Remove" data-rm="${i}" ${P.length>2?'':'disabled'}>${L(I.x,13)}</button>`;
+function plan(){const c=clash(),hit=i=>c&&(c.i===i||c.j===i)?'hit':'',ids=P.map((_,i)=>i+1),last=Math.max(...ids.map(depth));
+ const body=way===0?ids.map(i=>`<div class="pt ${hit(i)}"><span class="no">${i}</span>${ti(i)}${rm(i)||'<i></i>'}<div class="cs">${who(i)}<span class="sp"></span>${files(i)}${waits(i,1)}</div></div>`).join('')
+ :`<div class="cols">${Array.from({length:last+1},(_,d)=>`<div class="col"><small>${d?d===1?'Then':'After that':'Starts right away'}</small>${ids.filter(i=>depth(i)===d).map(i=>`<div class="cd ${hit(i)}"><div class="top"><span class="no">${i}</span>${ti(i)}${rm(i)}</div><div class="v"><div style="display:flex">${who(i)}</div>${files(i)}${waits(i)}</div></div>`).join('')}</div>`).join('')}</div>`;
+ return`${mom===3?`<div class="lk"><span style="color:var(--work)">${L(I.lock,15)}</span><span><b>Started 12m ago.</b> The plan can’t change now. You can still step in at the table.</span><button data-none>Open the swarm</button></div>`:`<div class="why">${kind('claude',17)}<span><b>paddock/main split it this way.</b> 存网页和切换可以分开写，但都要先定好怎么存，所以 2、3 等 1。</span></div>`}
+ ${body}${mom===3||P.length>9?'':`<button class="add" data-add>${L(I.plus,15)}Add a part</button>`}
+ ${c?`<div class="al"><span>Parts <b>${c.i}</b> and <b>${c.j}</b> both change <code>${short(c.f)}</code>.</span><button data-fix="${c.i}|${c.j}">Let ${c.j} wait for ${c.i}</button></div>`:''}
+ <div class="ld"><span class="nm">${L(I.hive,17)}Lead</span>${who('L')}<small>checks, then gathers</small><span style="flex:1"></span><small style="margin-right:7px">Stops after</small>${mom===3?`<small style="color:var(--bright);margin-right:6px">${min} min</small>`:`<span class="st"><button data-m="-15" aria-label="Less">${L(I.minus,13)}</button><output>${min} min</output><button data-m="15" aria-label="More">${L(I.plus,13)}</button></span>`}</div>`}
+function dialog(){const c=by===3&&clash(),seg=(a,on,d)=>`<div class="seg">${a.map((x,i)=>`<button class="${i===on?'on':''}" data-${d}="${i}">${x}</button>`).join('')}</div>`;if(by!==3&&tab==='s')tab='w';
+ return`<div class="dlg ${way===1&&tab==='s'?'wide':''} ${mom===3?'ro':''}"><div style="display:flex"><div style="flex:1"><h3>Edit task</h3><div class="path">docs/任务/P5-263-Browser串页.md</div></div><button class="ib" data-none>${L(I.x,16)}</button></div>
+ <div class="two"><div style="width:104px"><div class="lb">ID</div><div class="fld" style="border-color:transparent;color:var(--dim)">P5-263</div></div><div style="flex:1"><div class="lb">Title</div><div class="fld">Browser 串页：换一个 agent 还是同样的网页</div></div></div>
+ <div class="three"><div><div class="lb">Priority</div>${seg(['High','Medium','Low'],sel,'p')}</div><div style="flex:1"><div class="lb">Waits for</div><div class="fld" style="color:var(--dim)"><span style="flex:1">None</span>${L(I.down,12)}</div></div><div><div class="lb">Done by</div>${seg(['Controller decides','Controller','Agent','Swarm'],by,'by')}</div></div>
+ <div class="bx"><div class="tabs">${by===3?`<button class="${tab==='s'?'on':''}" data-tab="s">Swarm <span style="opacity:.6;font-weight:400">${P.length}</span></button>`:''}<button class="${tab==='w'?'on':''}" data-tab="w">Write</button><button class="${tab==='v'?'on':''}" data-tab="v">Preview</button><small>${tab==='s'?`${P.length} agents and a lead`:'Markdown · the rest of the file, as it is'}</small></div>
+ ${tab==='s'?plan():`<div class="md">## 用户原话\n点开另外一个 agent，还是显示同样的内容。\n\n## 要做的\n每个 agent 各有各的网页，切换时跟着换。\n\n## 怎么算做完\n两个 agent 各开一个网页，来回切，各看各的。</div>`}</div>
+ <div class="ft"><span class="hd">${L(I.code,14)}Show file header</span><span style="flex:1"></span>${saved?'<span class="ok">Saved</span>':''}${mom===3?'<button class="pri" data-none>Close</button>':`<button class="sec" data-none>Cancel</button><button class="pri" data-save ${c?'disabled':''}>Save</button>`}</div></div>`}
+function board(){const line=by===3?`<button class="kl ${mom===3?'work':''} ${tab==='s'?'on':''}" data-open>${L(I.hive,16)}${mom===3?'1 of 3 parts done <span style="opacity:.7">12m</span>':`Swarm · ${P.length} agents`}</button>`:'';
+ const me=`<div class="kc"><span class="o ${mom===3?'w':''}"></span><code>P5-263</code><b>Browser 串页：换一个 agent 还是同样的网页</b><i></i>${line}</div>`,x=(id,t,l)=>`<div class="kc"><span class="o"></span><code>${id}</code><b>${t}</b><i></i>${l}</div>`;
+ return`<h4>Queued <i>${mom===3?2:3}</i></h4><div class="ks">${mom===3?'':me}${x('P5-54','选中内容送给 agent','')}${x('P5-146','把终端拆成自己的库',`<span class="kl">${L(I.link,15)}Waits for P5-54</span>`)}</div>${mom===3?`<h4>In progress <i>1</i></h4><div class="ks">${me}</div>`:''}`}
+const SAY=['<b>看板上那张卡片直接写着 Swarm · 3 agents</b>，点它就到右边这一页。哪一家、模型、强度、管哪些文件、等谁，点哪里改哪里；标题直接打字。','<b>两份都要改同一个文件，又不分先后</b>，就写出来，并给一个按钮让后一份等前一份。没解决之前不能保存，免得开工后互相覆盖。','<b>Done by 改成别的</b>，Swarm 标签就没了，卡片上那一行也没了。关掉弹框之前改回 Swarm，拆法还在。','<b>开工以后只能看</b>，不能再改人和分法。卡片上写做完几份，要插话或停掉哪一份，去圆桌上。'];
+function draw(){const f=document.activeElement?.dataset?.t;
+ document.getElementById('way').innerHTML='<span>怎么排</span>'+WAY.map((w,i)=>`<button class="${i===way?'on':''}" data-way="${i}">${w}</button>`).join('');
+ mom_();say.innerHTML=SAY[mom];kb.innerHTML=board();dl.innerHTML=dialog();const q=document.querySelector('.mn input');if(q)q.focus({preventScroll:true})}
+function mom_(){document.getElementById('mom').innerHTML='<span>看哪时候</span>'+MOM.map((w,i)=>`<button class="${i===mom?'on':''}" data-mom="${i}">${w}</button>`).join('')}
+document.onclick=e=>{const g=k=>e.target.closest(`[data-${k}]`)?.dataset[k];let t;if(e.target.closest('input'))return;if(e.target.closest('[data-save]')){saved=1;open=''}
+ else if(t=g('way'))way=+t;else if(t=g('mom'))set(+t);else if(t=g('by')){if(mom!==3){by=+t;tab=by===3?'s':'w'}}else if(t=g('p'))sel=+t;else if(t=g('tab')){tab=t;open=''}
+ else if(t=g('v')){const[i,f,v]=t.split('|'),x=at(i==='L'?i:+i);x[f]=v;if(f==='k'){x.m='';x.e=''}open='';saved=0}
+ else if(t=g('o'))open=open===t?'':t;
+ else if(t=g('w')){const[i,n]=t.split('|').map(Number),a=P[i-1].a;a.includes(n)?a.splice(a.indexOf(n),1):a.push(n);a.sort();saved=0}
+ else if(t=g('fx')){const[i,n]=t.split('|');P[i-1].f.splice(+n,1);saved=0}
+ else if(t=g('fix')){const[i,j]=t.split('|').map(Number);P[j-1].a=[...new Set([...P[j-1].a,i])].sort();saved=0}
+ else if(t=g('rm')){const n=+t;if(P.length>2){P.splice(n-1,1);P.forEach(p=>p.a=p.a.filter(a=>a!==n).map(a=>a>n?a-1:a))}open='';saved=0}
+ else if(e.target.closest('[data-add]')){P.push({t:'',k:'codex',m:'',e:'high',f:[],a:[]});saved=0;draw();document.querySelector(`[data-t="${P.length}"]`).focus();return}
+ else if(t=g('m'))min=Math.min(240,Math.max(15,min+ +t));
+ else if(e.target.closest('[data-open]'))tab='s';
+ else if(e.target.closest('#theme')){theme.textContent=document.body.classList.toggle('light')?'看深色':'看浅色';return}
+ else if(e.target.closest('.mn'))return;else if(open)open='';else return;draw()};
+document.oninput=e=>{const t=e.target;if(t.dataset.t){P[t.dataset.t-1].t=t.value;saved=0}else if(t.dataset.in)t.parentNode.querySelectorAll('[data-v]').forEach(b=>b.style.display=b.textContent.toLowerCase().includes(t.value.toLowerCase())?'':'none')};
+document.onkeydown=e=>{const t=e.target,v=t.value?.trim();if(e.key==='Enter'&&v&&t.dataset.in){at(t.dataset.in==='L'?'L':+t.dataset.in).m=v;open='';draw()}else if(e.key==='Enter'&&v&&t.dataset.fa){const f=P[t.dataset.fa-1].f;if(!f.includes(v))f.push(v);draw()}else if(e.key==='Escape'&&open){open='';draw()}};
+const q=new URLSearchParams(location.search);if(q.has('m'))set(+q.get('m'));if(q.has('w'))way=+q.get('w');if(q.has('o'))open=q.get('o');if(q.has('light'))theme.click();draw();
+</script></body></html>
