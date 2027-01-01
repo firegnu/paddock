@@ -41,6 +41,10 @@ pub enum Scene {
     Lost,
     /// With words this paddock does not know.
     Unknown,
+    /// Its agents are there, its table not open: ranch has not written it down yet, and cannot
+    /// read it (P5-281).
+    Opening,
+    Unread,
     /// `Done`, its table not open, after others that are closed; and those alone.
     Past,
     PastOnly,
@@ -73,6 +77,8 @@ impl Scene {
             "nothing" => Scene::Nothing,
             "lost" => Scene::Lost,
             "unknown" => Scene::Unknown,
+            "opening" => Scene::Opening,
+            "unread" => Scene::Unread,
             "past" => Scene::Past,
             "past-only" => Scene::PastOnly,
             "tasks" => Scene::Tasks,
@@ -95,7 +101,13 @@ impl Scene {
     pub fn there(self) -> bool {
         !matches!(
             self,
-            Scene::New | Scene::Refused | Scene::Past | Scene::PastOnly | Scene::Tasks
+            Scene::New
+                | Scene::Refused
+                | Scene::Opening
+                | Scene::Unread
+                | Scene::Past
+                | Scene::PastOnly
+                | Scene::Tasks
         )
     }
 }
@@ -319,10 +331,10 @@ fn swarm(scene: Scene, cwd: &Path) -> (Value, usize) {
     }
     let four = ["claude", "codex", "agy", "canter"];
     let (phase, said, thinking, elapsed): (&str, usize, &[&str], f64) = match scene {
-        Scene::New | Scene::Refused => ("first_round", 0, &four, 6.0),
+        Scene::New | Scene::Refused | Scene::Opening => ("first_round", 0, &four, 6.0),
         Scene::First => ("first_round", 2, &["agy", "canter"], 66.0),
         Scene::Starting => ("first_round", 0, &["claude", "agy", "canter"], 80.0),
-        Scene::Talk | Scene::Many(_) => ("discussing", 10, &["agy"], 322.0),
+        Scene::Talk | Scene::Many(_) | Scene::Unread => ("discussing", 10, &["agy"], 322.0),
         Scene::Stuck | Scene::Tasks => ("discussing", 10, &[], 322.0),
         Scene::Review => ("reviewing", 15, &["claude", "agy"], 645.0),
         Scene::Done | Scene::Unaskable | Scene::Unclosed | Scene::Past | Scene::PastOnly => {
@@ -778,11 +790,24 @@ pub fn write(scene: Scene, home: &Path, cwd: &Path, now: f64) -> Result<()> {
         fs::write(dir.join("ls-open"), line.to_string())?;
         write_on_tasks(home, cwd, now)?;
     }
-    if scene.there() || matches!(scene, Scene::Past | Scene::Tasks) {
+    if scene.there()
+        || matches!(
+            scene,
+            Scene::Opening | Scene::Unread | Scene::Past | Scene::Tasks
+        )
+    {
         fs::write(dir.join("open"), "")?;
     }
     if scene == Scene::Unclosed {
         fs::write(dir.join("unclosed"), "")?;
+    }
+    let untold = match scene {
+        Scene::Opening => Some(r#"{"ok":false,"error":"not_found","message":"找不到这一场"}"#),
+        Scene::Unread => Some(r#"{"ok":false,"error":"io","message":"读不到这一场的记录"}"#),
+        _ => None,
+    };
+    if let Some(why) = untold {
+        fs::write(dir.join("untold"), why)?;
     }
     if scene == Scene::Refused {
         fs::write(dir.join("refused"), "")?;
@@ -824,6 +849,11 @@ ls)
     if [ -f "$dir/ls-past" ]; then lines="$lines${lines:+,}$(/bin/cat "$dir/ls-past")"; fi
     printf '{"ok":true,"swarms":[%s]}\n' "$lines" ;;
 show)
+    if [ -f "$dir/untold" ]; then
+        /bin/cat "$dir/untold"
+        /usr/bin/grep -q not_found "$dir/untold" && exit 3
+        exit 1
+    fi
     # A follow-up goes on by itself: an answer, a draft after six seconds, its conclusion after twelve.
     if [ -f "$dir/asked" ]; then
         age=$(($(/bin/date +%s) - $(/bin/cat "$dir/asked")))
