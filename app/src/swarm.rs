@@ -265,6 +265,34 @@ impl Swarm {
         self.messages.last().map_or(0, |message| message.n)
     }
 
+    /// The swarm `id` by its agents alone, until ranch tells of it (P5-281).
+    pub fn of_agents<'a>(id: &str, agents: impl Iterator<Item = &'a Agent>) -> Self {
+        let members = agents.map(|agent| {
+            let name = agent.name.rsplit('/').next().unwrap_or_default();
+            let leads = name == "leader";
+            let state = match agent.state.as_deref() {
+                Some("working") => "thinking",
+                Some("blocked") => "needs_you",
+                _ => "waiting",
+            };
+            Member {
+                id: if leads { LEADER } else { name }.into(),
+                role: if leads { "leader" } else { "member" }.into(),
+                agent: agent.name.clone(),
+                state: state.into(),
+                ..Member::default()
+            }
+        });
+        let mut members: Vec<Member> = members.collect();
+        members.sort_by_key(Member::leader);
+        Self {
+            id: id.into(),
+            topic: format!("Swarm {id}"),
+            members,
+            ..Self::default()
+        }
+    }
+
     pub fn closed(&self) -> bool {
         self.phase == "closed"
     }

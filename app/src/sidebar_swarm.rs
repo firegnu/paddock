@@ -1,7 +1,10 @@
 //! The swarms over the list (DESIGN §13 P5-265): a row for each, which stands for all its agents,
 //! whose cards are not in the list then. The window tells which ([`Sidebar::set_swarms`]).
 use super::*;
-use crate::swarm::{self, Swarm};
+use crate::{
+    swarm::{self, Swarm},
+    swarm_view::Trouble,
+};
 use std::collections::HashSet;
 
 /// Sizes at the base interface size: an agent's tile, its icon and the room between two.
@@ -24,12 +27,29 @@ enum Second {
 /// A swarm as its row has it.
 #[derive(Clone, PartialEq)]
 pub struct SwarmRow {
+    /// As ranch told of it last, or made of its agents alone.
     pub swarm: Rc<Swarm>,
+    /// Ranch does not tell of it now: still to come, or why not (P5-281).
+    pub unread: Option<Option<Trouble>>,
     /// The active pane shows its table.
     pub active: bool,
     /// Its agents are being ended; and why the last time not all of them were (P5-268).
     pub closing: bool,
     pub unclosed: Option<String>,
+}
+
+impl SwarmRow {
+    /// How it stands, in a line.
+    fn says(&self) -> (String, swarm::Tone) {
+        let bad = |words: &str| (words.to_owned(), swarm::Tone::Bad);
+        match &self.unread {
+            None => self.swarm.summary(),
+            Some(None) => ("Starting…".into(), swarm::Tone::Plain),
+            Some(Some(Trouble::Old)) => bad("This ranch has no swarm command"),
+            Some(Some(Trouble::NoSuch)) => bad("ranch has no record of it"),
+            Some(Some(Trouble::Unread(_))) => bad("Couldn’t read it"),
+        }
+    }
 }
 
 fn toned(theme: &Theme, tone: swarm::Tone) -> Hsla {
@@ -61,6 +81,11 @@ impl Sidebar {
             self.listing.panel.gathered = gathered;
             cx.notify();
         }
+    }
+
+    #[cfg(test)]
+    pub fn swarm_rows_told(&self) -> &[SwarmRow] {
+        &self.swarms
     }
 
     /// The rows on one ground, under a title as a workspace's with the way to past ones (P5-270).
@@ -117,7 +142,7 @@ impl Sidebar {
         let fg = |pick: Pick| hsla(self.theme.fg(pick), 1.0);
         let swarm = &row.swarm;
         let grounds = self.grounds();
-        let (summary, tone) = swarm.summary();
+        let (summary, tone) = row.says();
         let color = toned(&self.theme, tone);
         let topic = swarm.topic.trim().lines().next().unwrap_or_default();
         let id = swarm.id.clone();
@@ -135,6 +160,10 @@ impl Sidebar {
         } else {
             Second::Line(summary)
         };
+        let standing = row.unread.as_ref().map(|why| match why {
+            None => "swarm-row-starting",
+            Some(_) => "swarm-row-unread",
+        });
         let one_line = |line: Div| line.overflow_hidden().whitespace_nowrap().text_ellipsis();
         div()
             .id(SharedString::from(selector.clone()))
@@ -195,7 +224,10 @@ impl Sidebar {
                                                     time.opacity(0.0)
                                                 })
                                             })
-                                            .child(format!("{}m", swarm.took())),
+                                            // Ranch has not told yet.
+                                            .when(!swarm.phase.is_empty(), |time| {
+                                                time.child(format!("{}m", swarm.took()))
+                                            }),
                                     )
                                     .children(
                                         closes.then(|| self.swarm_close(&swarm.id, hover, ui, cx)),
@@ -205,6 +237,9 @@ impl Sidebar {
                     .map(|row| match second {
                         Second::Line(words) => row.child(
                             one_line(div())
+                                .when_some(standing, |line, name| {
+                                    line.debug_selector(move || name.into())
+                                })
                                 .mt(px(2.0))
                                 .text_size(ui.px(SECOND_SIZE))
                                 .text_color(color)
@@ -221,7 +256,7 @@ impl Sidebar {
                     })
                     .child(match asked {
                         true => self.swarm_sure(&swarm.id, ui, cx),
-                        false => self.swarm_heads(swarm, ui),
+                        false => self.swarm_heads(row, ui, cx),
                     }),
             )
             .into_any_element()
@@ -323,8 +358,10 @@ impl Sidebar {
             .child(no)
     }
 
-    /// Its agents, small: those who wait come after the others when there are many.
-    fn swarm_heads(&self, swarm: &Swarm, ui: &UiFont) -> Div {
+    /// Its agents, small: those who wait come after the others when there are many. Each opens
+    /// its agent while there is no table to do it from.
+    fn swarm_heads(&self, row: &SwarmRow, ui: &UiFont, cx: &mut Context<Self>) -> Div {
+        let swarm = &row.swarm;
         let mut members: Vec<_> = swarm.members.iter().collect();
         let more = members.len() > HEADS;
         if more {
@@ -345,7 +382,30 @@ impl Sidebar {
                 _ => (color.opacity(0.2), color),
             };
             let icon = kind_icon::of(swarm::kind(&member.id));
+            let selector = format!("swarm-head-{}", member.id);
+            let agents = &self.listing.panel.agents;
+            let agent = agents.iter().find(|agent| agent.name == member.agent);
+            let opens = agent.filter(|_| row.unread.is_some()).map(|agent| {
+                let metadata = AgentMetadata {
+                    cwd: agent.cwd.clone(),
+                    instance: agent.instance.clone(),
+                };
+                (agent.name.clone(), metadata)
+            });
             div()
+                .id(SharedString::from(format!("{selector}-{}", swarm.id)))
+                .when_some(opens, |head, (name, metadata)| {
+                    head.debug_selector(move || selector)
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                            // Not to its table as well.
+                            cx.stop_propagation();
+                            cx.emit(SidebarEvent::Attach {
+                                name: name.clone(),
+                                metadata: metadata.clone(),
+                            });
+                        }))
+                })
                 .flex_shrink_0()
                 .size(ui.px(HEAD))
                 .flex()
@@ -377,7 +437,7 @@ impl Sidebar {
         let grounds = self.grounds();
         let accent = hsla(self.theme.fg(|t| t.agents_accent), 1.0);
         let tiles = self.swarms.iter().map(|row| {
-            let (summary, tone) = row.swarm.summary();
+            let (summary, tone) = row.says();
             let topic = row.swarm.topic.trim().lines().next().unwrap_or_default();
             let tip = Tip {
                 text: format!("{topic}: {summary}").into(),

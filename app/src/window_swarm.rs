@@ -26,6 +26,8 @@ const SLOW_BEAT: Duration = Duration::from_secs(1);
 const SHOWN: Duration = Duration::from_secs(1);
 const ASIDE: Duration = Duration::from_secs(3);
 const UNSEEN: Duration = Duration::from_secs(10);
+/// How long after the last of its agents began ranch may take to write a swarm down (P5-281).
+const WRITTEN: f64 = 60.0;
 /// After a second read in a row that failed.
 const FAILING: Duration = Duration::from_secs(30);
 /// How often ranch is asked which swarms there are.
@@ -288,6 +290,14 @@ impl PaddockWindow {
         ids
     }
 
+    /// Those some agent of which began so lately that ranch may not have written them down yet.
+    fn swarms_opening(&self, cx: &gpui::App) -> HashSet<String> {
+        let since = now() - WRITTEN;
+        let agents = self.parts(0).0.read(cx).panel().agents.iter();
+        let new = agents.filter(|agent| agent.started.is_none_or(|at| at > since));
+        new.filter_map(swarm::of).map(str::to_owned).collect()
+    }
+
     /// The swarms followed are those there are; a table for each pane of the tab on show that is
     /// to have one; and all of it told how things stand.
     pub(super) fn follow_swarms(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -316,12 +326,7 @@ impl PaddockWindow {
             }
         }
         // Asked for before its agents were here, one never read is asked for again with them.
-        let agents = &self.parts(0).0.read(cx).panel().agents;
-        let here: HashSet<_> = agents
-            .iter()
-            .filter_map(swarm::of)
-            .map(str::to_owned)
-            .collect();
+        let here = self.swarms_opening(cx);
         for (id, room) in &mut self.swarms.rooms {
             let gone = room.trouble == Some(Trouble::NoSuch) && room.swarm.is_none();
             if gone && here.contains(id) {
@@ -473,8 +478,7 @@ impl PaddockWindow {
         cx.spawn_in(window, async move |this, cx| {
             let result = read.await;
             let _ = this.update_in(cx, |this, _, cx| {
-                let agents = &this.parts(0).0.read(cx).panel().agents;
-                let here = agents.iter().any(|agent| swarm::of(agent) == Some(&id));
+                let here = this.swarms_opening(cx).contains(&id);
                 let Some(room) = this.swarms.rooms.get_mut(&id) else {
                     return;
                 };
@@ -558,8 +562,8 @@ impl PaddockWindow {
         self.read_swarms(window, cx);
     }
 
-    /// Every table told how things stand, and the sidebar which rows to show and whose cards
-    /// they stand for: those of a swarm that cannot be read stay cards.
+    /// Every table told how things stand, and the sidebar which rows to show. The agents of a
+    /// swarm are in its row from the first, read or not, and never have cards (P5-281).
     fn tell_swarms(&mut self, cx: &mut Context<Self>) {
         let (sidebar, workspace, _) = self.parts(0);
         let sidebar = sidebar.clone();
@@ -574,14 +578,18 @@ impl PaddockWindow {
         let mut rows = Vec::new();
         let mut gathered = HashSet::new();
         for (id, room) in &self.swarms.rooms {
-            let Some(swarm) = &room.swarm else { continue };
-            if swarm.closed() || room.trouble.is_some() {
+            let of = || agents.iter().filter(|a| swarm::of(a) == Some(id));
+            gathered.extend(of().map(|agent| agent.name.clone()));
+            // Closed, it has no row though corral may list its agents a moment longer.
+            let closed = room.swarm.as_ref().is_some_and(|swarm| swarm.closed());
+            let unread = room.swarm.is_none() || room.trouble.is_some();
+            if closed || unread && of().next().is_none() {
                 continue;
             }
-            let of = agents.iter().filter(|a| swarm::of(a) == Some(id));
-            gathered.extend(of.map(|agent| agent.name.clone()));
+            let alone = || Rc::new(Swarm::of_agents(id, of()));
             rows.push(SwarmRow {
-                swarm: swarm.clone(),
+                swarm: room.swarm.clone().unwrap_or_else(alone),
+                unread: unread.then(|| room.trouble.clone()),
                 active: active == Some(id),
                 closing: room.closing,
                 unclosed: room.unclosed.clone(),
@@ -1477,11 +1485,12 @@ esac
         let more = written("asked").matches("show").count() - asked;
         assert!((1..=3).contains(&more), "{more} in 6 s");
 
-        // One that ranch cannot tell of is agents like any others.
+        // One that ranch cannot tell of any more keeps them in its row, which says so.
         let no = json!({"ok": false, "error": "not_found", "message": "没有这一场"});
         write("no-show", &no);
-        until(cx, "cards", |cx| cards(&root, cx).len() == 4);
-        assert!(!there(cx, "swarm-row-261231-1"));
+        until(cx, "unread", |cx| there(cx, "swarm-row-unread"));
+        assert!(there(cx, "swarm-row-261231-1"));
+        assert_eq!(cards(&root, cx), ["demo/main"]);
         settle(cx, 2);
         let asked = written("asked").matches("show").count();
         settle(cx, 40);
@@ -3304,11 +3313,48 @@ esac
         let (root, cx) = open(cx);
         until(cx, "asked", |_| written("asked").contains("show"));
         settle(cx, 7);
-        assert_eq!(cards(&root, cx).len(), 4);
+        // In its row from the first (P5-281), each of them a click away.
+        assert_eq!(cards(&root, cx), ["demo/main"]);
+        assert!(there(cx, "swarm-row-261231-1") && there(cx, "swarm-row-starting"));
+        root.read_with(cx, |root, cx| {
+            let sidebar = root.sidebar.read(cx);
+            let swarm = &sidebar.swarm_rows_told()[0].swarm;
+            let ids: Vec<&str> = swarm.members.iter().map(|m| m.id.as_str()).collect();
+            assert_eq!(ids, ["claude", "codex", swarm::LEADER]);
+        });
+        click(cx, "swarm-head-codex");
+        root.read_with(cx, |root, _| {
+            let shown = root.workspace.shown(root.workspace.active_pane());
+            assert_eq!(*shown, Shown::Agent("swarm/261231-1/codex".into()));
+        });
         std::fs::remove_file(home("no-show")).unwrap();
         settle(cx, 4);
-        assert!(there(cx, "swarm-row-261231-1"));
+        assert!(there(cx, "swarm-row-261231-1") && !there(cx, "swarm-row-starting"));
+        assert!(!there(cx, "swarm-head-codex"), "they are at its table");
         assert_eq!(cards(&root, cx), ["demo/main"]);
+    }
+
+    #[gpui::test]
+    fn a_swarm_never_written_down_is_not_asked_for_for_ever(cx: &mut gpui::TestAppContext) {
+        if !at_home("a_swarm_never_written_down_is_not_asked_for_for_ever") {
+            return;
+        }
+        runs("first_round", 0, json!({}));
+        for (_, name) in MEMBERS {
+            write(
+                &format!("status-swarm_{ID}_{name}"),
+                &json!({"ok": true, "name": format!("swarm/{ID}/{name}"), "instance": "i",
+                    "kind": "claude", "state": "idle", "started": now() - 300.0,
+                    "labels": {"swarm": ID}}),
+            );
+        }
+        not_yet();
+        let (root, cx) = open(cx);
+        until(cx, "unread", |cx| there(cx, "swarm-row-unread"));
+        assert_eq!(cards(&root, cx), ["demo/main"]);
+        settle(cx, 40);
+        assert_eq!(written("asked").matches("show").count(), 1);
+        assert!(there(cx, "swarm-row-unread"));
     }
 
     #[gpui::test]
