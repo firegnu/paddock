@@ -57,6 +57,7 @@ paddock ctl swarm suggestion SUGGESTION
  "leader": {"effort": "high"}, "turns": 4, "minutes": 20}
 ```
 
+- 配之前先看一遍 `ranch swarm guide`：什么题配几个、哪几家、什么模型和强度。旧版 ranch 没有这条命令（退出码 2），就照自己的判断配，在 `why` 里写明。
 - `topic`、`why` 必填，`why` 一两句话，给用户看。别的可以不写，不写就是开场窗口的默认。`members`、`leader` 和 `ranch swarm start --roster` 同一种写法；有哪些种类、强度先用 `ranch swarm kinds` 看。`task` 是看板上的任务编号，不是为某件任务开就不写。
 - 这只是建议，**不会开场**：它进用户的铃铛，用户看过、改过，自己点 Start 才开，也可以不要。不要改用 `ranch swarm start` 替用户开。
 - 交了以后告诉用户已经放进铃铛就行，不用等。要知道结果时查一次：`waiting` 还没决定，`started` 开了（带 `swarm` 场号，可能和你配的不一样），`declined` 用户不要，`replaced` 被你后来的一份换掉了。用户不要的，不要再交一遍。
