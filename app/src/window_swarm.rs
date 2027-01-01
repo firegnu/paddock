@@ -315,6 +315,19 @@ impl PaddockWindow {
                 self.swarms.rooms.insert(id.clone(), room);
             }
         }
+        // Asked for before its agents were here, one never read is asked for again with them.
+        let agents = &self.parts(0).0.read(cx).panel().agents;
+        let here: HashSet<_> = agents
+            .iter()
+            .filter_map(swarm::of)
+            .map(str::to_owned)
+            .collect();
+        for (id, room) in &mut self.swarms.rooms {
+            let gone = room.trouble == Some(Trouble::NoSuch) && room.swarm.is_none();
+            if gone && here.contains(id) {
+                (room.trouble, room.failed, room.due) = (None, 0, Some(now));
+            }
+        }
         let shown = self.parts(0).1.swarms();
         self.swarms.views.retain(|id, _| shown.contains(id));
         if self.seats.here() == 0 {
@@ -460,6 +473,8 @@ impl PaddockWindow {
         cx.spawn_in(window, async move |this, cx| {
             let result = read.await;
             let _ = this.update_in(cx, |this, _, cx| {
+                let agents = &this.parts(0).0.read(cx).panel().agents;
+                let here = agents.iter().any(|agent| swarm::of(agent) == Some(&id));
                 let Some(room) = this.swarms.rooms.get_mut(&id) else {
                     return;
                 };
@@ -475,13 +490,20 @@ impl PaddockWindow {
                         } else {
                             Trouble::Unread(refusal.message)
                         };
+                        // Ranch opens its agents before it writes it down: with them here and
+                        // nothing read yet, it is still to come (P5-280).
+                        let coming = trouble == Trouble::NoSuch && here && room.swarm.is_none();
+                        if coming {
+                            // As often as any other, not as one that fails.
+                            room.failed = 0;
+                        }
                         // Trying again by itself would change neither of these.
-                        let settled = matches!(trouble, Trouble::Old | Trouble::NoSuch);
+                        let settled = !coming && matches!(trouble, Trouble::Old | Trouble::NoSuch);
                         if settled {
                             room.due = None;
                         }
                         // Once is nothing yet for one that shows already.
-                        if settled || room.swarm.is_none() || room.failed > 1 {
+                        if !coming && (settled || room.swarm.is_none() || room.failed > 1) {
                             room.trouble = Some(trouble);
                         }
                         cx.notify();
@@ -1043,6 +1065,7 @@ impl PaddockWindow {
                     });
                 });
                 self.follow_swarms(window, cx);
+                self.read_again(id, window, cx);
             }
             NewSwarmEvent::Failed(why) if !open => {
                 let text = format!("The swarm did not start: {why}");
@@ -3262,5 +3285,80 @@ esac
         until(cx, "told", |cx| typed(&root, cx).is_empty());
         assert_eq!(written("told"), "先不管");
         assert_eq!(written("asked").matches("ask ").count(), 2);
+    }
+
+    /// What ranch says of one it has not written down: its agents are opened first.
+    fn not_yet() {
+        let no = json!({"ok": false, "error": "not_found", "message": "找不到这一场"});
+        write("no-show", &no);
+        std::fs::copy(home("agents"), home("ls")).unwrap();
+    }
+
+    #[gpui::test]
+    fn a_swarm_is_asked_for_until_ranch_has_written_it_down(cx: &mut gpui::TestAppContext) {
+        if !at_home("a_swarm_is_asked_for_until_ranch_has_written_it_down") {
+            return;
+        }
+        runs("first_round", 0, json!({}));
+        not_yet();
+        let (root, cx) = open(cx);
+        until(cx, "asked", |_| written("asked").contains("show"));
+        settle(cx, 7);
+        assert_eq!(cards(&root, cx).len(), 4);
+        std::fs::remove_file(home("no-show")).unwrap();
+        settle(cx, 4);
+        assert!(there(cx, "swarm-row-261231-1"));
+        assert_eq!(cards(&root, cx), ["demo/main"]);
+    }
+
+    #[gpui::test]
+    fn a_table_open_before_its_agents_are_here_waits_for_ranch(cx: &mut gpui::TestAppContext) {
+        if !at_home("a_table_open_before_its_agents_are_here_waits_for_ranch") {
+            return;
+        }
+        runs("first_round", 0, json!({}));
+        let (root, cx) = open(cx);
+        let alone = std::fs::read(home("ls")).unwrap();
+        not_yet();
+        std::fs::write(home("ls"), alone).unwrap();
+        root.update_in(cx, |root, window, cx| {
+            root.open_swarm("261231-1", window, cx)
+        });
+        until(cx, "asked", |_| written("asked").contains("show"));
+        settle(cx, 5);
+        assert_eq!(written("asked").matches("show").count(), 1);
+        std::fs::copy(home("agents"), home("ls")).unwrap();
+        until(cx, "asked again", |_| {
+            written("asked").matches("show").count() > 3
+        });
+        std::fs::remove_file(home("no-show")).unwrap();
+        settle(cx, 4);
+        assert!(there(cx, "swarm-board") && there(cx, "swarm-row-261231-1"));
+    }
+
+    #[gpui::test]
+    fn a_swarm_just_started_shows_its_table_though_asked_for_too_early(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        if !at_home("a_swarm_just_started_shows_its_table_though_asked_for_too_early") {
+            return;
+        }
+        runs("first_round", 0, json!({}));
+        // Its answer to `start` comes once it is written down.
+        let script = RANCH.replace("start)\n", "start)\n    rm \"$HOME/no-show\"\n");
+        assert_ne!(script, RANCH);
+        std::fs::write(home("ranch"), script).unwrap();
+        let (root, cx) = open(cx);
+        root.update_in(cx, |root, window, cx| root.new_swarm(window, cx));
+        cx.run_until_parked();
+        cx.simulate_input("Which pane?");
+        not_yet();
+        until(cx, "asked", |_| written("asked").contains("show"));
+        click(cx, "new-swarm-claude");
+        click(cx, "new-swarm-start");
+        until(cx, "started", |cx| popup(&root, cx).is_none());
+        settle(cx, 1);
+        assert!(there(cx, "swarm-board") && there(cx, "swarm-row-261231-1"));
+        assert_eq!(cards(&root, cx), ["demo/main"]);
     }
 }
