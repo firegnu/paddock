@@ -716,6 +716,8 @@ fn decide<'r>(
         Operation::Inspect
         | Operation::Instances
         | Operation::Request { .. }
+        | Operation::Suggest { .. }
+        | Operation::Suggestion { .. }
         | Operation::Task { .. } => Err(failed("invalid_request", "not a change")),
     }
 }

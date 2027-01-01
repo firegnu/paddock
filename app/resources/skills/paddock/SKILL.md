@@ -1,6 +1,6 @@
 ---
 name: paddock
-description: 在正在运行的 paddock 窗口里开 shell、显示或新开 corral agent、按标签页和上下左右分屏摆放、关闭显示、在右侧栏 Browser 打开网址。只在用户要求操作 paddock 界面时用；不用于派发开发任务。
+description: 在正在运行的 paddock 窗口里开 shell、显示或新开 corral agent、按标签页和上下左右分屏摆放、关闭显示、在右侧栏 Browser 打开网址；主控把一场 swarm（圆桌）先配好交给用户。只在用户要求操作 paddock 界面，或者主控要建议开一场 swarm 时用；不用于派发开发任务。
 ---
 <!-- paddock-skill: 1; 由 paddock install-skills 写入 -->
 
@@ -39,6 +39,29 @@ paddock ctl browse http://localhost:5173
 ```
 
 只收 `http`／`https`；本地地址可省略协议。右侧栏没开会打开并切到 Browser。默认不把键盘交给网页，用户要求时才加 `--focus`。
+
+## 建议开一场 swarm
+
+只有主控（corral 标签 `role=controller`）能用。用户说了要开一场 swarm，或者你觉得某件事值得几家一起讨论、想建议用户开时才用；别的时候不要用。
+
+```sh
+paddock ctl swarm suggest --file swarm.json
+paddock ctl swarm suggestion SUGGESTION
+```
+
+文件（或者 `-` 从标准输入读）是 JSON：
+
+```json
+{"topic": "要他们弄清楚什么", "why": "为什么这么配", "task": "P5-263", "cwd": "/absolute/project",
+ "members": [{"kind": "claude", "model": "opus[1m]", "effort": "high", "count": 2}, {"kind": "codex"}],
+ "leader": {"effort": "high"}, "turns": 4, "minutes": 20}
+```
+
+- 配之前先看一遍 `ranch swarm guide`：什么题配几个、哪几家、什么模型和强度。旧版 ranch 没有这条命令（退出码 2），就照自己的判断配，在 `why` 里写明。
+- `topic`、`why` 必填，`why` 一两句话，给用户看。别的可以不写，不写就是开场窗口的默认。`members`、`leader` 和 `ranch swarm start --roster` 同一种写法；有哪些种类、强度先用 `ranch swarm kinds` 看。`task` 是看板上的任务编号，不是为某件任务开就不写。
+- 这只是建议，**不会开场**：它进用户的铃铛，用户看过、改过，自己点 Start 才开，也可以不要。不要改用 `ranch swarm start` 替用户开。
+- 交了以后告诉用户已经放进铃铛就行，不用等。要知道结果时查一次：`waiting` 还没决定，`started` 开了（带 `swarm` 场号，可能和你配的不一样），`declined` 用户不要，`replaced` 被你后来的一份换掉了。用户不要的，不要再交一遍。
+- 同一件任务再交一份，会换掉还没决定的那份。写错了会当场拒绝并说明哪里不对，改好再交。
 
 ## 读结果
 

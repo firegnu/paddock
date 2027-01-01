@@ -23,6 +23,7 @@ use gpui::{
 };
 use paddock::{
     config::{self, Config},
+    control::{Caller, Message, Operation, Records},
     fonts::UiFont,
     kanban_loop, kanban_private,
     layout_state::{Content, Layout, SavedNode, SavedSwarm, SavedTab, Store},
@@ -76,6 +77,7 @@ few seconds on what it is sent, then says it is done. --private tasks has some i
 Steps run after --layer and --mouse in the front window (coordinates in points):
   click X,Y | double X,Y | drag X,Y X,Y | move X,Y | scroll X,Y DY (points, negative scrolls down)
   key cmd-shift-a | type TEXT | wait SECONDS
+  suggest FILE (paddock/main hands over the swarm in that JSON, as by paddock ctl swarm suggest)
 Use --do 'key cmd' before a click for a Command-click, e.g. on a terminal link.
 Each step saves FILE-01.png, FILE-02.png, ... and the last also saves FILE.png.";
 
@@ -89,6 +91,8 @@ enum Step {
     Key(Keystroke),
     Type(String),
     Wait(Duration),
+    /// A swarm a controller sets up, in this file (P5-277).
+    Suggest(PathBuf),
 }
 
 fn step(text: &str) -> Result<Step> {
@@ -106,6 +110,9 @@ fn step(text: &str) -> Result<Step> {
     if let Some(words) = text.strip_prefix("type ") {
         ensure!(!words.is_empty(), "expected text to type");
         return Ok(Step::Type(words.into()));
+    }
+    if let Some(file) = text.strip_prefix("suggest ") {
+        return Ok(Step::Suggest(file.trim().into()));
     }
     let parts: Vec<_> = text.split_whitespace().collect();
     Ok(match parts.as_slice() {
@@ -130,7 +137,7 @@ fn step(text: &str) -> Result<Step> {
         }
         ["wait", seconds] => Step::Wait(Duration::try_from_secs_f64(seconds.parse()?)?),
         _ => bail!(
-            "expected click, double, drag, move, scroll, key, type or wait and its arguments (see --help)"
+            "expected click, double, drag, move, scroll, key, type, wait or suggest and its arguments (see --help)"
         ),
     })
 }
@@ -1176,6 +1183,33 @@ fn front(cx: &mut HeadlessAppContext, stack: &mut Vec<AnyWindowHandle>) -> Resul
     Ok(shown)
 }
 
+/// Hands the window the swarm in `file`, as from paddock/main by `paddock ctl swarm suggest`.
+fn suggest(cx: &mut HeadlessAppContext, shown: AnyWindowHandle, file: &Path) -> Result<()> {
+    let suggestion = serde_json::from_slice(&fs::read(file)?)?;
+    let message = Message {
+        instance: String::new(),
+        request_id: Some("shot".into()),
+        caller: Caller {
+            name: Some("paddock/main".into()),
+            corral_instance: Some("i".into()),
+            ..Caller::default()
+        },
+        operation: Operation::Suggest { suggestion },
+    };
+    let main = shown.downcast::<PaddockWindow>();
+    let main = main.context("not paddock's window")?;
+    cx.update(|cx| {
+        main.update(cx, |main, window, cx| {
+            main.control(&message, &Records::default(), window, cx)
+        })
+    })?;
+    go_on(cx, Duration::from_secs(1))?;
+    let said = cx.update(|cx| main.update(cx, |main, window, cx| main.control_tick(window, cx)))?;
+    let taken = said.iter().any(|(_, said)| said["state"] == "waiting");
+    ensure!(taken, "it was not taken: {said:?}");
+    Ok(())
+}
+
 fn perform(cx: &mut HeadlessAppContext, shown: AnyWindowHandle, action: &Step) -> Result<()> {
     let event = |cx: &mut HeadlessAppContext, input| -> Result<()> {
         cx.update_window(shown, |_, window, cx| {
@@ -1208,6 +1242,7 @@ fn perform(cx: &mut HeadlessAppContext, shown: AnyWindowHandle, action: &Step) -
     }
     match action {
         Step::Wait(time) => return go_on(cx, *time),
+        Step::Suggest(file) => return suggest(cx, shown, file),
         Step::Key(key) if key.key == "platform" => {
             event(
                 cx,

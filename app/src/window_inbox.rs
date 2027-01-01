@@ -8,6 +8,7 @@ use crate::{
     inbox::{self, Group, Outcome, Way},
     markdown, markdown_view,
     overview::{self, Asked},
+    swarm_suggest::Suggestion,
 };
 use gpui::{LineFragment, Subscription};
 use std::{collections::HashSet, sync::atomic::AtomicBool};
@@ -211,6 +212,7 @@ impl PaddockWindow {
     pub(super) fn inbox_notices(&self, cx: &gpui::App) -> Vec<inbox::Notice> {
         let mut notices = self.kanban.read(cx).loop_notices();
         notices.extend_from_slice(&self.swarms.notices);
+        notices.extend(self.suggestion_notices());
         notices
     }
 
@@ -223,6 +225,9 @@ impl PaddockWindow {
         let repo = match &notice.repo {
             inbox::Target::Swarm(id) => {
                 return self.open_swarm_notice(id, notice.needs, window, cx);
+            }
+            inbox::Target::Suggestion { id, .. } => {
+                return self.open_suggestion(id, window, cx);
             }
             inbox::Target::Loop(repo) => repo.clone(),
         };
@@ -752,14 +757,18 @@ impl PaddockWindow {
             let notices = self.inbox_notices(cx);
             let facts = open.list.rows().iter().filter_map(|row| {
                 if let Some(notice) = &row.notice {
+                    let at = match &notice.repo {
+                        inbox::Target::Suggestion { id, .. } => self.suggested(id).map(|s| s.at),
+                        _ => None,
+                    };
                     return Some(RowFacts {
                         short: notice.kind().into(),
                         project: notice.name.clone(),
                         kind: None,
                         dot: if notice.needs { amber } else { accent },
-                        age: None,
+                        age: at.map(|at| card::short_time(Some(now - at))),
                         line: inbox::line(sources[0].panel, row, None, None, now),
-                        quiet: !notices.contains(notice),
+                        quiet: !notices.contains(notice) || !notice.rings(),
                     });
                 }
                 let source = sources
@@ -798,7 +807,8 @@ impl PaddockWindow {
                     quiet: row.group != Group::Read && !rings,
                 })
             });
-            let count = ringing.iter().map(|(_, items)| items.len()).sum::<usize>() + notices.len();
+            let count = ringing.iter().map(|(_, items)| items.len()).sum::<usize>()
+                + notices.iter().filter(|notice| notice.rings()).count();
             (count, facts.collect())
         };
         let cap = |key: String| {
@@ -912,11 +922,21 @@ impl PaddockWindow {
                 facts.dot
             };
             let unread = row.group == Group::New && !facts.quiet;
-            let swarm = matches!(
-                row.notice.as_ref().map(|n| &n.repo),
-                Some(inbox::Target::Swarm(_))
-            );
-            let badge = self.agent_mark(facts.kind.as_deref(), dot, under, hovered, ui);
+            let target = row.notice.as_ref().map(|n| &n.repo);
+            let suggested = matches!(target, Some(inbox::Target::Suggestion { .. }));
+            let swarm = suggested || matches!(target, Some(inbox::Target::Swarm(_)));
+            let badge = match suggested {
+                true => div()
+                    .debug_selector(|| "inbox-suggestion".into())
+                    .when(facts.quiet, |hive| hive.opacity(0.62))
+                    .child(footer_icon::sized(
+                        Icon::Swarm,
+                        accent,
+                        ui.scale(BADGE_ICON + 2.0),
+                    ))
+                    .into_any_element(),
+                false => self.agent_mark(facts.kind.as_deref(), dot, under, hovered, ui),
+            };
             let first = div()
                 .flex()
                 .items_baseline()
@@ -1108,6 +1128,131 @@ impl PaddockWindow {
         }))
     }
 
+    /// What a controller set up, before it is opened (P5-277): what it is about, who suggested it,
+    /// who would take part and why.
+    fn suggestion_preview(&self, one: &Suggestion, ui: &UiFont, cx: &mut Context<Self>) -> Div {
+        let (text, dim) = (self.fg(|t| t.agents_text), self.fg(|t| t.agents_dim));
+        let (bright, accent) = (self.fg(|t| t.bright), self.fg(|t| t.agents_accent));
+        let on_accent = hsla(self.theme.bg(|t| t.agents_bg), 1.0);
+        let id = one.id.clone();
+        let open = cx.listener(move |this, _: &ClickEvent, window, cx| {
+            this.close_popup(window, cx);
+            this.open_suggestion(&id, window, cx)
+        });
+        let age = card::short_time(Some(now() - one.at));
+        let title = div()
+            .flex_1()
+            .min_w(px(0.0))
+            .child(
+                div()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .text_size(ui.px(14.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(bright)
+                    .child(one.name()),
+            )
+            .child(
+                div()
+                    .mt(ui.px(2.0))
+                    .text_size(ui.px(12.5))
+                    .text_color(dim)
+                    .child(format!("Suggested by {} · {age} ago", one.by.name)),
+            );
+        let button = div()
+            .id("inbox-look-over")
+            .debug_selector(|| "inbox-look-over".into())
+            .flex_shrink_0()
+            .h(ui.px(30.0))
+            .px(ui.px(13.0))
+            .flex()
+            .items_center()
+            .rounded(ui.px(9.0))
+            .bg(accent)
+            .text_color(on_accent)
+            .font_weight(FontWeight::SEMIBOLD)
+            .whitespace_nowrap()
+            .cursor_pointer()
+            .hover(|button| button.opacity(0.9))
+            .on_click(open)
+            .child("Look it over…");
+        let roster = one.asked.roster();
+        let members = roster.rows.iter().map(|row| {
+            let color = self.fg(card::brand(&row.kind).color);
+            let setup = [&row.choice.model, &row.choice.effort];
+            let setup: Vec<&str> = setup.into_iter().flatten().map(String::as_str).collect();
+            let setup = setup.join(" · ");
+            let who = match row.count {
+                1 => row.kind.clone(),
+                count => format!("{count} {}", row.kind),
+            };
+            div()
+                .flex()
+                .items_center()
+                .gap(ui.px(7.0))
+                .children(kind_icon::of(&row.kind).map(|icon| icon.render(ui.px(16.0), color)))
+                .child(
+                    div()
+                        .text_color(bright)
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(who),
+                )
+                .when(!setup.is_empty(), |member| {
+                    let words = div().text_size(ui.px(12.5)).text_color(dim);
+                    member.child(words.child(setup))
+                })
+        });
+        let members = div()
+            .flex()
+            .flex_wrap()
+            .gap_x(ui.px(16.0))
+            .gap_y(ui.px(4.0))
+            .children(members);
+        let about = div()
+            .id("inbox-why")
+            .min_h(px(0.0))
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap(ui.px(8.0))
+            .px(ui.px(14.0))
+            .py(ui.px(11.0))
+            .rounded(ui.px(12.0))
+            .bg(text.opacity(0.06))
+            .child(members)
+            .child(
+                div()
+                    .line_height(ui.px(20.0))
+                    .child(one.asked.why.trim().to_owned()),
+            );
+        div()
+            .min_h(px(0.0))
+            .flex()
+            .flex_col()
+            .gap(ui.px(11.0))
+            .px(ui.px(18.0))
+            .py(ui.px(16.0))
+            .text_color(text)
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .gap(ui.px(10.0))
+                    .child(title)
+                    .child(button),
+            )
+            .child(about)
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .text_size(ui.px(12.5))
+                    .text_color(dim)
+                    .child("Nothing starts until you press Start swarm."),
+            )
+    }
+
     /// The right side: the agent's icon and name, how it is and since when under the name, and
     /// `Open pane`; its last reply as Markdown, in line with the name, under a banner when it
     /// shows a prompt or is in error, and over what was just sent to it; then the reply box, or
@@ -1282,6 +1427,15 @@ impl PaddockWindow {
                         inbox::composer(None, false).err().unwrap_or_default(),
                     )));
             }
+            Showing::Notice(inbox::Notice {
+                repo: inbox::Target::Suggestion { ref id, .. },
+                ..
+            }) => {
+                return match self.suggested(id) {
+                    Some(one) => column.child(self.suggestion_preview(one, ui, cx)),
+                    None => column,
+                };
+            }
             Showing::Notice(notice) => {
                 let ink = if notice.needs { amber } else { accent };
                 let name = notice.title();
@@ -1296,6 +1450,7 @@ impl PaddockWindow {
                         }
                         (id.clone(), "Open swarm")
                     }
+                    inbox::Target::Suggestion { .. } => unreachable!("shown above"),
                 };
                 let show = cx.listener(move |this, _: &ClickEvent, window, cx| {
                     this.open_notice(notice.clone(), window, cx)

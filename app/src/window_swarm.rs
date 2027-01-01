@@ -14,9 +14,13 @@ use crate::{
     sidebar::SwarmRow,
     swarm::{self, Limits, Listed, Swarm, Talk, Tone},
     swarm_send_view::{self, How, Paper, SendSwarmEvent, SendSwarmView, Sent},
+    swarm_suggest::{self, State, Suggestions},
     swarm_view::{Facts, SwarmEvent, SwarmView, Trouble},
 };
 use std::{collections::BTreeSet, sync::atomic::AtomicBool};
+
+#[path = "window_swarm_suggest.rs"]
+mod suggest;
 
 /// How often it is looked whether one is to be read, while one is on show and while none is.
 const BEAT: Duration = Duration::from_millis(250);
@@ -70,10 +74,13 @@ pub(super) struct Swarms {
     /// The dialog that starts one, kept with what was typed in it: once it has started its swarm
     /// only to fade out.
     pub(super) dialog: Option<Entity<NewSwarmView>>,
-    /// The one opened from a card on the board last, kept apart from the menu's; and whether it is
-    /// the one that shows.
+    /// The one opened from a card on the board last, kept apart from the menu's.
     card_dialog: Option<Entity<NewSwarmView>>,
-    from_card: bool,
+    /// Those filled in by a controller, by the suggestion each stands for (P5-277).
+    suggested: HashMap<String, Entity<NewSwarmView>>,
+    /// The one of them all that shows, or showed last.
+    showing: Option<Entity<NewSwarmView>>,
+    suggestions: Suggestions,
     /// What Settings has for a new one (P5-267).
     pub(super) limits: Limits,
     /// The list of every swarm there was, as last opened: once closed only to fade out.
@@ -87,6 +94,7 @@ impl Swarms {
     pub(super) fn new(config: &Config) -> Swarms {
         Swarms {
             limits: Limits::of(config),
+            suggestions: Suggestions::load(swarm_suggest::kept_path()),
             ..Swarms::default()
         }
     }
@@ -812,7 +820,10 @@ impl PaddockWindow {
             }
             None => {
                 let (theme, sidebar) = (self.theme.clone(), self.local_sidebar().clone());
-                let panel = cx.new(|cx| SendSwarmView::new(paper, swarm, sidebar, at, theme, cx));
+                let by = self.swarms.suggestions.who_suggested(id);
+                let by = by.map(|by| by.name.clone());
+                let panel =
+                    cx.new(|cx| SendSwarmView::new(paper, swarm, by, sidebar, at, theme, cx));
                 let id = id.to_owned();
                 cx.subscribe_in(&panel, window, move |this, panel, event, window, cx| {
                     let open = this.swarms.send.as_ref() == Some(panel)
@@ -898,7 +909,8 @@ impl PaddockWindow {
             view.update(cx, |view, cx| view.restyle(theme, mono, cx));
         }
         let dialogs = [&self.swarms.dialog, &self.swarms.card_dialog];
-        for dialog in dialogs.into_iter().flatten() {
+        let dialogs = dialogs.into_iter().flatten();
+        for dialog in dialogs.chain(self.swarms.suggested.values()) {
             let (theme, mono) = (self.theme.clone(), mono_font(&self.template));
             dialog.update(cx, |dialog, cx| dialog.restyle(theme, mono, cx));
         }
@@ -921,7 +933,9 @@ impl PaddockWindow {
         let kept = self.swarms.dialog.clone();
         let dialog = match kept.filter(|dialog| !dialog.read(cx).started()) {
             Some(dialog) => {
-                if self.popup != Some(Popup::NewSwarm) || self.swarms.from_card {
+                if self.popup != Some(Popup::NewSwarm)
+                    || self.swarms.showing.as_ref() != Some(&dialog)
+                {
                     dialog.update(cx, |dialog, cx| dialog.reopen(cwd, limits, cx));
                 }
                 dialog
@@ -936,12 +950,12 @@ impl PaddockWindow {
                 dialog
             }
         };
-        self.swarms.from_card = false;
         self.show_swarm_dialog(&dialog, window, cx);
     }
 
     /// `Discuss in swarm` on a card: the dialog filled in for its task (P5-266), or as it was left
-    /// if it was on this card last. The menu's stays as it is.
+    /// if it was on this card last. The menu's stays as it is. One a controller set up for the task
+    /// takes the place of a dialog in which nothing was changed (P5-277).
     pub(super) fn discuss(
         &mut self,
         task: new_swarm_view::Task,
@@ -953,6 +967,12 @@ impl PaddockWindow {
             let dialog = dialog.read(cx);
             !dialog.started() && dialog.of_card(&task)
         });
+        let set_up = self.swarms.suggestions.for_task(&task.repo, &task.id);
+        if let Some(id) = set_up.map(|one| one.id.clone())
+            && !(kept.as_ref()).is_some_and(|dialog| dialog.read(cx).changed(cx))
+        {
+            return self.open_suggestion(&id, window, cx);
+        }
         let dialog = match kept {
             Some(dialog) => {
                 dialog.update(cx, |dialog, cx| {
@@ -971,7 +991,6 @@ impl PaddockWindow {
                 dialog
             }
         };
-        self.swarms.from_card = true;
         self.show_swarm_dialog(&dialog, window, cx);
     }
 
@@ -986,17 +1005,15 @@ impl PaddockWindow {
         self.chooser = Chooser::default();
         self.new_task = None;
         self.popup = Some(Popup::NewSwarm);
+        self.swarms.showing = Some(dialog.clone());
         let focus = dialog.read(cx).focus_handle(cx);
         window.focus(&focus, cx);
         cx.notify();
     }
 
-    /// The dialog that shows, or showed last: the menu's or a card's.
+    /// The dialog that shows, or showed last: the menu's, a card's or a suggestion's.
     pub(super) fn swarm_dialog(&self) -> Option<&Entity<NewSwarmView>> {
-        match self.swarms.from_card {
-            true => self.swarms.card_dialog.as_ref(),
-            false => self.swarms.dialog.as_ref(),
-        }
+        self.swarms.showing.as_ref()
     }
 
     /// `Past Swarms…`: every swarm there was, read now (P5-270).
@@ -1074,14 +1091,27 @@ impl PaddockWindow {
                 });
                 self.follow_swarms(window, cx);
                 self.read_again(id, window, cx);
+                let started = State::Started { swarm: id.clone() };
+                self.decide_suggestion(dialog, started, window, cx);
             }
-            NewSwarmEvent::Failed(why) if !open => {
+            NewSwarmEvent::Failed(why) => {
+                // Another may have come meanwhile.
+                self.suggestions_changed(window, cx);
+                if open {
+                    return;
+                }
                 let text = format!("The swarm did not start: {why}");
                 self.local_sidebar()
                     .clone()
                     .update(cx, |sidebar, cx| sidebar.note(text, true, cx));
             }
-            NewSwarmEvent::Failed(_) => {}
+            NewSwarmEvent::Decline => {
+                self.decide_suggestion(dialog, State::Declined, window, cx);
+                if open {
+                    self.close_popup(window, cx);
+                }
+            }
+            NewSwarmEvent::UseNewer => self.use_newer(dialog, window, cx),
             NewSwarmEvent::Close if open => self.close_popup(window, cx),
             NewSwarmEvent::Close => {}
         }
@@ -3580,5 +3610,365 @@ ls)"#,
         settle(cx, 1);
         assert!(there(cx, "swarm-board") && there(cx, "swarm-row-261231-1"));
         assert_eq!(cards(&root, cx), ["demo/main"]);
+    }
+
+    /// A real repository of tasks with its controller and another's, one that is none, and a ranch
+    /// that says what can be chosen.
+    fn suggesting(
+        cx: &mut gpui::TestAppContext,
+    ) -> (Entity<PaddockWindow>, &mut VisualTestContext) {
+        if !home("repo").exists() {
+            tasks("repo");
+            agents(&[
+                ("demo/dev", home("repo"), "idle", ""),
+                ("demo/main", home("repo"), "idle", "controller"),
+                ("demo/second", home("repo"), "idle", "controller"),
+            ]);
+            // Only a name to the other tests, and no worktree to git.
+            std::fs::remove_dir_all(home("repo/.git/worktrees/side")).unwrap();
+            runs("discussing", 1, json!({}));
+            lists(&[]);
+            chooses();
+            std::fs::copy(home("ls"), home("agents")).unwrap();
+        }
+        let (root, cx) = open(cx);
+        until(cx, "the controllers", |cx| {
+            root.read_with(cx, |root, cx| {
+                let seen = root.sidebar.read(cx).seen();
+                seen.iter().filter(|agent| agent.controller).count() == 2
+            })
+        });
+        (root, cx)
+    }
+
+    /// What `paddock ctl` answers `who` in the end.
+    fn ctl(
+        root: &Entity<PaddockWindow>,
+        who: (&str, &str),
+        operation: Value,
+        cx: &mut VisualTestContext,
+    ) -> Value {
+        use crate::control::{Caller, Message, Records};
+        static COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let count = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let request = format!("request-{count}");
+        let message = Message {
+            instance: String::new(),
+            request_id: Some(request.clone()),
+            caller: Caller {
+                name: Some(who.0.into()),
+                corral_instance: Some(who.1.into()),
+                ..Caller::default()
+            },
+            operation: serde_json::from_value(operation).unwrap(),
+        };
+        let mut value = root.update_in(cx, |root, window, cx| {
+            root.control(&message, &Records::default(), window, cx)
+        });
+        until(cx, "an answer", |cx| {
+            let updates = root.update_in(cx, |root, window, cx| root.control_tick(window, cx));
+            let own = updates.into_iter().find(|(to, _)| *to == request);
+            value = own.map_or_else(|| value.take(), |(_, own)| own);
+            value["state"] != "checking"
+        });
+        value
+    }
+
+    const MAIN: (&str, &str) = ("demo/main", "i");
+
+    /// What [`MAIN`] suggests on P9-1, changed by `with`.
+    fn suggestion(with: Value) -> Value {
+        let mut suggestion = json!({"topic": "P9-1 串页\n谁的网页？", "why": "要读两处代码。",
+            "task": "P9-1", "turns": 3, "minutes": 15,
+            "members": [{"kind": "claude", "model": "opus[1m]", "effort": "high"},
+                {"kind": "codex", "count": 2}, {"kind": "agy", "model": "a/slow"}],
+            "leader": {"effort": "medium"}});
+        for (key, value) in with.as_object().into_iter().flatten() {
+            suggestion[key] = value.clone();
+        }
+        suggestion
+    }
+
+    fn suggest(root: &Entity<PaddockWindow>, with: Value, cx: &mut VisualTestContext) -> String {
+        let operation = json!({"command": "suggest", "suggestion": suggestion(with)});
+        let value = ctl(root, MAIN, operation, cx);
+        assert_eq!(value["state"], "waiting", "{value}");
+        value["suggestion"].as_str().unwrap().to_owned()
+    }
+
+    /// What became of the suggestion `id`.
+    fn became(root: &Entity<PaddockWindow>, id: &str, cx: &mut VisualTestContext) -> Value {
+        let operation = json!({"command": "suggestion", "id": id});
+        let mut value = ctl(root, MAIN, operation, cx);
+        assert_eq!(value["suggestion"], id, "{value}");
+        json!([value["state"].take(), value["swarm"].take()])
+    }
+
+    /// The dialog opened from the only row of the bell that is not an agent's.
+    fn from_bell(root: &Entity<PaddockWindow>, cx: &mut VisualTestContext) {
+        root.update_in(cx, |root, window, cx| root.toggle_inbox(window, cx));
+        cx.run_until_parked();
+        click(cx, "inbox-suggestion");
+        assert_eq!(popup(root, cx), Some(Popup::NewSwarm));
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn a_suggestion_only_waits_in_the_bell(cx: &mut gpui::TestAppContext) {
+        if !at_home("a_suggestion_only_waits_in_the_bell") {
+            return;
+        }
+        let (root, cx) = suggesting(cx);
+        let focus = cx.update(|window, cx| window.focused(cx));
+        assert!(focus.is_some() && ringing(&root, cx).is_empty());
+        let id = suggest(&root, json!({}), cx);
+        assert_eq!(became(&root, &id, cx), json!(["waiting", null]));
+        assert_eq!(popup(&root, cx), None);
+        assert!(cx.update(|window, cx| window.focused(cx)) == focus);
+        assert_eq!(root.read_with(cx, |root, _| root.workspace.tabs.len()), 1);
+        let items = ringing(&root, cx);
+        assert_eq!(items.len(), 1);
+        assert!(items[0].needs());
+        assert_eq!(items[0].label, "Swarm · P9-1 串页");
+        assert_eq!(items[0].note, "main suggests 4 agents");
+
+        // With the user at something: taken all the same, and nothing of it is touched.
+        root.update_in(cx, |root, window, cx| root.new_swarm(window, cx));
+        cx.run_until_parked();
+        cx.simulate_input("Half a thought");
+        suggest(&root, json!({"task": "P9-2"}), cx);
+        cx.simulate_input(" more");
+        assert_eq!(asked(&root, cx).0, "Half a thought more");
+        assert_eq!(ringing(&root, cx).len(), 2);
+        assert!(!written("asked").contains("start"));
+        assert_eq!(written("started"), "");
+    }
+
+    #[gpui::test]
+    fn a_suggestion_starts_as_it_is_filled_in(cx: &mut gpui::TestAppContext) {
+        if !at_home("a_suggestion_starts_as_it_is_filled_in") {
+            return;
+        }
+        let (root, cx) = suggesting(cx);
+        let id = suggest(&root, json!({}), cx);
+        // While ranch cannot say what there is to choose only the kinds show; that passes.
+        std::fs::write(
+            home("no-kinds"),
+            r#"{"ok":false,"error":"x","message":"Later"}"#,
+        )
+        .unwrap();
+        from_bell(&root, cx);
+        until(cx, "only the kinds", |cx| there(cx, "new-swarm-limited"));
+        put_away(cx);
+        std::fs::remove_file(home("no-kinds")).unwrap();
+        from_bell(&root, cx);
+        until(cx, "all of it", |cx| !there(cx, "new-swarm-limited"));
+        let repo = home("repo").display().to_string();
+        assert_eq!(
+            asked(&root, cx),
+            ("P9-1 串页\n谁的网页？".into(), repo.clone())
+        );
+        assert!(there(cx, "new-swarm-suggested") && there(cx, "new-swarm-task"));
+        // Looked at, it is still there and rings no more.
+        assert!(ringing(&root, cx).is_empty());
+        put_away(cx);
+        assert_eq!(became(&root, &id, cx), json!(["waiting", null]));
+        from_bell(&root, cx);
+
+        // Not started the first time, it can be tried again.
+        std::fs::write(
+            home("no-start"),
+            r#"{"ok":false,"error":"x","message":"No room"}"#,
+        )
+        .unwrap();
+        click(cx, "new-swarm-start");
+        until(cx, "why", |cx| there(cx, "new-swarm-failure"));
+        assert_eq!(became(&root, &id, cx), json!(["waiting", null]));
+        assert_eq!(written("started"), "");
+        std::fs::remove_file(home("no-start")).unwrap();
+        over(json!({"conclusion": "By pane.", "cwd": repo}));
+        click(cx, "new-swarm-start");
+        until(cx, "started", |_| !written("started").is_empty());
+        assert_eq!(written("topic"), "P9-1 串页\n谁的网页？");
+        let roster: Value = serde_json::from_str(&written("roster")).unwrap();
+        let asked_for = suggestion(json!({}));
+        assert_eq!(
+            roster,
+            json!({"members": asked_for["members"], "leader": asked_for["leader"]})
+        );
+        let args = written("started");
+        let end = format!(" --cwd {repo} --turns 3 --minutes 15 --task P9-1\n");
+        assert!(args.ends_with(&end), "{args}");
+        until(cx, "known", |cx| {
+            became(&root, &id, cx) == json!(["started", ID])
+        });
+
+        // What it came to goes to who suggested it, though the repository has two controllers.
+        until(cx, "over", |cx| there(cx, "swarm-send-to"));
+        faded(cx);
+        click(cx, "swarm-send-to");
+        until(cx, "picked", |cx| there(cx, "swarm-to-on-demo/main"));
+        assert_eq!(written("sent"), "");
+    }
+
+    #[gpui::test]
+    fn what_the_user_changed_stays_when_the_controller_suggests_again(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        if !at_home("what_the_user_changed_stays_when_the_controller_suggests_again") {
+            return;
+        }
+        let (root, cx) = suggesting(cx);
+        let first = suggest(&root, json!({}), cx);
+        from_bell(&root, cx);
+        cx.simulate_keystrokes("cmd-down");
+        cx.simulate_input(" Mine.");
+        let mine = "P9-1 串页\n谁的网页？ Mine.";
+        assert!(!there(cx, "new-swarm-newer"));
+        let second = suggest(&root, json!({"topic": "P9-1 again", "turns": 5}), cx);
+        assert_eq!(became(&root, &first, cx), json!(["replaced", null]));
+        assert_eq!(asked(&root, cx).0, mine);
+        assert!(there(cx, "new-swarm-newer"));
+        // Closed and opened again it is still so; only one is in the bell.
+        put_away(cx);
+        from_bell(&root, cx);
+        assert_eq!(asked(&root, cx).0, mine);
+        click(cx, "new-swarm-use-newer");
+        assert_eq!(asked(&root, cx).0, "P9-1 again");
+        assert!(!there(cx, "new-swarm-newer"));
+        assert_eq!(became(&root, &second, cx), json!(["waiting", null]));
+
+        // Nor is what was typed on the task's card.
+        put_away(cx);
+        click_not_needed(&root, cx);
+        let repo = home("repo").canonicalize().unwrap();
+        board(&root, &repo, cx);
+        discuss("kanban-card-P9-1-a.md", cx);
+        assert_eq!(asked(&root, cx).0, TOPIC);
+        cx.simulate_keystrokes("cmd-down");
+        cx.simulate_input(" More.");
+        put_away(cx);
+        let third = suggest(&root, json!({"topic": "P9-1 third"}), cx);
+        discuss("kanban-card-P9-1-a.md", cx);
+        assert_eq!(asked(&root, cx).0, format!("{TOPIC} More."));
+        click(cx, "new-swarm-use-newer");
+        assert_eq!(asked(&root, cx).0, "P9-1 third");
+        put_away(cx);
+        // The card has it from now on, as the bell does.
+        discuss("kanban-card-P9-1-a.md", cx);
+        assert_eq!(asked(&root, cx).0, "P9-1 third");
+        assert_eq!(became(&root, &third, cx), json!(["waiting", null]));
+    }
+
+    /// `Not needed` in the only suggestion's dialog.
+    fn click_not_needed(root: &Entity<PaddockWindow>, cx: &mut VisualTestContext) {
+        from_bell(root, cx);
+        click(cx, "new-swarm-decline");
+        until(cx, "faded out", |cx| {
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+            !there(cx, "new-swarm")
+        });
+    }
+
+    #[gpui::test]
+    fn what_cannot_be_suggested_is_refused_and_not_kept(cx: &mut gpui::TestAppContext) {
+        if !at_home("what_cannot_be_suggested_is_refused_and_not_kept") {
+            return;
+        }
+        let (root, cx) = suggesting(cx);
+        let suggests = |with: Value| json!({"command": "suggest", "suggestion": suggestion(with)});
+        for who in [
+            ("demo/dev", "i"),
+            ("demo/main", "another"),
+            ("demo/gone", "i"),
+        ] {
+            let value = ctl(&root, who, suggests(json!({})), cx);
+            assert_eq!(value["error"]["code"], "not_allowed", "{who:?}: {value}");
+        }
+        let kinds = |members: Value| json!({"members": members});
+        for (with, why) in [
+            (json!({"topic": " "}), "topic is empty"),
+            (json!({"why": ""}), "why is empty"),
+            (json!({"cwd": "/not/there"}), "/not/there"),
+            (json!({"turns": 13}), "turns is 13, not from 1 to 12"),
+            (json!({"minutes": 4}), "minutes is 4, not from 5 to 60"),
+            (
+                kinds(json!([{"kind": "claude"}])),
+                "1 agents, not from 2 to 5",
+            ),
+            (
+                kinds(json!([{"kind": "claude"}, {"kind": "codex", "count": 5}])),
+                "6 agents",
+            ),
+            (
+                kinds(json!([{"kind": "claude"}, {"kind": "nobody"}])),
+                "no kind nobody",
+            ),
+            (
+                kinds(json!([{"kind": "claude", "effort": "max"}, {"kind": "codex"}])),
+                "effort max",
+            ),
+            (
+                kinds(json!([{"kind": "claude"}, {"kind": "agy", "effort": "low"}])),
+                "agy has no effort to choose",
+            ),
+        ] {
+            let value = ctl(&root, MAIN, suggests(with.clone()), cx);
+            assert_eq!(
+                value["error"]["code"], "invalid_suggestion",
+                "{with}: {value}"
+            );
+            let said = value["error"]["message"].as_str().unwrap();
+            assert!(said.contains(why), "{with}: {said}");
+        }
+        // Nor what it does not know, or is left without what it has to have.
+        for wrong in [
+            json!({"topic": "a", "why": "b", "start": true}),
+            json!({"topic": "a"}),
+            json!({"topic": "a", "why": "b", "members": [{"kind": "claude", "role": "x"}]}),
+        ] {
+            assert!(serde_json::from_value::<crate::swarm_suggest::Asked>(wrong).is_err());
+        }
+        assert!(ringing(&root, cx).is_empty());
+        assert!(!home(SUGGESTIONS).exists());
+
+        // Ranch not answering stands in nobody's way.
+        std::fs::write(
+            home("no-kinds"),
+            r#"{"ok":false,"error":"x","message":"Later"}"#,
+        )
+        .unwrap();
+        suggest(&root, json!({}), cx);
+    }
+
+    const SUGGESTIONS: &str = "state/paddock/swarm-suggestions.json";
+
+    #[gpui::test]
+    fn suggestions_outlive_paddock_until_they_are_decided(cx: &mut gpui::TestAppContext) {
+        if !at_home("suggestions_outlive_paddock_until_they_are_decided") {
+            return;
+        }
+        let (first, vcx) = suggesting(cx);
+        let id = suggest(&first, json!({}), vcx);
+        let (second, vcx) = suggesting(cx);
+        assert_eq!(ringing(&second, vcx).len(), 1);
+        assert_eq!(became(&second, &id, vcx), json!(["waiting", null]));
+        click_not_needed(&second, vcx);
+        assert!(ringing(&second, vcx).is_empty());
+        assert_eq!(became(&second, &id, vcx), json!(["declined", null]));
+        let (third, vcx) = suggesting(cx);
+        assert!(ringing(&third, vcx).is_empty());
+        third.update_in(vcx, |root, window, cx| root.toggle_inbox(window, cx));
+        vcx.run_until_parked();
+        assert!(there(vcx, "inbox") && !there(vcx, "inbox-suggestion"));
+        assert_eq!(became(&third, &id, vcx), json!(["declined", null]));
+        assert_eq!(written("started"), "");
+        // One that cannot be read holds nothing up.
+        std::fs::write(home(SUGGESTIONS), "{").unwrap();
+        let (fourth, vcx) = suggesting(cx);
+        assert!(ringing(&fourth, vcx).is_empty());
+        suggest(&fourth, json!({}), vcx);
+        assert_eq!(ringing(&fourth, vcx).len(), 1);
     }
 }

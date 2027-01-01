@@ -275,6 +275,64 @@ impl Offer {
             .collect()
     }
 
+    /// Why `roster` could not be set up here: an effort that is not offered, and as far as ranch
+    /// said what can take part, a kind, an effort or a number it does not take. None when nothing
+    /// is known against it (P5-277).
+    pub fn refuses(&self, roster: &Roster) -> Option<String> {
+        let rows = roster.rows.iter();
+        let setups = rows.map(|row| (row.kind.as_str(), &row.choice));
+        let setups: Vec<_> = setups.chain([("claude", &roster.leader)]).collect();
+        let mut efforts = setups.iter().filter_map(|(_, c)| c.effort.as_deref());
+        if let Some(effort) = efforts.find(|effort| LEFT_OUT.contains(effort)) {
+            return Some(format!("effort {effort} cannot be chosen for a swarm"));
+        }
+        if !self.known() {
+            return None;
+        }
+        let (least, most) = self.range();
+        let count = roster.count();
+        if !(least..=most).contains(&count) {
+            return Some(format!("{count} agents, not from {least} to {most}"));
+        }
+        setups.into_iter().find_map(|(kind, choice)| {
+            if self.kind(kind).is_none() {
+                let kinds = self.free(&[]).join(", ");
+                return Some(format!("ranch has no kind {kind}; it has {kinds}"));
+            }
+            let (model, effort) = (choice.model.as_deref(), choice.effort.as_deref()?);
+            let efforts = self.efforts(kind, model);
+            let whose = model.unwrap_or(kind);
+            match efforts.is_empty() {
+                _ if efforts.contains(&effort) => None,
+                true => Some(format!("{whose} has no effort to choose, not {effort}")),
+                false => Some(format!(
+                    "{whose} has no effort {effort}; it has {}",
+                    efforts.join(", ")
+                )),
+            }
+        })
+    }
+
+    /// What was chosen in `roster` elsewhere and cannot be seen here goes back to the default, so
+    /// that what starts is what shows (P5-277).
+    pub fn fit(&self, roster: &mut Roster) {
+        match &self.kinds {
+            None => {}
+            Some(Ok(_)) => {
+                for row in &mut roster.rows {
+                    self.settle(&row.kind, &mut row.choice);
+                }
+                self.settle("claude", &mut roster.leader);
+            }
+            Some(Err(_)) => {
+                for row in &mut roster.rows {
+                    (row.choice, row.count) = (Choice::default(), 1);
+                }
+                roster.leader = Choice::default();
+            }
+        }
+    }
+
     /// Another model for `choice`, of `kind`: its effort goes back to the default when this model
     /// does not take it.
     pub fn set_model(&self, kind: &str, choice: &mut Choice, model: Option<String>) {

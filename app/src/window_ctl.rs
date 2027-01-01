@@ -24,7 +24,7 @@ pub(super) struct Ctl {
     /// Agent shell handoffs wait for a fresh public listing, then recheck the caller.
     shells: Vec<ShellHandoff>,
     /// Results changed since the transport last asked.
-    updates: Vec<(String, Value)>,
+    pub(super) updates: Vec<(String, Value)>,
 }
 
 struct ShellHandoff {
@@ -116,6 +116,14 @@ impl PaddockWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Value {
+        // Neither gets in the user's way, whatever they are at (P5-277).
+        match &message.operation {
+            Operation::Suggest { suggestion } => {
+                return self.suggest(message, suggestion, window, cx);
+            }
+            Operation::Suggestion { id } => return self.suggestion(id),
+            _ => {}
+        }
         let facts = self.pane_facts(cx);
         let listed = self.listed(cx);
         let model = Model {
