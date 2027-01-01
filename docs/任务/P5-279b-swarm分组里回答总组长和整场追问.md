@@ -1,22 +1,28 @@
 # 任务：swarm 分组里回答总组长的问题，追问整场
 
-2027-01-01，paddock/main 写。从 P5-279 拆出来的后半，和 ranch 的 R97b 对应。交给谁、几档，派之前补。
+2027-01-01，paddock/main 交给 paddock/dev-p5-279b（Claude Code，高：opus[1m] / xhigh）。从 P5-279 拆出来的后半，和 ranch 的 R97b 对应。
+路由：高 / 交叉审查不要 / 影响面：改行为（路由：重（置信 0.61）、拿不准（核心规则 0.71）、拿不准（看得见 0.02）；主控定不要：问答的规则都在 ranch，那边已审过，这件只是显示和转发；用户定过派出的活由主控直接审）
+你是被委派的 agent：照本文件做，不要再开别的 agent。
 类型：功能变更
 依据：用户 2027-01-01：“组长之间怎么沟通，组长们和大leader怎么沟通。大leader和主控又怎么沟通。这个要讨论清楚”。规则见 P5-279 的「规则」，用户已看过；拆成 R97、R97b 两件后，用户：“你们俩商量好就可以各干各的了”
 依赖：P5-279
 提示：围绕已确认的使用目标完成变更，优先沿用现有机制。
 
-需要 ranch：是，R97b（用户 2027-01-01 已让它开工）。ranch 先做、装好，再派这件。派之前照 ranch `docs/CONTRACT.md` 再对一遍格式。
+需要 ranch：是，R97b（`49da0c0`）。派之前照 ranch `docs/CONTRACT.md` 对过格式。
 
 ## 先读
 - `docs/设计稿/P5-279-swarm分组/swarm.html`（甲）的“总组长有问题”和“总结论”两个时刻，和同目录 `README.md`。
-- ranch 仓库 `docs/CONTRACT.md`「分组讨论」里 R97b 的部分（只读）。
+- `/Users/firegnu/Developer/personal_projs/ranch/docs/CONTRACT.md` 的「分组讨论（R97）」和「总组长提问、回答和整场追问（R97b）」两节（只读）。
 - `docs/DESIGN.md` §13 的 P5-279、P5-271（追问）、P5-269（铃铛）、P5-277（主控的建议）。
+
+## 在哪里干活
+- worktree：`/Users/firegnu/Developer/personal_projs/paddock-worktrees/p5-279b-swarm-questions`，分支 `p5-279b-swarm-questions`（已从 main 建好）。
+- 编译目录：命令前加 `CARGO_TARGET_DIR=$HOME/Developer/personal_projs/paddock-worktrees/.target/p5-279b-swarm-questions`。
 
 ## 做成什么
 1. **总组长问用户**（`questions` 里 `to` 是 `null`、`state` 是 `waiting`）：`All` 和 `Leads` 的右边出现问题、答案框和还剩多久，标题写 `The head lead has a question for you.`，左侧栏那行、标签圆点、看板卡片都变黄。铃铛提醒一次，点开就到这个问题。答完或过了时间，提醒自己消失。
 2. **总组长问主控**（`to` 是名字）：写明在等谁，不变黄、不响铃，因为主控会答，要拿主意的由它转给用户。用户想答也能答，用同一个框。
-3. **没赶上**（`expired`）：写明它没等、接着谈了，答案框留着，还能补答；总组长开始改定以后收起来。ranch 说答过了或来不及了，照它说的写，用户写的字不丢。
+3. **没赶上**（`expired`）：写明它没等、接着谈了，答案框留着，还能补答；总组长开始改定以后收起来。追问整场时又能补答上次没答的，同样到改定为止（ranch 装好前来信补的）。ranch 说答过了或来不及了，照它说的写，用户写的字不丢。
 4. **某一组被叫回去再谈**（`waiting_for` 是 `g2`）：组长会的桌子中间写 `Waiting for Group 2`，那一组的小桌子重新亮起来，照追问的样子走；没谈成时写上一份结论还在，不标成整组失败。
 5. **追问整场**：总结论出来后、解散前，`All` 的留言板下面是现在的 `Ask a follow-up…`，旧结论怎么留、`First`／`Latest` 怎么翻、铃铛怎么再提醒一次，全照 P5-271。某一组和组长会的页里没有追问框。没开过组长会的场没有追问框。
 6. **总组长在组长会之前没了**：整场有 `head` 时，还没开会的那张桌子上总组长的座位照它的实际情况画（红圈、黄圈），鼠标停上去写原因，点它打开它的窗口。
