@@ -25,7 +25,7 @@ struct Round<'a> {
     seats: Vec<Seat<'a>>,
     size: Small,
     name: &'a str,
-    stage: &'a str,
+    stage: String,
     /// How much of its time is gone, and the tone of how it stands.
     gone: f32,
     says: (String, Tone),
@@ -56,9 +56,12 @@ impl SwarmView {
                 seats: Self::seats_of(swarm, group),
                 size: of.group,
                 name: group.name(),
-                stage: group.stage(),
+                stage: swarm.stage_of(group),
                 gone: group.gone(swarm.minutes, self.facts.now),
-                says: group.says(),
+                says: match self.kept(group) {
+                    true => ("Earlier conclusion stands".into(), Tone::Good),
+                    false => swarm.says_of(group),
+                },
                 lacks: group.lacks(),
                 there: true,
                 wide: of.cell,
@@ -111,12 +114,24 @@ impl SwarmView {
                         "waiting" if !group.live() && !swarm.closed() => "Done",
                         _ => word,
                     };
-                    let why = member.problem.as_deref().filter(|why| !why.is_empty());
-                    let why = why.map_or(String::new(), |why| format!("\n{why}"));
-                    format!("{}: {word}{why}", member.name())
+                    Self::tip(member, word)
                 },
             })
             .collect()
+    }
+
+    fn tip(member: &Member, word: &str) -> String {
+        let why = member.problem.as_deref().filter(|why| !why.is_empty());
+        let why = why.map_or(String::new(), |why| format!("\n{why}"));
+        format!("{}: {word}{why}", member.name())
+    }
+
+    /// Whether `group` was sent back to what it came to and came to nothing new: only its own
+    /// board tells.
+    fn kept(&self, group: &Group) -> bool {
+        let own = self.facts.parts.get(group.part());
+        let own = own.and_then(|own| own.swarm.as_ref());
+        !group.live() && own.is_some_and(|own| own.fruitless())
     }
 
     /// The leads' table: in dashes until they meet, with those of the groups still in it.
@@ -134,7 +149,7 @@ impl SwarmView {
             seats: Vec::new(),
             size: of.leads,
             name: "Leads",
-            stage: "Not yet",
+            stage: "Not yet".into(),
             gone: 0.0,
             says: (swarm.meets_when(), Tone::Plain),
             lacks: None,
@@ -151,9 +166,9 @@ impl SwarmView {
                 let minutes = own.map_or(swarm_groups::MEETING, |own| own.minutes);
                 Round {
                     seats: Self::seats_of(swarm, meeting),
-                    stage: meeting.stage(),
+                    stage: swarm.stage_of(meeting),
                     gone: meeting.gone(minutes, self.facts.now),
-                    says: meeting.says(),
+                    says: swarm.says_of(meeting),
                     lacks: meeting.lacks(),
                     there: true,
                     ..base
@@ -168,12 +183,18 @@ impl SwarmView {
                     opens: None,
                     tip: swarm::name(id).to_owned(),
                 };
+                let mut head = empty(swarm_groups::HEAD);
+                // The one who is there already shows when something is wrong with them.
+                if let Some(member) = swarm.head_apart() {
+                    head.tone = swarm.tone(member);
+                    head.empty = !matches!(head.tone, Tone::Wait | Tone::Bad);
+                    head.opens = Self::opens(swarm, member).then(|| member.agent.clone());
+                    head.tip = Self::tip(member, swarm.word(member));
+                }
                 let groups = swarm.groups().iter().filter(|group| !group.fruitless());
-                let seats = [swarm_groups::HEAD]
-                    .into_iter()
-                    .chain(groups.map(Group::part));
+                let groups = groups.map(|group| empty(group.part()));
                 Round {
-                    seats: seats.map(empty).collect(),
+                    seats: [head].into_iter().chain(groups).collect(),
                     ..base
                 }
             }
@@ -229,8 +250,9 @@ impl SwarmView {
                     div()
                         .text_size(ui.px(11.5))
                         .line_height(ui.px(15.0))
+                        .text_center()
                         .text_color(ink.dim)
-                        .child(round.stage.to_owned()),
+                        .child(round.stage),
                 )
             });
         let (words, tone) = round.says;

@@ -1,7 +1,9 @@
 //! A swarm split into groups in the pictures (P5-279): the made-up discussion of the mockup
 //! `docs/设计稿/P5-279-swarm分组` as `ranch swarm` gives it, in `home/swarm/split` for [`SPLIT`]. What is
 //! said goes to the board it is said on, `stop` ends one group or the whole; and a swarm started in
-//! the dialog with more than ten goes through the stages by itself.
+//! the dialog with more than ten goes through the stages by itself. The head lead asks (P5-279b): an
+//! `answer` is taken once and joins the leads' board, and `ask` sends one that is done through a
+//! follow-up.
 use super::{ID, LEAD, doing, head, kind};
 use anyhow::Result;
 use serde_json::{Value, json};
@@ -22,6 +24,42 @@ pub enum Stage {
     Failed,
     Meeting,
     Done,
+    /// The head lead is out of it before the leads meet, or waits for the user.
+    Headless,
+    HeadStuck,
+    /// The head lead asked the user, or the controller; and went on without an answer.
+    AsksYou,
+    AsksMain,
+    Missed,
+    /// The second group was sent back to it, and came to nothing new.
+    Again,
+    Stood,
+    /// A follow-up of it all, and its conclusion.
+    Followed,
+    Answered,
+}
+
+impl Stage {
+    fn met(self) -> bool {
+        let before = [
+            Stage::Opening,
+            Stage::Untold,
+            Stage::Talk,
+            Stage::Failed,
+            Stage::Headless,
+            Stage::HeadStuck,
+        ];
+        !before.contains(&self)
+    }
+
+    fn over(self) -> bool {
+        matches!(self, Stage::Done | Stage::Answered)
+    }
+
+    /// In or after a follow-up of it all.
+    fn followed(self) -> bool {
+        matches!(self, Stage::Followed | Stage::Answered)
+    }
 }
 
 /// The stages of one started in the dialog, and how many seconds in each comes. It is one of eleven:
@@ -87,6 +125,48 @@ const CONCLUSION: &str = "## 答案
 ## 关键留言
 g2 #6、g1 #2、#4";
 
+/// What the head lead asks of the user, of the controller and of the second group.
+const ASKS: &str = "几家同时写的时候，用户能不能接受先等几分钟定接口？还是要一开始就都动起来？";
+const ASKS_MAIN: &str = "上周那两件并行的活，返工花了多久？板上没人查得到。";
+const SENT_BACK: &str = "请再核对 #6 那件事：返工是因为接口没定，还是因为两家改了同一个文件？";
+const SAID_AGAIN: [(&str, &str); 2] = [
+    (
+        "claude",
+        "翻了那次的两个提交：文件不重叠，是两边的参数对不上。还是接口没定。",
+    ),
+    (
+        "codex",
+        "同意。补一条：对不上的只有两个参数，先写下来几分钟就够。",
+    ),
+];
+/// A follow-up of it all: the question and what was said on it, and what it came to.
+const ASKED: &str = "只有两家写的时候，还要先定接口吗？";
+const FOLLOWED: [(&str, &str); 3] = [
+    ("用户", ASKED),
+    (
+        LEAD,
+        "只谈两家写的情形，别的不再谈。@g2 你们的依据是 g2 #6，那次就是两家，先说。",
+    ),
+    (
+        "g2",
+        "那次正是两家。两家也会撞，只是要定的少：会一起改的那几处写下来就行。",
+    ),
+];
+const SECOND: &str = "## 答案
+问的是只有两家写时还要不要先定接口。要，和上一份比只改了一处：两家写时只写下会一起改的那几处，不用单开一轮。
+
+- 两家之间当面说定，写在板上就算数。
+- 别的照上一份：一块只归一个人，写的人不验自己的。
+
+## 怎么验证的
+翻了上周那次的两个提交，没有重新跑。
+
+## 没谈拢的
+没有。
+
+## 关键留言
+g2 #6";
+
 fn came_to(at: usize) -> String {
     format!(
         "## 答案\n{}\n\n## 怎么验证的\n各家读了最近两件并行任务的提交记录，没有跑代码。\n\n\
@@ -133,11 +213,14 @@ struct Group {
     /// How much of its time is gone.
     gone: f64,
     said: usize,
+    /// Sent back to it: how much was said since, and why that ended.
+    again: Option<(usize, Option<&'static str>)>,
 }
 
 impl Group {
+    /// It has a conclusion, which stands when it is at it again.
     fn done(&self) -> bool {
-        self.phase == "ended" && self.reason == Some("done")
+        self.again.is_some() || self.phase == "ended" && self.reason == Some("done")
     }
 }
 
@@ -157,11 +240,11 @@ fn group(stage: Stage, at: usize, size: usize) -> Group {
             states[1] = "needs_you";
             ("discussing", 0.41, 8)
         }
-        Stage::Talk if at == 2 => {
+        Stage::Talk | Stage::Headless | Stage::HeadStuck if at == 2 => {
             states[0] = "thinking";
             ("reviewing", 0.62, 8)
         }
-        Stage::Talk => {
+        Stage::Talk | Stage::Headless | Stage::HeadStuck => {
             states[(at * 2 + 1) % size] = "thinking";
             ("discussing", 0.34, 6 + at % 3)
         }
@@ -174,10 +257,20 @@ fn group(stage: Stage, at: usize, size: usize) -> Group {
             states[size] = "thinking";
             ("concluding", 0.7, 9)
         }
+        Stage::Again if at == 1 => {
+            states[1] = "thinking";
+            reason = Some("done");
+            ("discussing", 0.2, 9 + at)
+        }
         _ => {
             reason = Some("done");
             ("ended", 0.55, 9 + at)
         }
+    };
+    let again = match stage {
+        Stage::Again if at == 1 => Some((2, None)),
+        Stage::Stood if at == 1 => Some((3, Some("timeout"))),
+        _ => None,
     };
     Group {
         phase,
@@ -185,13 +278,59 @@ fn group(stage: Stage, at: usize, size: usize) -> Group {
         states,
         gone,
         said,
+        again,
     }
+}
+
+/// The leads' board in `stage`, with so many groups: who, as what, and what they said.
+fn leads_said(stage: Stage, groups: usize) -> Vec<(String, &'static str, String)> {
+    if !stage.met() {
+        return Vec::new();
+    }
+    let said = |(from, text): (&str, &str)| {
+        let from = if from == LEAD { "总组长" } else { from };
+        (from.to_owned(), role(from), text.to_owned())
+    };
+    let came = (0..groups).map(|at| (format!("g{}", at + 1), "conclusion", came_to(at)));
+    let mut all: Vec<_> = came.chain(LEADS.map(said)).collect();
+    match stage {
+        Stage::AsksYou | Stage::Missed => all.push(said((LEAD, ASKS))),
+        Stage::AsksMain => all.push(said((LEAD, ASKS_MAIN))),
+        Stage::Again | Stage::Stood => all.push(said((
+            LEAD,
+            &format!("@g2 {}", SENT_BACK.replace("#6", "g2 #6")),
+        ))),
+        _ => {}
+    }
+    if stage == Stage::Stood {
+        let none = "g2 没谈成，结论仍是上一份".to_owned();
+        all.push(("g2".into(), "conclusion", none));
+    }
+    if stage.over() || stage.followed() {
+        all.push(said(("g1", "同意初稿，g1 #2 引得对。")));
+    }
+    if stage.followed() {
+        all.extend(FOLLOWED.map(said));
+    }
+    if stage == Stage::Answered {
+        all.push(said(("g1", "同意，两家时少定几处就够。")));
+    }
+    all
 }
 
 /// `part` as it is once it was stopped, or closed.
 fn turned(mut part: Value, closed: bool) -> Value {
     if part["phase"] != "ended" {
-        part["end_reason"] = json!("stopped");
+        let rounds = part["rounds"].as_array_mut();
+        let again = rounds
+            .filter(|all| all.len() > 1)
+            .and_then(|all| all.last_mut());
+        // A conclusion from before stands.
+        let reason = if again.is_some() { "done" } else { "stopped" };
+        if let Some(round) = again {
+            round["end_reason"] = json!("stopped");
+        }
+        part["end_reason"] = json!(reason);
     }
     part["phase"] = json!(if closed { "closed" } else { "ended" });
     part["postman"] = json!("exited");
@@ -258,6 +397,12 @@ fn write_stage(
         json!([{"round": 1, "question": null, "first_n": 1, "end_reason": reason,
             "conclusion": conclusion}])
     };
+    // With the one after it, which the message `n` asked for.
+    let second = |first: Value, question: &str, n: usize, reason, conclusion: Option<&str>| {
+        let next = json!({"round": 2, "question": question, "first_n": n, "end_reason": reason,
+            "conclusion": conclusion});
+        json!({"round": 2, "rounds": [first[0], next]})
+    };
     // What the script puts the number of messages in for, and the messages after.
     let counted = |value: &Value| value.to_string().replace("\"LAST\"", "LAST");
     for (at, ids) in split.iter().enumerate() {
@@ -283,9 +428,13 @@ fn write_stage(
             |value, _| counted(&value),
             &row,
         )?;
-        let more = json!({"draft": conclusion, "conclusion": conclusion,
-            "rounds": rounds(of.reason, conclusion.as_deref())});
-        let own = with(with(whole.clone(), own), more);
+        let first = rounds(of.reason, conclusion.as_deref());
+        let more = json!({"draft": conclusion, "conclusion": conclusion, "rounds": first});
+        let mut own = with(with(whole.clone(), own), more);
+        if let Some((_, reason)) = of.again {
+            own = with(own, second(first, SENT_BACK, of.said + 1, reason, None));
+            own["draft"] = Value::Null;
+        }
         put(
             dir,
             &format!("{part}.head"),
@@ -307,6 +456,11 @@ fn write_stage(
             let text = text.replace("THIRD", &ids[2]).replace("FIRST", &ids[0]);
             say(&part, nth, from, role(from), &text)?;
         }
+        let again = [("总组长", SENT_BACK)].into_iter().chain(SAID_AGAIN);
+        let count = of.again.map_or(0, |(said, _)| said);
+        for (nth, (from, text)) in again.take(count).enumerate() {
+            say(&part, 50 + nth, from, role(from), text)?;
+        }
         for value in &members {
             let (tool, ago) = doing(value["kind"].as_str().unwrap_or_default());
             let (state, ago) = match value["state"].as_str() {
@@ -327,81 +481,110 @@ fn write_stage(
     }
 
     // Opened with the others, and idle until the leads meet.
-    let chair = member("top", "总组长", "leader", true, "waiting");
+    let state = match stage {
+        Stage::Headless => "failed",
+        Stage::HeadStuck => "needs_you",
+        _ => "waiting",
+    };
+    let mut chair = member("top", "总组长", "leader", true, state);
+    if stage == Stage::Headless {
+        chair["problem"] = json!("接口报错：额度用完");
+    }
     agents.push(
         json!({"ok": true, "name": chair["agent"], "kind": "claude", "instance": "i",
         "cwd": cwd, "state": "idle", "started": now, "turn_started": now - 60.0,
         "state_started": now - 60.0, "last_output": now,
         "labels": {"swarm": ID, "group": "top"}}),
     );
-    let met = matches!(stage, Stage::Meeting | Stage::Done);
-    if met {
-        let over = stage == Stage::Done;
+    let over = stage.over();
+    let conclusion = match stage {
+        Stage::Answered => Some(SECOND),
+        Stage::Done | Stage::Followed => Some(CONCLUSION),
+        _ => None,
+    };
+    let reason = conclusion.map(|_| "done");
+    let first = rounds(reason, conclusion.map(|_| CONCLUSION));
+    let all = match stage.followed() {
+        true => {
+            let n = leads_said(Stage::Done, split.len()).len() + 1;
+            let (reason, own) = (over.then_some("done"), over.then_some(SECOND));
+            second(first, ASKED, n, reason, own)
+        }
+        false => json!({"rounds": first}),
+    };
+    if stage.met() {
         let mut members = Vec::new();
         for at in 0..split.len() {
             let part = format!("g{}", at + 1);
-            let state = match at == 1 && !over {
-                true => "thinking",
-                false => "waiting",
+            let state = match (stage, at) {
+                (Stage::Meeting, 1) => "thinking",
+                (Stage::Missed | Stage::Stood | Stage::Followed, 0) => "thinking",
+                _ => "waiting",
             };
             members.push(member(&part, &part, "leader", false, state));
         }
         members.push(chair.clone());
-        let conclusion = over.then_some(CONCLUSION);
         let elapsed = if over { 640.0 } else { 270.0 };
         let own = json!({"id": format!("{ID}/top"), "phase": if over { "ended" } else { "discussing" },
-            "end_reason": over.then_some("done"), "minutes": 15, "turns": 3,
+            "end_reason": reason, "minutes": 15, "turns": 3,
             "postman": if over { "exited" } else { "running" }, "started_at": now - elapsed,
             "round_started_at": now - elapsed, "ended_at": over.then_some(now), "elapsed": elapsed,
             "last_n": "LAST", "members": members});
-        let row = with(own.clone(), json!({"has_conclusion": over}));
+        let row = with(own.clone(), json!({"has_conclusion": conclusion.is_some()}));
         put(dir, "top.row", |value, _| counted(&value), &row)?;
-        let more = json!({"draft": conclusion, "conclusion": conclusion,
-            "rounds": rounds(over.then_some("done"), conclusion)});
-        let own = with(with(whole.clone(), own), more);
+        let draft = conclusion.filter(|_| over);
+        let more = json!({"draft": draft, "conclusion": conclusion});
+        let own = with(with(with(whole.clone(), own), more), all.clone());
         put(
             dir,
             "top.head",
             |value, _| head(&value).replace("\"LAST\"", "LAST"),
             &own,
         )?;
-        if !matches!(before, Some(Stage::Meeting)) {
-            for at in 0..split.len() {
-                say(
-                    "top",
-                    at,
-                    &format!("g{}", at + 1),
-                    "conclusion",
-                    &came_to(at),
-                )?;
-            }
-            for (nth, (from, text)) in LEADS.into_iter().enumerate() {
-                let from = if from == LEAD { "总组长" } else { from };
-                say("top", split.len() + nth, from, role(from), text)?;
-            }
-        }
-        if over {
-            say("top", 90, "g1", "member", "同意初稿，g1 #2 引得对。")?;
+        let spoke = before.map_or(0, |before| leads_said(before, split.len()).len());
+        let said = leads_said(stage, split.len()).into_iter().enumerate();
+        for (nth, (from, role, text)) in said.skip(spoke) {
+            say("top", nth, &from, role, &text)?;
         }
     }
 
     let (phase, elapsed) = match stage {
         Stage::Opening | Stage::Untold => ("groups", 6.0),
-        Stage::Talk | Stage::Failed => ("groups", 430.0),
-        Stage::Meeting => ("meeting", 1100.0),
-        Stage::Done => ("ended", 1500.0),
+        _ if !stage.met() => ("groups", 430.0),
+        _ if over => ("ended", 1500.0),
+        _ => ("meeting", 1100.0),
     };
-    let over = stage == Stage::Done;
-    let own = json!({"phase": phase, "end_reason": over.then_some("done"),
+    let asks = |text: &str, to: Option<&str>, state: &str, left: f64| {
+        let one = json!({"n": 1, "text": text, "to": to, "state": state,
+            "asked_at": now + left - 300.0, "expires_at": now + left, "answer": null,
+            "answered_by": null, "answered_at": null});
+        fs::write(dir.join("q-1"), one.to_string())
+    };
+    let waits = match stage {
+        Stage::AsksYou => {
+            asks(ASKS, None, "waiting", 250.0)?;
+            Some("question")
+        }
+        Stage::AsksMain => {
+            asks(ASKS_MAIN, Some("paddock/main"), "waiting", 190.0)?;
+            Some("question")
+        }
+        Stage::Missed => {
+            asks(ASKS, None, "expired", -40.0)?;
+            None
+        }
+        Stage::Again => Some("g2"),
+        _ => None,
+    };
+    let own = json!({"phase": phase, "end_reason": reason, "head": chair, "waiting_for": waits,
         "postman": if over { "exited" } else { "running" }, "elapsed": elapsed,
         "started_at": now - elapsed, "round_started_at": now - elapsed,
-        "conclusion": over.then_some(CONCLUSION),
-        "rounds": rounds(over.then_some("done"), over.then_some(CONCLUSION))});
+        "conclusion": conclusion});
     let open = |value: Value, _| {
         let value = value.to_string();
         value.strip_suffix('}').unwrap_or(&value).to_owned()
     };
-    put(dir, "whole", open, &with(whole, own))?;
+    put(dir, "whole", open, &with(with(whole, own), all))?;
     Ok(agents)
 }
 
@@ -421,6 +604,19 @@ pub fn write(stage: Stage, count: usize, dir: &Path, cwd: &Path, now: f64) -> Re
     let split = deal(count, &KINDS);
     let agents = write_stage(stage, None, &dir.join("split/0"), cwd, &split, now)?;
     write_agents(dir, &agents)?;
+    if stage == Stage::Done {
+        // What a follow-up turns it to.
+        let mut before = stage;
+        for (at, (stage, from)) in [(Stage::Followed, 0.0), (Stage::Answered, 8.0)]
+            .into_iter()
+            .enumerate()
+        {
+            let own = dir.join("split/next").join((at + 1).to_string());
+            write_stage(stage, Some(before), &own, cwd, &split, now)?;
+            fs::write(own.join("from"), from.to_string())?;
+            before = stage;
+        }
+    }
     fs::write(dir.join("split/on"), "")?;
     fs::write(dir.join("open"), "")?;
     if stage == Stage::Untold {
@@ -489,9 +685,18 @@ whole() {
         part g$g row
         comma=,
     done
+    printf '],"questions":['
+    [ -f "$now/q-1" ] && /bin/cat "$now/q-1"
     printf '],"meeting":'
     if [ -f "$now/top.row" ]; then part top row; else printf null; fi
     echo '}'
+}
+# Puts `$2` on the board `$1`, from the user.
+post() {
+    said=$(printf '%s' "$2" | /usr/bin/sed 's/\\/\\\\/g; s/"/\\"/g' | /usr/bin/awk 'NR > 1 { printf "\\n" } { printf "%s", $0 }')
+    /bin/mkdir -p "$split/board/$1"
+    n=$(($(count "$1") + 1))
+    printf '{"n":%s,"from":"用户","role":"user","at":%s,"text":"%s"}' "$n" "$(/bin/date +%s)" "$said" > "$split/board/$1/m-$n"
 }
 # Which part is meant: `261231-1/g2`.
 of=${2#*/}
@@ -558,15 +763,36 @@ if [ -f "$split/on" ] && [ ! -f "$dir/untold" ]; then
         # To the whole: every group, and the leads once they meet.
         parts=${of:-g1 g2 g3 g4 g5 g6}
         [ -z "$of" ] && [ -f "$now/top.row" ] && parts=top
-        said=$(printf '%s' "$3" | /usr/bin/sed 's/\\/\\\\/g; s/"/\\"/g' | /usr/bin/awk 'NR > 1 { printf "\\n" } { printf "%s", $0 }')
         for g in $parts; do
             [ -f "$now/$g.row" ] || continue
             /usr/bin/grep -q '"phase":"ended"' "$now/$g.row" && continue
-            /bin/mkdir -p "$split/board/$g"
-            n=$(($(count "$g") + 1))
-            printf '{"n":%s,"from":"用户","role":"user","at":%s,"text":"%s"}' "$n" "$(/bin/date +%s)" "$said" > "$split/board/$g/m-$n"
+            post "$g" "$3"
         done
         echo '{"ok":true}'
+        exit ;;
+    answer)
+        turn
+        if ! /usr/bin/grep -q '"state":"\(waiting\|expired\)"' "$now/q-$3"; then
+            echo '{"ok":false,"error":"denied","message":"这一问已经答过了"}'
+            exit 4
+        fi
+        post top "$4"
+        /usr/bin/sed 's/"state":"[a-z]*"/"state":"answered"/; s/"answered_by":null/"answered_by":"用户"/' "$now/q-$3" > "$now/new"
+        /bin/mv "$now/new" "$now/q-$3"
+        /usr/bin/sed 's/"waiting_for":"question"/"waiting_for":null/' "$now/whole" > "$now/new"
+        /bin/mv "$now/new" "$now/whole"
+        echo '{"ok":true,"id":"261231-1"}'
+        exit ;;
+    ask)
+        if [ ! -d "$split/next" ]; then
+            echo '{"ok":false,"error":"denied","message":"现在不能追问"}'
+            exit 4
+        fi
+        /bin/mv "$split/next/"* "$split/"
+        /bin/rmdir "$split/next"
+        /bin/date +%s > "$split/began"
+        turn
+        whole
         exit ;;
     stop)
         turn

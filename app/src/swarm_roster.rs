@@ -140,6 +140,9 @@ pub struct Kinds {
     pub max: usize,
     #[serde(default)]
     pub grouped_max: Option<usize>,
+    /// Whether the head lead can ask a controller, named with `--advisor` (P5-279b).
+    #[serde(default)]
+    pub advisor: bool,
     pub kinds: Vec<Kind>,
 }
 
@@ -234,6 +237,11 @@ impl Offer {
             Some(Ok(kinds)) => kinds.grouped_max.is_some() && count > kinds.max,
             _ => false,
         }
+    }
+
+    /// Whether ranch is to be told whom the head lead of so many can ask.
+    pub fn takes_advisor(&self, count: usize) -> bool {
+        self.splits(count) && matches!(&self.kinds, Some(Ok(kinds)) if kinds.advisor)
     }
 
     /// The kinds of which another line can be added to `rows`: with an older ranch, those not in

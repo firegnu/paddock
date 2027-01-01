@@ -5,13 +5,14 @@
 //!
 //! One split into groups (P5-279) has a small table for each of them on its page, after the mockup
 //! `docs/设计稿/P5-279-swarm分组/swarm.html` (its 甲), and for each part a page like any other
-//! swarm's, which is a [`SwarmView`] too: [`SwarmView::show_part`] turns to it.
+//! swarm's, which is a [`SwarmView`] too: [`SwarmView::show_part`] turns to it. What its head lead
+//! asks is answered in `swarm_asked.rs` (P5-279b).
 use crate::{
     activity,
     chat_text::{self, Drawn, Selection, Spot},
     chat_view, markdown, menu, past_swarms_view,
     swarm::{self, Doing, Mark, Message, Refusal, Scope, Sheet, Swarm, Tone},
-    swarm_groups::{self, TOP},
+    swarm_groups::{self, TOP, Waits},
     swarm_send_view::{How, Sent},
     text_input::{self, Changed, TextInput},
     theme::Theme,
@@ -29,8 +30,12 @@ use std::{
     time::Duration,
 };
 
+#[path = "swarm_asked.rs"]
+mod asked;
 #[path = "swarm_draw.rs"]
 mod draw;
+
+use asked::{Answer, AskedView};
 
 gpui::actions!(
     paddock,
@@ -108,6 +113,8 @@ pub struct Facts {
     /// group's last message, for those who mean one by it (P5-279).
     pub parts: BTreeMap<String, Part>,
     pub lasts: Vec<usize>,
+    /// For the leads' page, all of the swarm: what their meeting waits for is told of there.
+    pub whole: Option<Rc<Swarm>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -117,6 +124,8 @@ pub enum SwarmEvent {
     Tell(String),
     /// A follow-up, now that there is a conclusion (P5-271).
     Ask(String),
+    /// The answer to the head lead's question of this number (P5-279b).
+    Answer(usize, String),
     Stop,
     Close,
     /// Choose an agent to send what it came to.
@@ -186,6 +195,11 @@ pub struct SwarmView {
     refused: Option<String>,
     /// Whether that was a follow-up's question.
     question: bool,
+    /// What the head lead asks; the leads' page has that of the whole.
+    asked: Entity<AskedView>,
+    /// The keyboard was in one of its boxes that is done with: it stays out of the board's box
+    /// for a while, for the rest of an answer would be said to all there.
+    resting: Option<Subscription>,
     names: Option<Names>,
     asking: Option<Ending>,
     /// Whether it is being stopped, and why the last time it was not.
@@ -237,12 +251,15 @@ impl EventEmitter<SwarmEvent> for SwarmView {}
 impl EventEmitter<Cited> for SwarmView {}
 
 impl Focusable for SwarmView {
-    /// The box, or while nothing can be said the page itself.
+    /// The box, or an answer begun before; while nothing can be said the page itself.
     fn focus_handle(&self, cx: &gpui::App) -> FocusHandle {
         if let Some(part) = self.part_shown() {
             return part.read(cx).focus_handle(cx);
         }
-        match self.typing(cx) {
+        if let Some(held) = self.asked.read(cx).held(cx) {
+            return held;
+        }
+        match self.typing(cx) && self.resting.is_none() {
             true => self.input.read(cx).focus_handle(cx),
             false => self.focus.clone(),
         }
@@ -274,6 +291,12 @@ impl SwarmView {
             this.refused = None;
             cx.notify();
         });
+        let asked = cx.new(|_| AskedView::new(theme.clone()));
+        cx.observe(&asked, |_, _, cx| cx.notify()).detach();
+        cx.subscribe(&asked, |_, _, Answer(n, text), cx| {
+            cx.emit(SwarmEvent::Answer(*n, text.clone()));
+        })
+        .detach();
         SwarmView {
             id,
             theme,
@@ -285,6 +308,8 @@ impl SwarmView {
             sending: None,
             refused: None,
             question: false,
+            asked,
+            resting: None,
             names: None,
             asking: None,
             stopping: false,
@@ -326,6 +351,29 @@ impl SwarmView {
         &self.input
     }
 
+    /// Where the head lead's question `n` is answered.
+    #[cfg(test)]
+    pub fn answer(&self, n: usize, cx: &gpui::App) -> Option<Entity<TextInput>> {
+        self.asked.read(cx).input(n).cloned()
+    }
+
+    /// Whether the head lead's questions are on the page it is turned to.
+    pub fn shows_questions(&self) -> bool {
+        self.part().is_none_or(|part| part == TOP)
+    }
+
+    /// Puts the keyboard where the question that waits for the user is answered, if there is one.
+    pub fn answer_first(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(first) = self.asked.read(cx).first(cx) {
+            window.focus(&first, cx);
+        }
+    }
+
+    /// What became of the answer to the question `n`.
+    pub fn answered(&mut self, n: usize, result: Result<(), String>, cx: &mut Context<Self>) {
+        (self.asked).update(cx, |asked, cx| asked.answered(n, result, cx));
+    }
+
     /// The numbers of the messages on the board.
     pub fn numbers(&self) -> Vec<usize> {
         self.messages().iter().map(|message| message.n).collect()
@@ -341,6 +389,8 @@ impl SwarmView {
         let input = self.input.read(cx).focus_handle(cx);
         self.focus.contains_focused(window, cx)
             || input.is_focused(window)
+            // The leads' page has it only for the whole.
+            || self.facts.whole.is_none() && self.asked.read(cx).focused(window, cx)
             || (self.parts.values()).any(|part| part.read(cx).focused(window, cx))
     }
 
@@ -373,8 +423,12 @@ impl SwarmView {
         let (id, theme, mono) = (self.id.clone(), self.theme.clone(), self.mono.clone());
         let view = cx.new(|cx| SwarmView::new(format!("{id}/{part}"), theme, mono, cx));
         let (facts, room) = (self.part_facts(&part), self.room.get());
+        let asked = (part == TOP).then(|| self.asked.clone());
         view.update(cx, |view, cx| {
             view.room.set(room);
+            if let Some(asked) = asked {
+                view.asked = asked;
+            }
             view.tell(facts, cx);
         });
         let of = part.clone();
@@ -407,6 +461,7 @@ impl SwarmView {
                 TOP => self.facts.lasts.clone(),
                 _ => Vec::new(),
             },
+            whole: self.facts.swarm.clone().filter(|_| part == TOP),
             ..Facts::default()
         }
     }
@@ -431,7 +486,7 @@ impl SwarmView {
                 part: Some(part.into()),
                 short: swarm_groups::number(part).map_or(name.clone(), |n| n.to_string()),
                 name,
-                tone: group.says().1,
+                tone: swarm.says_of(group).1,
                 on: on == Some(part),
                 off: false,
             }
@@ -441,7 +496,7 @@ impl SwarmView {
             part: Some(TOP.into()),
             name: "Leads".into(),
             short: "Leads".into(),
-            tone: meeting.map_or(Tone::Plain, |meeting| meeting.says().1),
+            tone: meeting.map_or(Tone::Plain, |meeting| swarm.says_of(meeting).1),
             on: on == Some(TOP),
             off: meeting.is_none(),
         };
@@ -486,6 +541,11 @@ impl SwarmView {
             (true, Some(_)) => self.facts.parts.get(TOP)?.swarm.as_ref(),
             (true, None) => None,
         }
+    }
+
+    /// What the leads wait for, on the page of the whole and on theirs.
+    fn waits(&self) -> Option<Waits<'_>> {
+        self.facts.whole.as_deref().or(self.swarm())?.waits()
     }
 
     /// What the names and the numbers mean in `message` of the board, or in the conclusion.
@@ -544,6 +604,8 @@ impl SwarmView {
         let colors = colors(&self.theme);
         self.input
             .update(cx, |field, cx| field.set_colors(colors, cx));
+        let theme = self.theme.clone();
+        (self.asked).update(cx, |asked, cx| asked.restyle(theme, cx));
         for part in self.parts.values() {
             let (theme, mono) = (self.theme.clone(), self.mono.clone());
             part.update(cx, |part, cx| part.restyle(theme, mono, cx));
@@ -599,6 +661,10 @@ impl SwarmView {
             self.waits = waits;
         }
         self.lay_out();
+        if let Some(swarm) = self.facts.swarm.clone().filter(|swarm| swarm.grouped()) {
+            let now = self.facts.now;
+            (self.asked).update(cx, |asked, cx| asked.tell(&swarm, now, cx));
+        }
         for (part, view) in &self.parts {
             let facts = self.part_facts(part);
             view.update(cx, |view, cx| view.tell(facts, cx));
@@ -755,6 +821,8 @@ impl SwarmView {
             Some(Page::Paper) if paper.is_none() => Page::Table,
             Some(page) => page,
             None if paper.is_some_and(|swarm| !swarm.live()) => Page::Paper,
+            // Where it is answered, when there is not room for both.
+            None if matches!(self.waits(), Some(Waits::User(_))) => Page::Board,
             None => Page::Table,
         }
     }
@@ -833,7 +901,8 @@ impl SwarmView {
     /// The `@` the cursor is after with part of a name or nothing, and those it can be.
     fn named(&self, cx: &gpui::App) -> Option<(usize, Vec<&swarm::Member>)> {
         let input = self.input.read(cx);
-        if !self.typing(cx) || input.selected() || input.composing() {
+        let answering = self.asked.read(cx).held(cx).is_some();
+        if answering || !self.typing(cx) || input.selected() || input.composing() {
             return None;
         }
         let before = input.text().get(..input.cursor())?;
