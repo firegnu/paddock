@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="zh"><meta charset="utf-8"><title>P5-275 swarm 开场名单 样稿</title>
+<!-- Icons follow Lucide (ISC) as in app/assets/icons; kind marks are simplified from app/assets/kinds; the hive is drawn here. -->
+<style>
+*{box-sizing:border-box}
+body{margin:0;font:14px/1.5 -apple-system,"SF Pro Text","PingFang SC",sans-serif;-webkit-font-smoothing:antialiased;background:var(--top);color:var(--text)}
+body{--top:#070c0c;--page:#0d1616;--card:#141e1d;--ctl:#1d2826;--float:#13201f;--field:#0c1514;--bright:#eef4f2;--text:#cbd8d4;--dim:#8ea29c;--faint:#6d817b;--line:#ffffff14;--line2:#ffffff24;--acc:#7fd4bf;--on:#0b1716;--work:#86aef5;--left:#b9c9c4;--used:#ffffff1f;--seat:#2a3634;--claude:#e8835f;--codex:#5fc7ae;--agy:#6aa6f2;--canter:#a7cf80;--pi:#e9eeec;--omp:#f08a4b;color-scheme:dark}
+body.light{--top:#dbe0dd;--page:#f3f7f5;--card:#fdfefd;--ctl:#eef3f1;--float:#fff;--field:#f3f7f5;--bright:#16211e;--text:#3b4945;--dim:#5f716b;--faint:#7c8d87;--line:#0000001a;--line2:#0000002e;--acc:#1f7f6b;--on:#fff;--work:#2f66c4;--left:#4f625c;--used:#0000001f;--seat:#e3ece8;--claude:#c4633f;--codex:#1f8a72;--agy:#2c6fbd;--canter:#5d8a30;--pi:#26312e;--omp:#c2611f;color-scheme:light}
+button,textarea{font:inherit;color:inherit;background:none;border:0;padding:0}button{cursor:pointer;text-align:left}
+button:focus-visible{outline:2px solid var(--acc);outline-offset:2px}button[disabled]{opacity:.35;cursor:default}
+svg{display:block;flex:none}.g{flex:1}.row{display:flex;align-items:center;gap:8px}.dim{color:var(--dim)}.faint{color:var(--faint)}.num{font-variant-numeric:tabular-nums}
+main{max-width:1320px;margin:0 auto;padding:24px 24px 60px}
+h1{font-size:22px;color:var(--bright);margin:0 0 4px}h2.s{font-size:17px;color:var(--bright);margin:38px 0 4px}main>p{margin:0 0 14px;color:var(--dim);max-width:860px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,600px);gap:26px 40px;align-items:start}
+.cap{margin:0 0 10px;min-height:66px}.cap b{color:var(--bright);font-size:15px}.cap i{font-style:normal;color:var(--acc);font-weight:600;margin-left:8px}.cap span{display:block;color:var(--dim)}
+/* the dialog, as it is now */
+.dlg{width:600px;background:var(--float);border:1px solid var(--line2);border-radius:18px;padding:20px 24px 18px;box-shadow:0 20px 50px #0007;display:grid;gap:16px;position:relative}
+.light .dlg{box-shadow:0 20px 50px #0003}
+.dlg h3{margin:0;font-size:18px;color:var(--bright);font-weight:600}.lb{display:block;font-size:12.5px;line-height:17px;color:var(--dim);margin-bottom:6px}
+.dlg textarea{width:100%;height:104px;background:var(--field);border:1px solid var(--line2);border-radius:12px;padding:10px 13px;font-size:14.5px;line-height:23px;resize:none;outline:0;color:var(--bright);display:block}.dlg textarea:focus{border-color:var(--acc)}
+.ib{width:28px;height:28px;border-radius:7px;display:grid;place-items:center;color:var(--dim)}.ib:hover{background:var(--line)}
+.who{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}.who span{display:flex;align-items:center;gap:9px;padding:10px 12px;border-radius:12px;border:1px solid var(--line2);color:var(--dim);font-weight:500}.who .on{border-color:var(--acc);color:var(--bright);background:color-mix(in srgb,var(--acc) 11%,transparent)}
+.dir{display:flex;align-items:center;gap:9px;background:var(--field);border:1px solid var(--line2);border-radius:12px;padding:9px 12px;color:var(--bright)}
+.foot{display:flex;align-items:center;gap:16px}.foot p{margin:0;flex:1;font-size:12.5px;line-height:18px;color:var(--dim)}
+.pri{height:32px;padding:0 14px;border-radius:9px;background:var(--acc);color:var(--on);font-weight:600;white-space:nowrap}
+/* new: the stepper is Settings' own */
+.st{display:inline-flex;align-items:center;height:32px;border-radius:8px;background:var(--ctl);border:1px solid var(--line);flex:none}
+.st button{width:30px;height:30px;display:grid;place-items:center;color:var(--dim)}.st button:not([disabled]):hover{color:var(--bright)}
+.st output{min-width:52px;text-align:center;color:var(--bright);font-variant-numeric:tabular-nums}.st output small{font-size:inherit;color:var(--faint);margin-left:4px}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:8px}.two>div{display:flex;align-items:center;gap:8px;border:1px solid var(--line2);border-radius:12px;padding:5px 6px 5px 12px;color:var(--text)}.two .st{border-color:transparent}
+.pre{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}.pre button{border:1px solid var(--line2);border-radius:12px;padding:8px 12px;color:var(--dim)}.pre button b{display:block;color:inherit;font-weight:500}.pre button small{font-size:12.5px;color:var(--faint)}.pre .on{border-color:var(--acc);background:color-mix(in srgb,var(--acc) 11%,transparent);color:var(--bright)}.pre .on small{color:var(--dim)}
+.ln{color:var(--bright);border-bottom:1px dashed var(--faint);line-height:16px}.ln:hover{border-color:var(--acc);color:var(--acc)}
+.pop{position:absolute;left:24px;bottom:80px;background:var(--float);border:1px solid var(--line2);border-radius:12px;box-shadow:0 12px 34px #0009;padding:8px 8px 8px 14px;display:grid;gap:4px;width:270px}.pop div{display:flex;align-items:center}
+/* new */
+.cap{min-height:88px}.dlg{gap:15px}
+.rows{border:1px solid var(--line2);border-radius:12px;background:var(--field)}
+.r{display:grid;grid-template-columns:106px minmax(0,1fr) 94px 96px 24px;align-items:center;gap:6px;padding:4px 6px 4px 12px;min-height:40px}.r+.r{border-top:1px solid var(--line)}
+.nm{display:flex;align-items:center;gap:9px;color:var(--bright);font-weight:500;white-space:nowrap}
+.pk{position:relative;min-width:0}.pk>button{width:100%;height:30px;padding:0 8px;border-radius:8px;display:flex;align-items:center;gap:6px;color:var(--bright)}.pk>button span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.pk>button svg{color:var(--faint)}.pk>button:hover,.pk>.open{background:var(--line)}.pk .def{color:var(--dim)}.pk .no{padding:0 8px;color:var(--faint)}
+.r .st{height:28px}.r .st button{width:28px;height:28px}.r .st output{min-width:34px}
+.rm{width:24px;height:24px;border-radius:6px;display:grid;place-items:center;color:var(--faint)}.rm:hover{background:var(--line);color:var(--bright)}
+.addr{position:relative;border-top:1px solid var(--line);padding:5px 8px}.addr>button{display:flex;align-items:center;gap:8px;height:30px;padding:0 8px 0 5px;border-radius:8px;color:var(--dim)}.addr>button:not([disabled]):hover{background:var(--line);color:var(--bright)}
+.lead{margin-top:8px}.lead .r{min-height:42px}.lead small{font-size:12.5px;color:var(--faint);font-weight:400}
+.menu{position:absolute;z-index:5;top:34px;left:0;min-width:190px;max-height:262px;overflow:auto;background:var(--float);border:1px solid var(--line2);border-radius:12px;box-shadow:0 14px 36px #0009;padding:5px}.light .menu{box-shadow:0 14px 36px #0003}.menu button{display:flex;align-items:center;gap:9px;width:100%;padding:6px 9px;border-radius:7px;color:var(--text);white-space:nowrap}.menu button:not([disabled]):hover{background:var(--line);color:var(--bright)}.menu .on{color:var(--acc)}.menu hr{border:0;border-top:1px solid var(--line);margin:5px 4px}.menu input{width:100%;font:inherit;color:var(--bright);background:var(--field);border:1px solid var(--line2);border-radius:8px;padding:6px 9px;outline:0;margin-bottom:4px}.menu input:focus{border-color:var(--acc)}.addr .menu{top:auto;bottom:38px;left:8px}
+.six{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}.six>div{border:1px solid var(--line2);border-radius:12px;padding:5px 6px 6px 11px;color:var(--dim);display:grid;align-content:start}.six>.on{border-color:var(--acc);background:color-mix(in srgb,var(--acc) 9%,transparent)}.six .top{display:flex;align-items:center;height:30px}.six .nm{flex:1;color:inherit}.six .on .nm{color:var(--bright)}.six .st{height:28px;border-color:transparent;background:none}.six .st button{width:24px}.six .st output{min-width:20px}
+.cf{position:relative;margin-left:-6px}.cf>button{display:flex;gap:6px;width:100%;padding:3px 6px;border-radius:7px;font-size:12.5px;color:var(--dim)}.cf>button:hover,.cf>.open{background:var(--line);color:var(--bright)}.cf>button span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.cf .add{color:var(--faint)}
+.card{width:290px;max-height:none;padding:10px 12px;display:grid;gap:6px;overflow:visible;top:26px}.card .f{display:grid;grid-template-columns:70px 1fr;align-items:center}.card .f>span{color:var(--dim);font-size:12.5px}.six>div:nth-child(3n) .card{left:auto;right:0}
+.sum{display:flex;align-items:center;gap:12px;border:1px solid var(--line2);border-radius:12px;background:var(--field);padding:10px 10px 10px 12px}.sum .who2{flex:1;display:flex;flex-wrap:wrap;gap:4px 14px}.sum .who2 span{display:flex;align-items:center;gap:7px;color:var(--bright);font-weight:500}.sum .who2 small{font-size:12.5px;font-weight:400;color:var(--dim)}.chg{padding:5px 10px;border-radius:8px;background:var(--ctl);color:var(--text);white-space:nowrap}.chg:hover{color:var(--bright)}
+.why{display:flex;gap:10px;border-radius:12px;padding:9px 12px;background:color-mix(in srgb,var(--acc) 9%,transparent);font-size:12.5px;line-height:18px}.why b{color:var(--bright);font-weight:600}
+.pri[disabled]{opacity:.35}.try{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 18px;align-items:center}.try button,#theme{padding:6px 12px;border-radius:8px;background:var(--ctl);color:var(--text)}.try .on{color:var(--acc)}
+pre{font:12px/1.5 "SF Mono",Menlo,monospace;color:var(--dim);margin:12px 0 0 4px;white-space:pre-wrap}
+.seat{display:flex;gap:26px;flex-wrap:wrap}.tip{width:250px;background:var(--float);border:1px solid var(--line2);border-radius:14px;padding:12px 14px;display:grid;gap:3px}.tip .row{color:var(--bright);font-weight:600}.tip p{margin:0;color:var(--dim);font-size:13px}.tip .red{color:#ec8075}.light .tip .red{color:#b43d31}
+</style>
+<body><main>
+<div class="row"><h1>P5-275 开场名单：种类、模型、强度、几个</h1><span class="g"></span><button id="theme">看浅色</button></div>
+<p>三种摆法，都能点，三个窗口用同一份名单，改一个另外两个跟着变。最下面是真正交给 ranch 的内容。除了名单，窗口别的地方和现在一样。</p>
+<div class="try" id="try"></div>
+<div class="grid" id="opts"></div>
+<h2 class="s">开场以后，在圆桌上点开某一个</h2>
+<p>看得到它用的模型和强度。模型名写错时，要等它开口才知道，所以出错的那一个把模型名写出来。</p>
+<div class="seat" id="seat"></div>
+</main>
+<script>
+const T='fill="currentColor" fill-opacity=".16"',L=(d,s=16)=>`<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
+const I={x:'<path d="M18 6 6 18M6 6l12 12"/>',plus:'<path d="M5 12h14M12 5v14"/>',minus:'<path d="M5 12h14"/>',down:'<path d="m6 9 6 6 6-6"/>',folder:`<path ${T} d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.7-.9L9.6 3.9A2 2 0 0 0 7.9 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>`,hive:`<path ${T} d="M8 2.8l4 2.3v4.6l-4 2.3-4-2.3V5.1z"/><path ${T} d="M16 2.8l4 2.3v4.6l-4 2.3-4-2.3V5.1z"/><path ${T} d="M12 9.7l4 2.3v4.6l-4 2.3-4-2.3V12z" transform="translate(0 2.3)"/>`};
+const K={pi:'<path fill="currentColor" d="M12 8H8V4H0V0H12V8ZM16 16H12V8H16V16ZM4 16H0V4H4V8H8V12H4V16Z" transform="translate(1.6 1.6) scale(.8)"/>',omp:'<g fill="currentColor"><rect x="1" y="1.8" width="14" height="2" rx=".4"/><rect x="3.2" y="3.8" width="2" height="10.4" rx=".4"/><rect x="10" y="3.8" width="2" height="7" rx=".4"/><rect x="9.3" y="9" width="3.4" height="2.8" rx=".5"/></g>',claude:'<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M8 1.75V14.25M2.59 4.88L13.41 11.12M2.59 11.12L13.41 4.88"/></g>',codex:'<g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="1.3" y="1.3" width="13.4" height="13.4" rx="3.6"/><path d="M4.9 5.4L7.4 8L4.9 10.6M8.9 10.6H11.3"/></g>',agy:'<g fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 9L8 4.5L12.5 9M4 13.25H12"/></g>',canter:'<path fill="none" stroke="currentColor" stroke-width="3" d="M12.6 4.1H7.6a3.9 3.9 0 0 0 0 7.8h5" transform="rotate(-14 8 8)"/>'};
+const kind=(k,s=18)=>`<svg width="${s}" height="${s}" viewBox="0 0 16 16" style="color:var(--${k})">${K[k]}</svg>`;
+const ALL=['claude','codex','agy','canter','pi','omp'],MOST=10;
+const NM={claude:['opus[1m]','fable','opus','sonnet','haiku'],codex:['gpt-6.1-sol','gpt-6-astra','gpt-6-sol','gpt-6-luna'],agy:['gemini-4-neon-high','gemini-4-neon-low'],canter:[],pi:['deepseek/deepseek-flash','deepseek/deepseek-pro','openai/gpt-6-sol'],omp:['deepseek/deepseek-flash','openai/gpt-6-sol']};
+const E5=['low','medium','high','xhigh'],EF={claude:E5,codex:E5,agy:null,canter:null,pi:['off','minimal',...E5],omp:['off','minimal',...E5]};
+const row=(k,n=1,m='',e='')=>({k,n,m,e});
+const SC={'默认':[[row('claude'),row('codex'),row('agy')]],'两个 Opus 加一个 Sonnet':[[row('claude',2,'opus[1m]','high'),row('claude',1,'sonnet'),row('codex')],{m:'opus[1m]',e:'high'}],'六种都来，10 个':[[row('claude',2,'opus[1m]','high'),row('claude',1,'sonnet'),row('codex',2,'gpt-6-astra','high'),row('agy',1,'gemini-4-neon-high'),row('canter'),row('pi',2,'deepseek/deepseek-flash'),row('omp')]],'只剩 1 个':[[row('claude')]],'ranch 太旧':[[row('claude'),row('codex'),row('agy')],null,1]};
+let R,LD,old=false,scene='默认',open=null,wide=false,typing=false;
+const set=s=>{scene=s;const[r,l,o]=SC[s];R=r.map(x=>({...x}));LD={m:'',e:'',...(l||{})};old=!!o;open=null};set('默认');
+const sum=()=>R.reduce((n,r)=>n+r.n,0),kinds=()=>old?ALL.slice(0,4):ALL,most=()=>old?4:MOST;
+const at=i=>i==='L'?LD:R[i],kk=i=>i==='L'?'claude':R[i].k,is=(o,i,f)=>open===[o,i,f].join();
+const label=x=>[x.m,x.e].filter(Boolean).join(' · ')||'Default';
+function menu(o,i,f){const x=at(i),k=kk(i),list=f==='m'?NM[k]:EF[k];
+ const b=(v,t)=>`<button class="${x[f]===v?'on':''}" data-v="${i},${f},${v}">${t}</button>`;
+ return`<div class="menu">${f==='m'?`<input aria-label="Model" placeholder="${list.length?'Find or type a model':'Type a model'}" data-in="${i}">`:''}${b('','Default')}${list.length?'<hr>':''}${list.map(v=>b(v,v)).join('')}</div>`}
+const pick=(o,i,f)=>{const x=at(i),k=kk(i);if(f==='e'&&!EF[k])return`<div class="pk"><div class="no" title="${k} has no effort to choose">–</div></div>`;const t=f==='m'?'Default model':'Default';
+ return`<div class="pk"><button class="${is(o,i,f)?'open':''}" data-o="${o},${i},${f}" aria-label="${f==='m'?'Model':'Effort'}"><span class="${x[f]?'':'def'}">${x[f]||t}</span>${L(I.down,13)}</button>${is(o,i,f)?menu(o,i,f):''}</div>`};
+const st=(o,i)=>`<span class="st"><button aria-label="Fewer" data-n="${i},-1" ${R[i].n>1?'':'disabled'}>${L(I.minus,14)}</button><output>${R[i].n}</output><button aria-label="More" data-n="${i},1" ${old||sum()>=most()?'disabled':''}>${L(I.plus,14)}</button></span>`;
+const plain=i=>old?`<span class="dim" style="grid-column:2/5">Default model</span>`:'';
+const line=(o,i)=>`<div class="r"><span class="nm">${kind(R[i].k)}${R[i].k}</span>${old?plain(i):pick(o,i,'m')+pick(o,i,'e')+st(o,i)}<button class="rm" title="Remove" data-x="${i}">${L(I.x,13)}</button></div>`;
+const free=()=>old?kinds().filter(k=>!R.some(r=>r.k===k)):kinds();
+const list=o=>`<div class="rows">${R.map((_,i)=>line(o,i)).join('')}<div class="addr"><button data-o="${o},add,k" ${sum()>=most()||!free().length?'disabled':''}>${L(I.plus,15)}Add agents</button>${is(o,'add','k')?`<div class="menu">${free().map(k=>`<button data-a="${k}">${kind(k,16)}${k}</button>`).join('')}</div>`:''}</div></div>${lead(o)}`;
+const lead=o=>old?'':`<div class="rows lead"><div class="r"><span class="nm">${kind('claude')}Lead</span>${pick(o,'L','m')}${pick(o,'L','e')}<small style="grid-column:4/6;padding-left:4px">runs it</small></div></div>`;
+const said=()=>{const n=sum();return n<2?'<span class="bad">· pick at least 2</span>':`<span class="faint num">· ${n} agents${n>=most()?', the most there can be':`, up to ${most()}`}</span>`};
+function six(o){return`<div class="six">${kinds().map(k=>{const mine=R.map((r,i)=>[r,i]).filter(([r])=>r.k===k),n=mine.reduce((s,[r])=>s+r.n,0),one=mine.length===1;
+ const cf=([r,i])=>`<div class="cf"><button class="${is(o,i,'c')?'open':''}" data-o="${o},${i},c"><span>${one?'':r.n+' × '}${label(r)}</span></button>${is(o,i,'c')?`<div class="menu card"><div class="f"><span>Model</span>${sel(i,'m')}</div><div class="f"><span>Effort</span>${sel(i,'e')}</div><div class="f"><span>How many</span>${st(o,i)}</div><hr><button data-a="${k}" ${sum()>=most()?'disabled':''}>${L(I.plus,14)}Another ${k} setup</button><button data-x="${i}">${L(I.x,14)}Remove</button></div>`:''}</div>`;
+ return`<div class="${n?'on':''}"><div class="top"><button class="nm" data-t="${k}">${kind(k)}${k}</button><span class="st"><button aria-label="Fewer ${k}" data-k="${k},-1" ${n?'':'disabled'}>${L(I.minus,13)}</button><output>${n}</output><button aria-label="More ${k}" data-k="${k},1" ${sum()>=most()||(old&&n)?'disabled':''}>${L(I.plus,13)}</button></span></div>${old?'':mine.map(cf).join('')}</div>`}).join('')}</div>${lead(o)}`}
+const sel=(i,f)=>{const k=kk(i),v=f==='m'?NM[k]:EF[k],x=at(i);return!v?'<span class="faint">–</span>':`<select data-sel="${i},${f}" style="font:inherit;color:var(--bright);background:var(--ctl);border:0;border-radius:7px;padding:4px 6px;max-width:190px"><option value="">Default</option>${v.map(m=>`<option ${x[f]===m?'selected':''}>${m}</option>`).join('')}</select>`};
+const brief=()=>`<div class="sum"><div class="who2">${R.map(r=>`<span>${kind(r.k,16)}${r.n>1?r.n+' ':''}${r.k}${r.m||r.e?` <small>${label(r)}</small>`:''}</span>`).join('')}</div><button class="chg" data-w>${wide?'Done':'Change…'}</button></div>${wide?`<div style="margin-top:8px">${list('c')}</div>`:''}`;
+function dlg(who){return`<div class="dlg"><div class="row" style="color:var(--bright)">${L(I.hive,20)}<h3>New swarm</h3><span class="g"></span><button class="ib" title="Close">${L(I.x)}</button></div>
+<div><span class="lb">What should they work out?</span><textarea aria-label="Topic">右侧栏的网页该跟着谁走</textarea></div>
+<div><span class="lb">Who takes part ${said()}</span>${who}</div>
+${old?'<div class="why"><span>Update ranch to choose models, efforts and how many of each.</span></div>':''}
+<div><span class="lb">Folder they read from</span><div class="dir"><span class="dim">${L(I.folder)}</span>~/paddock<span class="g"></span><span class="dim">${L(I.down,15)}</span></div></div>
+<div><span class="lb">How long they talk</span><div class="two"><div><span class="g">Turns each</span><span class="st"><button>${L(I.minus,14)}</button><output>4</output><button>${L(I.plus,14)}</button></span></div><div><span class="g">Discussion</span><span class="st"><button>${L(I.minus,14)}</button><output>20<small>min</small></output><button>${L(I.plus,14)}</button></span></div></div></div>
+<div class="foot"><p>A Lead (Claude Code) joins to run it, and wraps up when time is out. They’re asked not to change any files, but nothing stops them.</p><button class="pri" ${sum()<2?'disabled':''}>Start swarm</button></div></div>`}
+const cmd=()=>{const bare=R.every(r=>!r.m&&!r.e&&r.n===1)&&new Set(R.map(r=>r.k)).size===R.length&&!LD.m&&!LD.e;if(bare)return`--with ${R.map(r=>r.k).join(',')||'…'}      （和现在一样）`;
+ const o=x=>JSON.stringify(Object.fromEntries(Object.entries({kind:x.k,model:x.m,effort:x.e,count:x.n>1?x.n:0}).filter(([,v])=>v)));return`--roster -\n{"members":[\n  ${R.map(o).join(',\n  ')}]${LD.m||LD.e?`,\n "leader":${o({m:LD.m,e:LD.e})}`:''}}`};
+function draw(){const cap=(t,d,r)=>`<div class="cap"><b>${t}</b>${r?'<i>建议选这个</i>':''}<span>${d}</span></div>`,c=`<pre>${cmd()}</pre>`;
+ document.getElementById('try').innerHTML='<span class="dim">试几种：</span>'+Object.keys(SC).map(s=>`<button data-set="${s}" class="${s===scene?'on':''}">${s}</button>`).join('');
+ opts.innerHTML=`<section>${cap('甲　一行一种配置','种类、模型、强度、几个，一行看完。同一种要两种模型，就再加一行。组长单独一行。行数多了窗口会变高。',1)}${dlg(list('a'))}${c}</section><section>${cap('乙　六格，点开再细选','最像现在：点名字选和不选，加减号定几个。模型和强度写成小字，点它弹出小窗再改。看着紧凑，改模型要多点一下。')}${dlg(six('b'))}${c}</section><section>${cap('丙　平时只有一句话','不打算改的时候最省地方：只写谁参加，点 Change… 才展开成甲那样。要改名单时多点一下。')}${dlg(brief())}${c}</section>`;
+ seat.innerHTML=`<div class="tip"><div class="row">${kind('claude')}claude-2</div><p>opus[1m] · high</p><p>Waiting · 2 turns left</p></div><div class="tip"><div class="row">${kind('codex')}codex</div><p>Default model</p><p>Thinking</p></div><div class="tip"><div class="row">${kind('pi')}pi</div><p>deepseek/deepseek-flsh</p><p class="red">Stopped on an error. Check the model’s name.</p></div>`;
+ const f=document.querySelector('.menu input');if(f&&open)f.focus({preventScroll:true})}
+const add=k=>{if(sum()<most())R.push(row(k))};
+document.onclick=e=>{const q=s=>e.target.closest(s);let t;
+ if(q('select')||q('input')||q('textarea'))return;
+ if(t=q('[data-v]')){const[i,f,...v]=t.dataset.v.split(',');at(i)[f]=v.join(',');open=null}
+ else if(t=q('[data-o]'))open=open===t.dataset.o?null:t.dataset.o;
+ else if(t=q('[data-n]')){const[i,d]=t.dataset.n.split(',');R[i].n+=+d}
+ else if(t=q('[data-a]')){add(t.dataset.a);open=null}
+ else if(t=q('[data-x]')){R.splice(+t.dataset.x,1);open=null}
+ else if(t=q('[data-k]')){const[k,d]=t.dataset.k.split(',');const m=R.filter(r=>r.k===k);if(+d>0)m.length?m[0].n++:add(k);else{const l=m.at(-1);if(--l.n<1)R.splice(R.indexOf(l),1)}open=null}
+ else if(t=q('[data-t]')){const k=t.dataset.t;if(R.some(r=>r.k===k))R=R.filter(r=>r.k!==k);else add(k);open=null}
+ else if(q('[data-w]')){wide=!wide;open=null}
+ else if(t=q('[data-set]'))set(t.dataset.set);
+ else if(t=q('#theme')){t.textContent=document.body.classList.toggle('light')?'看深色':'看浅色';return}
+ else if(q('.menu'))return;else if(open)open=null;else return;
+ draw()};
+document.onchange=e=>{const t=e.target.closest('[data-sel]');if(!t)return;const[i,f]=t.dataset.sel.split(',');at(i)[f]=t.value;draw()};
+document.onkeydown=e=>{const t=e.target.closest('[data-in]');if(t&&e.key==='Enter'&&t.value.trim()){at(t.dataset.in).m=t.value.trim();open=null;draw()}if(e.key==='Escape'&&open){open=null;draw()}};
+document.oninput=e=>{const t=e.target.closest('[data-in]');if(!t)return;t.parentNode.querySelectorAll('[data-v]').forEach(b=>b.hidden=!b.textContent.toLowerCase().includes(t.value.toLowerCase())),t.parentNode.querySelectorAll('[hidden]').forEach(b=>b.style.display='none'),t.parentNode.querySelectorAll('[data-v]:not([hidden])').forEach(b=>b.style.display='')};
+const P=new URLSearchParams(location.search);if(P.has('s'))set(Object.keys(SC)[+P.get('s')]);if(P.has('o'))open=P.get('o');if(P.has('wide'))wide=true;if(P.has('light'))theme.click();
+draw();
+</script>
+</body></html>
