@@ -1,8 +1,8 @@
 //! A discussion several agents hold (DESIGN §13 P5-265), as `ranch swarm` runs it: paddock only
 //! shows it and passes on what the person says. Everything goes through ranch's public commands,
-//! as ranch's `docs/CONTRACT.md` sets them out (R86): `start`, `tell`, `stop`, `close`, `show` and
-//! `ls`, each one line of JSON. The discussion goes on without paddock. A phase, a role, a state
-//! or a reason ranch adds later is shown by its own name, and a field it adds is left alone.
+//! as ranch's `docs/CONTRACT.md` sets them out (R86, R91): `start`, `tell`, `ask`, `stop`, `close`,
+//! `show` and `ls`, each one line of JSON. The discussion goes on without paddock. A phase, a role,
+//! a state or a reason ranch adds later is shown by its own name, and a field it adds is left alone.
 //!
 //! What is written goes to ranch as an argument or in a file, never through a shell. Every call
 //! blocks, so call them off the UI thread.
@@ -35,6 +35,8 @@ pub const LEADER: &str = "组长";
 /// How long a call may take: reading or writing a small file, and one that ends its agents.
 const TIMEOUT: Duration = Duration::from_secs(15);
 const CLOSING: Duration = Duration::from_secs(180);
+/// Asking a follow-up, for which it first looks at each of its agents.
+const ASKING: Duration = Duration::from_secs(60);
 /// Opening the agents one after another; ended midway, ranch would leave those it opened.
 const OPENING: Duration = Duration::from_secs(900);
 
@@ -159,6 +161,29 @@ pub struct Message {
     pub text: String,
 }
 
+/// One time round of a discussion: the first, or a follow-up asked once there was a conclusion.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Round {
+    /// None for the first.
+    pub question: Option<String>,
+    /// The number of its first message: a follow-up's is the question.
+    pub first_n: usize,
+    /// None while it goes on.
+    pub end_reason: Option<String>,
+    /// What it came to itself.
+    pub conclusion: Option<String>,
+}
+
+/// A conclusion, or the draft until there is one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Sheet<'a> {
+    /// The round it is of, from 0.
+    pub round: usize,
+    pub text: &'a str,
+    pub draft: bool,
+}
+
 /// `ranch swarm show`.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(default)]
@@ -175,15 +200,21 @@ pub struct Swarm {
     /// In Unix seconds.
     pub started_at: f64,
     pub ended_at: Option<f64>,
-    /// Seconds gone by, those the Mac slept left out.
+    /// Seconds gone by in this round, those the Mac slept left out.
     pub elapsed: f64,
     pub minutes: f64,
     /// How many times each may speak.
     pub turns: usize,
     pub members: Vec<Member>,
     pub messages: Vec<Message>,
+    /// This round's.
     pub draft: Option<String>,
+    /// The last there was: it stands until a follow-up has its own.
     pub conclusion: Option<String>,
+    /// Which round it is in, from 1. None with a ranch that takes no follow-ups (before R91).
+    pub round: Option<usize>,
+    pub round_started_at: Option<f64>,
+    pub rounds: Vec<Round>,
 }
 
 /// The phases a discussion goes through, in order, and how each is called.
@@ -248,6 +279,108 @@ impl Swarm {
         self.live() && self.postman == "lost"
     }
 
+    /// How many follow-ups were asked; the last of them is the round it is in.
+    pub fn follow_ups(&self) -> usize {
+        self.round.map_or(0, |round| round.saturating_sub(1))
+    }
+
+    /// What the round `at` is, from 0, called: `Follow-up`, with a number where there are several.
+    pub fn round_name(&self, at: usize) -> String {
+        match (at, self.follow_ups()) {
+            (0, _) => "First".into(),
+            (_, ..=1) => "Follow-up".into(),
+            _ => format!("Follow-up {at}"),
+        }
+    }
+
+    /// The follow-up it is in, or was last; none before any was asked.
+    fn follow_up(&self) -> Option<&Round> {
+        match self.follow_ups() {
+            0 => None,
+            at => self.rounds.get(at),
+        }
+    }
+
+    /// The follow-up whose question the message `n` is.
+    pub fn asked_at(&self, n: usize) -> Option<usize> {
+        let mut rounds = self.rounds.iter().enumerate().skip(1);
+        rounds
+            .find(|(_, round)| round.first_n == n)
+            .map(|(at, _)| at)
+    }
+
+    /// Who asked the follow-up `at`, when that was not the person.
+    pub fn asker(&self, at: usize) -> Option<&str> {
+        let n = self.rounds.get(at)?.first_n;
+        let question = self.messages.iter().find(|message| message.n == n)?;
+        (question.role != "user").then(|| name(&question.from))
+    }
+
+    /// The number of the first message of the round it is in.
+    pub fn first_n(&self) -> usize {
+        self.follow_up().map_or(1, |round| round.first_n)
+    }
+
+    /// Whether its last follow-up is over without a conclusion of its own. Ranch says `done` of
+    /// such a swarm still, for the one from before stands.
+    pub fn fruitless(&self) -> bool {
+        let none = |round: &Round| {
+            round
+                .conclusion
+                .as_deref()
+                .is_none_or(|s| s.trim().is_empty())
+        };
+        !self.live() && self.follow_up().is_some_and(none)
+    }
+
+    /// Why the round it was in last ended.
+    pub fn reason(&self) -> Option<&str> {
+        let own = self
+            .follow_up()
+            .and_then(|round| round.end_reason.as_deref());
+        own.or(self.end_reason.as_deref())
+    }
+
+    /// What is kept once its end was seen: its number, with the round after the first.
+    pub fn read_key(&self) -> String {
+        match self.follow_ups() {
+            0 => self.id.clone(),
+            at => format!("{}#{}", self.id, at + 1),
+        }
+    }
+
+    /// Whether a follow-up can be asked: over with a conclusion, and its agents still there.
+    pub fn takes_question(&self) -> bool {
+        self.round.is_some() && self.phase == "ended" && self.concluded()
+    }
+
+    /// What there is to read, the newest last: each round's conclusion, and the draft of the one
+    /// that goes on.
+    pub fn sheets(&self) -> Vec<Sheet<'_>> {
+        if self.follow_ups() == 0 {
+            let draft = !self.concluded();
+            let sheet = |text| Sheet {
+                round: 0,
+                text,
+                draft,
+            };
+            return self.paper().map(sheet).into_iter().collect();
+        }
+        let there = |text: &Option<String>| text.as_ref().is_some_and(|s| !s.trim().is_empty());
+        let rounds = self.rounds.iter().enumerate();
+        let finals = rounds.filter(|(_, round)| there(&round.conclusion));
+        let finals = finals.map(|(round, of)| (round, &of.conclusion, false));
+        let draft =
+            (self.live() && there(&self.draft)).then_some((self.follow_ups(), &self.draft, true));
+        let all = finals.chain(draft);
+        all.map(|(round, text, draft)| Sheet {
+            round,
+            text: text.as_deref().unwrap_or_default(),
+            draft,
+        })
+        .collect()
+    }
+
     pub fn member(&self, id: &str) -> Option<&Member> {
         self.members.iter().find(|member| member.id == id)
     }
@@ -309,8 +442,12 @@ impl Swarm {
         if self.closed() {
             return ("Closed".into(), Tone::Plain);
         }
+        if self.fruitless() {
+            return ("No result".into(), Tone::Bad);
+        }
         if !self.live() {
             return match self.conclusion {
+                Some(_) if self.follow_ups() > 0 => ("New conclusion ready".into(), Tone::Good),
                 Some(_) => ("Conclusion ready".into(), Tone::Good),
                 None => ("No conclusion".into(), Tone::Bad),
             };
@@ -339,8 +476,12 @@ impl Swarm {
         if self.closed() {
             return plain("Closed.");
         }
+        if self.fruitless() {
+            return plain("The follow-up has no result.");
+        }
         if !self.live() {
             return match self.conclusion {
+                Some(_) if self.follow_ups() > 0 => plain("The new conclusion is ready."),
                 Some(_) => plain("The conclusion is ready."),
                 None => plain("It ended without a conclusion."),
             };
@@ -358,20 +499,25 @@ impl Swarm {
         known.map_or(&self.phase, |(_, name)| name)
     }
 
-    /// The steps over the board; one alone for a phase this paddock does not know.
+    /// The steps over the board; one alone for a phase this paddock does not know. A follow-up has
+    /// no first round.
     pub fn steps(&self) -> Vec<Step> {
-        let names = PHASES.map(|(_, name)| name.to_owned());
+        let phases = match self.follow_ups() {
+            0 => &PHASES[..],
+            _ => &PHASES[1..],
+        };
+        let names = phases.iter().map(|(_, name)| (*name).to_owned());
         if !self.live() {
-            let done = self.end_reason.as_deref() == Some("done");
+            let done = self.reason() == Some("done");
             let end = Step::End(self.why().to_owned(), done);
-            let was = names.into_iter().filter(|_| done).map(Step::Was);
+            let was = names.filter(|_| done).map(Step::Was);
             return was.chain([end]).collect();
         }
-        let Some(now) = PHASES.iter().position(|(phase, _)| *phase == self.phase) else {
+        let Some(now) = phases.iter().position(|(phase, _)| *phase == self.phase) else {
             return vec![Step::Now(self.phase.clone())];
         };
-        let steps = names.into_iter().enumerate();
-        steps
+        names
+            .enumerate()
             .map(|(at, name)| match at.cmp(&now) {
                 std::cmp::Ordering::Less => Step::Was(name),
                 std::cmp::Ordering::Equal => Step::Now(name),
@@ -382,7 +528,7 @@ impl Swarm {
 
     /// Why it ended, in a word or two.
     pub fn why(&self) -> &str {
-        match self.end_reason.as_deref() {
+        match self.reason() {
             Some("done") => "Finished",
             Some("stopped") => "You stopped it",
             Some("timeout") => "Ran out of time",
@@ -405,10 +551,31 @@ impl Swarm {
         }
     }
 
+    /// Why its last follow-up has no result, and that there is a conclusion all the same.
+    fn why_fruitless(&self) -> String {
+        let why = match self.reason() {
+            Some("stopped") => "You stopped the follow-up.".to_owned(),
+            Some("timeout") => "The follow-up ran out of time.".to_owned(),
+            Some("failed") => "The follow-up couldn’t go on.".to_owned(),
+            Some(other) => format!("{other}."),
+            None => "The follow-up ended.".to_owned(),
+        };
+        format!("{why} The conclusion from before still stands.")
+    }
+
     /// The Inbox row, or its longer explanation when the row is selected.
     pub(crate) fn result_notice(&self, detail: bool) -> String {
+        if self.fruitless() {
+            return match detail {
+                true => format!("No result. {}", self.why_fruitless()),
+                false => format!("Follow-up has no result · {}", self.why()),
+            };
+        }
         if self.concluded() {
-            return "Conclusion ready".into();
+            return match self.follow_ups() {
+                0 => "Conclusion ready".into(),
+                _ => "New conclusion ready".into(),
+            };
         }
         let draft = self.paper().is_some();
         if detail && matches!(self.end_reason.as_deref(), Some("timeout" | "failed")) {
@@ -420,7 +587,8 @@ impl Swarm {
         }
     }
 
-    /// The conclusion, or the draft until there is one.
+    /// The last conclusion, or the draft until there is one: what it came to so far. What there
+    /// is to read while a follow-up goes on is in [`Self::sheets`].
     pub fn paper(&self) -> Option<&str> {
         let there = |text: &&String| !text.trim().is_empty();
         let paper = self.conclusion.as_ref().filter(there);
@@ -455,6 +623,9 @@ impl Swarm {
 
     /// How it stands once it is over, for the bar under its table: the first words apart.
     pub fn over(&self) -> (&'static str, String) {
+        if self.fruitless() {
+            return ("No result.", format!(" {}", self.why_fruitless()));
+        }
         let still = match self.agents() {
             (0, _) => String::new(),
             (1, agents) => format!(" Its {agents} is still open."),
@@ -471,9 +642,28 @@ impl Swarm {
         ("No conclusion.", format!("{gap}{why}{still}"))
     }
 
-    /// Its minutes, at least one.
+    /// The minutes of the round it is in, at least one.
     pub fn took(&self) -> u64 {
         ((self.elapsed / 60.0).round() as u64).max(1)
+    }
+
+    /// How far it is, for the middle of the table.
+    pub fn time(&self) -> String {
+        let took = self.took();
+        let time = match (self.closed(), self.live()) {
+            (true, _) => format!("Closed · took {took} min"),
+            (_, false) if self.fruitless() => format!("No result · took {took} min"),
+            (_, false) => format!("Finished · took {took} min"),
+            _ => {
+                let phase = self.phase_name();
+                let gone = (self.elapsed / 60.0) as u64;
+                format!("{phase} · {gone} of {} min", self.minutes)
+            }
+        };
+        match self.follow_ups() {
+            0 => time,
+            at => format!("{} · {time}", self.round_name(at)),
+        }
     }
 
     /// Whether something can be said now, and why not once it is too late.
@@ -482,7 +672,7 @@ impl Swarm {
     }
 
     /// As its task's card shows it; none without a task. Unlike [`Listed::talk`] it knows of an
-    /// agent that waits for the user.
+    /// agent that waits for the user, and of a follow-up that came to nothing.
     pub fn talk(&self) -> Option<Talk> {
         let mut talk = Listed {
             id: self.id.clone(),
@@ -494,11 +684,16 @@ impl Swarm {
             started_at: self.started_at,
             ended_at: self.ended_at,
             has_conclusion: self.concluded(),
+            round: self.round,
+            round_started_at: self.round_started_at,
             ..Listed::default()
         }
         .talk()?;
         if let ([first, ..], false) = (self.stuck().as_slice(), self.lost()) {
             (talk.words, talk.tone) = (format!("{} needs you", first.name()), Tone::Wait);
+        }
+        if self.fruitless() && !self.closed() {
+            (talk.words, talk.tone) = ("No result".into(), Tone::Plain);
         }
         Some(talk)
     }
@@ -516,7 +711,7 @@ pub struct Talk {
     pub tone: Tone,
     /// Neither ended nor closed.
     pub live: bool,
-    /// What its time is counted from: when it was started, or ended once it has.
+    /// What its time is counted from: when its round was started, or ended once it has.
     pub since: f64,
 }
 
@@ -539,6 +734,9 @@ pub struct Listed {
     /// Who takes part, by their numbers in `show`; the leader too.
     pub members: Vec<String>,
     pub has_conclusion: bool,
+    /// As in [`Swarm`].
+    pub round: Option<usize>,
+    pub round_started_at: Option<f64>,
 }
 
 impl Listed {
@@ -590,8 +788,17 @@ impl Listed {
             words,
             tone,
             live,
-            since: ended.unwrap_or(self.started_at),
+            since: ended.or(self.round_started_at).unwrap_or(self.started_at),
         })
+    }
+
+    /// How long it took; with follow-ups how many, for the time between them is not known.
+    pub fn length(&self, now: f64) -> String {
+        match self.round.unwrap_or(1) {
+            ..=1 => format!("{} min", self.took(now)),
+            2 => "1 follow-up".into(),
+            round => format!("{} follow-ups", round - 1),
+        }
     }
 
     /// Its minutes by the clock, up to `now` while it goes on; at least one.
@@ -941,6 +1148,11 @@ pub fn start_on(
 /// Puts `text` on the board as it is.
 pub fn tell(program: &str, id: &str, text: &str, cancel: &AtomicBool) -> Result<(), Refusal> {
     call::<Value>(program, &["tell", id, text], TIMEOUT, cancel).map(|_| ())
+}
+
+/// Asks those of a swarm that has a conclusion one thing more; back once they are at it.
+pub fn ask(program: &str, id: &str, question: &str, cancel: &AtomicBool) -> Result<Swarm, Refusal> {
+    call(program, &["ask", id, question], ASKING, cancel)
 }
 
 /// Calls nobody any more; there will be no conclusion.
@@ -1422,5 +1634,110 @@ exit {exit}
             closes(None, None),
             "Closes its 2 agents. The board is kept."
         );
+    }
+
+    /// [`sample`] in its second round, changed by `with`; `reason` and `conclusion` are that
+    /// round's, as ranch tells of them (R91).
+    fn followed(phase: &str, reason: Option<&str>, conclusion: Option<&str>, with: Value) -> Swarm {
+        let mut value = json!({
+            "id": "261231-1", "topic": "Which pane?", "cwd": "/demo", "task": "P1-1",
+            "phase": phase, "end_reason": (phase == "ended").then_some("done"),
+            "postman": "running", "started_at": 1000.0, "ended_at": null,
+            "elapsed": 90, "minutes": 10, "turns": 2, "round": 2, "round_started_at": 9000.0,
+            "rounds": [
+                {"round": 1, "question": null, "first_n": 1, "started_at": 1000.0,
+                    "ended_at": 1900.0, "end_reason": "done", "conclusion": "By pane."},
+                {"round": 2, "question": "And beyond?", "first_n": 3, "started_at": 9000.0,
+                    "ended_at": null, "end_reason": reason, "conclusion": conclusion}],
+            "draft": null, "conclusion": conclusion.unwrap_or("By pane.")
+        });
+        for (key, more) in with.as_object().unwrap() {
+            value[key] = more.clone();
+        }
+        swarm(value)
+    }
+
+    #[test]
+    fn a_follow_up_without_a_result_is_not_called_finished() {
+        let said = |swarm: &Swarm| {
+            let (who, rest, _) = swarm.headline();
+            let ((row, tone), (strong, more)) = (swarm.summary(), swarm.over());
+            (format!("{who}{rest}"), row, tone, format!("{strong}{more}"))
+        };
+        let good = followed("ended", Some("done"), Some("By name."), json!({}));
+        let (head, row, tone, bar) = said(&good);
+        assert_eq!(head, "The new conclusion is ready.");
+        assert_eq!((&*row, tone), ("New conclusion ready", Tone::Good));
+        assert_eq!(bar, "Finished.");
+        assert_eq!(good.result_notice(false), "New conclusion ready");
+        assert_eq!(good.time(), "Follow-up · Finished · took 2 min");
+        // No first round in it.
+        let steps = good.steps();
+        assert_eq!(steps[0], Step::Was("Discussion".into()));
+        assert_eq!(steps.last(), Some(&Step::End("Finished".into(), true)));
+
+        let stands = "The conclusion from before still stands.";
+        for (reason, word, why) in [
+            ("stopped", "You stopped it", "You stopped the follow-up."),
+            (
+                "timeout",
+                "Ran out of time",
+                "The follow-up ran out of time.",
+            ),
+            (
+                "failed",
+                "It couldn’t go on",
+                "The follow-up couldn’t go on.",
+            ),
+            ("eclipse", "eclipse", "eclipse."),
+        ] {
+            let bad = followed("ended", Some(reason), None, json!({"draft": "By name?"}));
+            let (head, row, tone, bar) = said(&bad);
+            assert_eq!(head, "The follow-up has no result.");
+            assert_eq!((&*row, tone), ("No result", Tone::Bad));
+            assert_eq!(bar, format!("No result. {why} {stands}"));
+            assert_eq!(bad.steps(), [Step::End(word.into(), false)]);
+            assert_eq!(bad.time(), "Follow-up · No result · took 2 min");
+            assert_eq!(
+                bad.result_notice(false),
+                format!("Follow-up has no result · {word}")
+            );
+            // Nor once it is closed.
+            let closed = followed("closed", Some(reason), None, json!({}));
+            assert_eq!(closed.steps(), [Step::End(word.into(), false)]);
+        }
+    }
+
+    #[test]
+    fn a_follow_ups_time_is_counted_from_its_own_start() {
+        let live = followed("discussing", None, None, json!({}));
+        assert_eq!(live.time(), "Follow-up · Discussion · 1 of 10 min");
+        assert_eq!(
+            live.steps(),
+            [
+                Step::Now("Discussion".into()),
+                Step::Next("Draft".into()),
+                Step::Next("Review".into()),
+                Step::Next("Final".into())
+            ]
+        );
+        let talk = live.talk().unwrap();
+        assert_eq!((&*talk.words, talk.since), ("Discussing", 9000.0));
+        let mut line = json!({"id": "a-1", "task": "P1-1", "cwd": "/demo", "phase": "discussing",
+            "postman": "running", "started_at": 1000.0, "round": 2, "round_started_at": 9000.0,
+            "ended_at": null, "has_conclusion": true});
+        let talk = |line: &Value| -> Talk {
+            let line: Listed = serde_json::from_value(line.clone()).unwrap();
+            line.talk().unwrap()
+        };
+        assert_eq!(talk(&line).since, 9000.0);
+        (line["phase"], line["ended_at"]) = (json!("ended"), json!(9500.0));
+        assert_eq!(talk(&line).since, 9500.0);
+        // An older ranch tells of no rounds.
+        for key in ["round", "round_started_at", "ended_at"] {
+            line[key] = Value::Null;
+        }
+        line["phase"] = json!("discussing");
+        assert_eq!(talk(&line).since, 1000.0);
     }
 }

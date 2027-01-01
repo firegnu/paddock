@@ -324,6 +324,14 @@ impl SendSwarmView {
         cx.notify();
     }
 
+    /// A follow-up came to something newer (P5-271).
+    pub fn renew(&mut self, paper: Paper, cx: &mut Context<Self>) {
+        if self.paper != paper {
+            self.paper = paper;
+            cx.notify();
+        }
+    }
+
     /// What became of it: taken, it is done with; else why not, all else as it was.
     pub fn went(&mut self, how: &How, cx: &mut Context<Self>) {
         self.sending = None;

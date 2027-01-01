@@ -113,10 +113,7 @@ impl PaddockWindow {
         let mut notices = Vec::new();
         for (id, room) in &self.swarms.rooms {
             let Some(swarm) = &room.swarm else { continue };
-            if room.trouble.is_some()
-                || swarm.closed()
-                || swarm.end_reason.as_deref() == Some("stopped")
-            {
+            if room.trouble.is_some() || swarm.closed() || swarm.reason() == Some("stopped") {
                 continue;
             }
             let notice = |text, needs| Notice {
@@ -133,11 +130,13 @@ impl PaddockWindow {
                 }
                 continue;
             }
-            if read.contains(id) {
+            // Each round's end is one of its own (P5-271).
+            let key = swarm.read_key();
+            if read.contains(&key) {
                 continue;
             }
             if shown.contains(id) {
-                changed |= read.insert(id.clone());
+                changed |= read.insert(key);
                 continue;
             }
             notices.push(notice(swarm.result_notice(false), false));
@@ -158,9 +157,10 @@ impl PaddockWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let key = self.swarm(id).map(Swarm::read_key);
         if !needs
-            && let Some(read) = &mut self.swarms.read
-            && read.insert(id.to_owned())
+            && let (Some(read), Some(key)) = (&mut self.swarms.read, key)
+            && read.insert(key)
         {
             let _ = swarm::save_read(read);
         }
@@ -362,6 +362,7 @@ impl PaddockWindow {
             move |this, _, event: &SwarmEvent, window, cx| match event {
                 SwarmEvent::Open(agent) => this.open_member(&of, agent, window, cx),
                 SwarmEvent::Tell(text) => this.tell_swarm(&of, text.clone(), window, cx),
+                SwarmEvent::Ask(text) => this.ask_swarm(&of, text.clone(), window, cx),
                 SwarmEvent::Stop => this.stop_swarm(&of, window, cx),
                 SwarmEvent::Close => this.close_swarm(&of, window, cx),
                 SwarmEvent::Send => this.send_swarm(&of, window, cx),
@@ -464,18 +465,7 @@ impl PaddockWindow {
                 };
                 room.reading = false;
                 match result {
-                    Ok(next) => {
-                        let mut swarm = room.swarm.as_deref().cloned().unwrap_or_default();
-                        swarm.take(next);
-                        (room.trouble, room.failed) = (None, 0);
-                        if swarm.closed() {
-                            room.due = None;
-                        }
-                        if room.swarm.as_deref() != Some(&swarm) {
-                            room.swarm = Some(Rc::new(swarm));
-                            cx.notify();
-                        }
-                    }
+                    Ok(next) => this.take_swarm(&id, next, cx),
                     Err(refusal) => {
                         room.failed += 1;
                         let trouble = if refusal.no_swarm() {
@@ -501,6 +491,40 @@ impl PaddockWindow {
             });
         })
         .detach();
+    }
+
+    /// What ranch told of the swarm `id`.
+    fn take_swarm(&mut self, id: &str, next: Swarm, cx: &mut Context<Self>) {
+        let Some(room) = self.swarms.rooms.get_mut(id) else {
+            return;
+        };
+        let mut swarm = room.swarm.as_deref().cloned().unwrap_or_default();
+        let before = swarm.follow_ups();
+        if next.follow_ups() < before {
+            // Read before the follow-up was asked.
+            return;
+        }
+        swarm.take(next);
+        (room.trouble, room.failed) = (None, 0);
+        if swarm.closed() {
+            room.due = None;
+        }
+        if swarm.follow_ups() > before {
+            // What was done with the last conclusion says nothing of this round's.
+            (room.sent, room.unclosed) = (None, None);
+        }
+        if room.swarm.as_deref() == Some(&swarm) {
+            return;
+        }
+        let paper = Paper::of(&swarm);
+        room.swarm = Some(Rc::new(swarm));
+        // What is sent is the last there is, though the panel was opened for the one before.
+        if let (Some(panel), Some(paper)) = (&self.swarms.send, paper)
+            && panel.read(cx).kept(id)
+        {
+            panel.update(cx, |panel, cx| panel.renew(paper, cx));
+        }
+        cx.notify();
     }
 
     /// `Try again`, and after something was done to it: it is read at once.
@@ -657,6 +681,28 @@ impl PaddockWindow {
         .detach();
     }
 
+    /// A follow-up: the same agents discuss again.
+    fn ask_swarm(&mut self, id: &str, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        let (id, of) = (id.to_owned(), id.to_owned());
+        let asked = cx.background_spawn(async move {
+            swarm::ask(swarm::PROGRAM, &of, &text, &AtomicBool::new(false))
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = asked.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                let result = result
+                    .map(|next| this.take_swarm(&id, next, cx))
+                    .map_err(|refusal| refusal.message);
+                if let Some(view) = this.swarms.views.get(&id) {
+                    view.update(cx, |view, cx| view.told(result, cx));
+                }
+                this.tell_swarms(cx);
+                this.read_again(&id, window, cx);
+            });
+        })
+        .detach();
+    }
+
     /// Stops the discussion.
     fn stop_swarm(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let (id, of) = (id.to_owned(), id.to_owned());
@@ -782,6 +828,7 @@ impl PaddockWindow {
             cx.background_spawn(
                 async move { client.deliver(&name, &words, &AtomicBool::new(false)) },
             );
+        let round = self.swarm(id).map(Swarm::follow_ups);
         let (id, panel, to) = (id.to_owned(), panel.clone(), to.to_owned());
         cx.spawn_in(window, async move |this, cx| {
             let result = sent.await;
@@ -798,7 +845,9 @@ impl PaddockWindow {
                 if open && result.is_err() {
                     return;
                 }
-                if let Some(room) = this.swarms.rooms.get_mut(&id) {
+                // Nothing of it once a follow-up was asked meanwhile.
+                let same = this.swarm(&id).map(Swarm::follow_ups) == round;
+                if let Some(room) = this.swarms.rooms.get_mut(&id).filter(|_| same) {
                     // The bar says what was done last.
                     room.unclosed = None;
                     room.sent = Some(Sent { to, at: now(), how });
@@ -1054,6 +1103,7 @@ start)
     cp "$HOME/agents" "$HOME/ls"
     cat "$HOME/after-0" ;;
 tell) printf '%s' "$3" > "$HOME/told"; echo '{"ok":true}' ;;
+ask) printf "%s|" "$@" > "$HOME/question"; cat "$HOME/after-0" ;;
 *) echo '{"ok":true}' ;;
 esac
 "#;
@@ -3039,5 +3089,178 @@ esac
         let asked = written("asked");
         settle(cx, 30);
         assert_eq!(written("asked"), asked);
+    }
+
+    /// What `show` has of the rounds (R91): for each how it ended and its conclusion, none of both
+    /// for one that goes on. Two messages to a round.
+    fn rounds(all: &[(Option<&str>, Option<&str>)]) -> Value {
+        let last = all.iter().rev().find_map(|(_, conclusion)| *conclusion);
+        let rounds: Vec<Value> = all
+            .iter()
+            .enumerate()
+            .map(|(at, (reason, conclusion))| {
+                let question = (at > 0).then(|| format!("Question {at}?"));
+                json!({"round": at + 1, "question": question, "first_n": at * 2 + 1,
+                    "started_at": 1000.0, "ended_at": null, "end_reason": reason,
+                    "conclusion": conclusion})
+            })
+            .collect();
+        json!({"round": all.len(), "round_started_at": now() - 60.0, "rounds": rounds,
+            "conclusion": last})
+    }
+
+    fn and(mut swarm: Value, more: Value) -> Value {
+        for (key, value) in more.as_object().unwrap() {
+            swarm[key] = value.clone();
+        }
+        swarm
+    }
+
+    const DONE: (Option<&str>, Option<&str>) = (Some("done"), Some("By pane."));
+
+    #[gpui::test]
+    fn swarm_bell_rings_for_each_round(cx: &mut gpui::TestAppContext) {
+        if !at_home("swarm_bell_rings_for_each_round") {
+            return;
+        }
+        agents(&[]);
+        // Read by a paddock that knew of no rounds.
+        std::fs::create_dir_all(home("state/paddock")).unwrap();
+        write(READ_SWARMS, &json!([ID]));
+        over(rounds(&[DONE]));
+        let (root, cx) = open(cx);
+        until(cx, "a row", |cx| there(cx, "swarm-row-261231-1"));
+        let round = |n: usize| {
+            move |cx: &mut VisualTestContext, root: &Entity<PaddockWindow>| {
+                root.read_with(cx, |root, _| root.swarm(ID).unwrap().follow_ups() + 1 == n)
+            }
+        };
+        let notes = |root: &Entity<PaddockWindow>, cx: &VisualTestContext| -> Vec<String> {
+            let items = ringing(root, cx).into_iter();
+            items.map(|item| item.note.to_string()).collect()
+        };
+        assert!(notes(&root, cx).is_empty());
+        let good = (Some("done"), Some("By name."));
+        over(rounds(&[DONE, good]));
+        until(cx, "a second", |cx| round(2)(cx, &root));
+        assert_eq!(notes(&root, cx), ["New conclusion ready"]);
+        cx.simulate_keystrokes("cmd-shift-a enter");
+        assert!(there(cx, "swarm-paper") && notes(&root, cx).is_empty());
+        let read = written(READ_SWARMS);
+        assert!(read.contains(&format!("\"{ID}\"")), "{read}");
+        cx.simulate_keystrokes("cmd-w");
+        settle(cx, 2);
+        assert!(notes(&root, cx).is_empty());
+
+        over(rounds(&[DONE, good, (Some("timeout"), None)]));
+        until(cx, "a third", |cx| round(3)(cx, &root));
+        assert_eq!(
+            notes(&root, cx),
+            ["Follow-up has no result · Ran out of time"]
+        );
+        over(rounds(&[
+            DONE,
+            good,
+            (Some("timeout"), None),
+            (Some("stopped"), None),
+        ]));
+        until(cx, "a fourth", |cx| round(4)(cx, &root));
+        assert!(notes(&root, cx).is_empty(), "the user stopped it");
+    }
+
+    #[gpui::test]
+    fn a_conclusion_stands_until_a_follow_up_has_its_own(cx: &mut gpui::TestAppContext) {
+        if !at_home("a_conclusion_stands_until_a_follow_up_has_its_own") {
+            return;
+        }
+        agents(&[]);
+        let asked = rounds(&[DONE, (None, None)]);
+        runs("discussing", 3, asked.clone());
+        let (root, cx) = open(cx);
+        table(cx);
+        assert!(there(cx, "swarm-table"));
+        // Over the question, and over it alone.
+        assert!(there(cx, "swarm-round-1"));
+        let reads = |root: &Entity<PaddockWindow>, cx: &VisualTestContext| {
+            view(root, cx).read_with(cx, |view, _| view.reads().to_owned())
+        };
+        click(cx, "swarm-page-paper");
+        assert_eq!(reads(&root, cx), "By pane.");
+        assert!(there(cx, "swarm-before") && !there(cx, "swarm-sheet-0"));
+
+        runs("reviewing", 3, and(asked, json!({"draft": "By name?"})));
+        until(cx, "a draft", |cx| there(cx, "swarm-draft"));
+        assert_eq!(reads(&root, cx), "By name?");
+        assert!(there(cx, "swarm-question") && !there(cx, "swarm-before"));
+        click(cx, "swarm-sheet-0");
+        assert_eq!(reads(&root, cx), "By pane.");
+        assert!(there(cx, "swarm-before") && !there(cx, "swarm-draft"));
+        assert!(!there(cx, "swarm-question"));
+
+        // Over, it is the new one that shows.
+        over(rounds(&[DONE, (Some("done"), Some("By name."))]));
+        until(cx, "the new one", |cx| reads(&root, cx) == "By name.");
+        assert!(there(cx, "swarm-question") && !there(cx, "swarm-before"));
+        assert_eq!(stands(&root, cx), "Finished. Its 3 agents are still open.");
+
+        // Without a result it is the last there was, and its draft does not pass for one.
+        let failed = rounds(&[DONE, (Some("failed"), None)]);
+        over(and(failed, json!({"draft": "By name?"})));
+        until(cx, "the old one", |cx| reads(&root, cx) == "By pane.");
+        assert!(there(cx, "swarm-before") && !there(cx, "swarm-draft"));
+        assert_eq!(
+            stands(&root, cx),
+            "No result. The follow-up couldn’t go on. The conclusion from before still stands."
+        );
+    }
+
+    #[gpui::test]
+    fn a_follow_up_is_asked_once_there_is_a_conclusion(cx: &mut gpui::TestAppContext) {
+        if !at_home("a_follow_up_is_asked_once_there_is_a_conclusion") {
+            return;
+        }
+        agents(&[]);
+        // An older ranch tells of no rounds, and takes no question.
+        over(json!({"conclusion": "By pane."}));
+        let (root, cx) = open(cx);
+        table(cx);
+        until(cx, "over", |cx| there(cx, "swarm-end"));
+        assert!(!there(cx, "swarm-input") && there(cx, "swarm-send-to"));
+        over(rounds(&[DONE]));
+        until(cx, "a box", |cx| there(cx, "swarm-input"));
+
+        cx.simulate_input("  ");
+        cx.simulate_keystrokes("shift-enter enter");
+        click(cx, "swarm-send");
+        settle(cx, 1);
+        assert!(!written("asked").contains("ask "));
+        cx.simulate_keystrokes("cmd-a backspace");
+
+        let words = "--after \"远端\" `id` $HOME";
+        cx.simulate_input(words);
+        let no = json!({"ok": false, "error": "denied", "message": "组长已退出"});
+        write("no-ask", &no);
+        cx.simulate_keystrokes("enter");
+        until(cx, "refused", |cx| there(cx, "swarm-refused"));
+        settle(cx, 2);
+        assert!(there(cx, "swarm-refused"));
+        assert_eq!(typed(&root, cx), words);
+        assert_eq!(written("question"), "");
+
+        std::fs::remove_file(home("no-ask")).unwrap();
+        runs("discussing", 3, rounds(&[DONE, (None, None)]));
+        cx.simulate_keystrokes("enter");
+        until(cx, "asked", |cx| typed(&root, cx).is_empty());
+        assert_eq!(written("question"), format!("ask|{ID}|{words}|"));
+        until(cx, "the table", |cx| there(cx, "swarm-table"));
+        assert!(!there(cx, "swarm-refused"));
+        assert_eq!(written("told"), "");
+
+        // While they discuss, it goes on the board as ever.
+        cx.simulate_input("先不管");
+        cx.simulate_keystrokes("enter");
+        until(cx, "told", |cx| typed(&root, cx).is_empty());
+        assert_eq!(written("told"), "先不管");
+        assert_eq!(written("asked").matches("ask ").count(), 2);
     }
 }

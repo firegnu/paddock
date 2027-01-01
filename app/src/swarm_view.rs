@@ -6,7 +6,7 @@ use crate::{
     activity,
     chat_text::{self, Drawn, Selection, Spot},
     chat_view, markdown, menu, past_swarms_view,
-    swarm::{self, Doing, Mark, Message, Swarm, Tone},
+    swarm::{self, Doing, Mark, Message, Sheet, Swarm, Tone},
     swarm_send_view::{How, Sent},
     text_input::{self, Changed, TextInput},
     theme::Theme,
@@ -39,6 +39,10 @@ gpui::actions!(
 /// is open.
 pub const CONTEXT: &str = "PaddockSwarm";
 pub const NAMES: &str = "PaddockSwarmNames";
+
+/// What the board's box says while it is empty: as it goes on, and once a follow-up can be asked.
+const SAY: &str = "Say something to everyone, or @ one of them";
+const ASK: &str = "Ask a follow-up…";
 
 /// How long a message jumped to stands out.
 const FLASH: Duration = Duration::from_millis(1600);
@@ -80,6 +84,8 @@ pub enum SwarmEvent {
     /// Show this agent, by its name in corral.
     Open(String),
     Tell(String),
+    /// A follow-up, now that there is a conclusion (P5-271).
+    Ask(String),
     Stop,
     Close,
     /// Choose an agent to send what it came to.
@@ -124,6 +130,8 @@ pub struct SwarmView {
     sending: Option<String>,
     /// Why it was not taken.
     refused: Option<String>,
+    /// Whether that was a follow-up's question.
+    question: bool,
     names: Option<Names>,
     asking: Option<Ending>,
     /// Whether it is being stopped, and why the last time it was not.
@@ -135,13 +143,16 @@ pub struct SwarmView {
     bar: Rc<Cell<Bounds<Pixels>>>,
     /// What the person turned the page to; by itself it shows the conclusion once it is over.
     page: Option<Page>,
+    /// The round whose conclusion the person turned to; by itself it is the newest.
+    sheet: Option<usize>,
     list: ListState,
     /// The messages the list has, and how many lines of who is thinking came with them.
     listed: usize,
     waits: usize,
     paper: ScrollHandle,
-    /// The conclusion's or the draft's blocks, with the words they were made of.
+    /// The conclusion's or the draft's blocks, with the words they were made of, and its round.
     blocks: Rc<(String, Vec<markdown::Block>)>,
+    shown: usize,
     selection: Selection,
     /// Where the board's words were last drawn, and the conclusion's.
     drawn: Drawn,
@@ -162,7 +173,7 @@ impl EventEmitter<SwarmEvent> for SwarmView {}
 impl Focusable for SwarmView {
     /// The box, or while nothing can be said the page itself.
     fn focus_handle(&self, cx: &gpui::App) -> FocusHandle {
-        match self.typing() {
+        match self.typing(cx) {
             true => self.input.read(cx).focus_handle(cx),
             false => self.focus.clone(),
         }
@@ -185,13 +196,8 @@ impl SwarmView {
         // One line after the messages: who is thinking.
         let list = ListState::new(1, ListAlignment::Top, px(400.0));
         list.set_follow_mode(gpui::FollowMode::Tail);
-        let words = "Say something to everyone, or @ one of them";
         let colors = colors(&theme);
-        let input = cx.new(|cx| {
-            TextInput::new("", words, colors, cx)
-                .wrapping(true)
-                .sending()
-        });
+        let input = cx.new(|cx| TextInput::new("", SAY, colors, cx).wrapping(true).sending());
         let typing = cx.subscribe(&input, |this, input, _: &Changed, cx| {
             if input.read(cx).at_end() {
                 this.typed.scroll_to_bottom();
@@ -209,6 +215,7 @@ impl SwarmView {
             typed: ScrollHandle::new(),
             sending: None,
             refused: None,
+            question: false,
             names: None,
             asking: None,
             stopping: false,
@@ -216,11 +223,13 @@ impl SwarmView {
             closed_here: false,
             bar: Rc::default(),
             page: None,
+            sheet: None,
             list,
             listed: 0,
             waits: 0,
             paper: ScrollHandle::new(),
             blocks: Rc::default(),
+            shown: 0,
             selection: Selection::default(),
             drawn: Drawn::default(),
             written: Drawn::default(),
@@ -247,6 +256,11 @@ impl SwarmView {
         self.messages().iter().map(|message| message.n).collect()
     }
 
+    /// The conclusion or draft on its page, as it was written.
+    pub fn reads(&self) -> &str {
+        &self.blocks.0
+    }
+
     /// Whether the keyboard is in it, in its box too when that was shut just now.
     pub fn focused(&self, window: &Window, cx: &gpui::App) -> bool {
         let input = self.input.read(cx).focus_handle(cx);
@@ -270,8 +284,15 @@ impl SwarmView {
         if ended(&self.facts.swarm) != ended(&facts.swarm) {
             // What was asked is of another time; so is the page it was turned to, once it is over.
             self.asking = None;
-            if ended(&facts.swarm) == Some(false) {
-                self.page = None;
+            self.sheet = None;
+            match ended(&facts.swarm) {
+                Some(false) => self.page = None,
+                // Asked on, it is at the table again, and no longer refuses.
+                Some(true) => {
+                    self.page = self.page.filter(|page| *page != Page::Paper);
+                    self.refused = None;
+                }
+                None => {}
             }
         }
         let closed = |swarm: &Option<Rc<Swarm>>| swarm.as_ref().map(|swarm| swarm.closed());
@@ -281,7 +302,13 @@ impl SwarmView {
         if facts.closing {
             self.asking = None;
         }
+        let asks = self.swarm().is_some_and(Swarm::takes_question);
         self.facts = facts;
+        if self.swarm().is_some_and(Swarm::takes_question) != asks {
+            let words = if asks { SAY } else { ASK };
+            self.input
+                .update(cx, |input, cx| input.set_placeholder(words, cx));
+        }
         let count = self.messages().len();
         if count != self.listed {
             // They only ever come after the others.
@@ -294,10 +321,37 @@ impl SwarmView {
             self.list.splice(count..count + 1, 1);
             self.waits = waits;
         }
-        let paper = self.swarm().and_then(Swarm::paper).unwrap_or_default();
+        self.lay_out();
+        cx.notify();
+    }
+
+    /// The sheet on the conclusion's page: the one turned to, else the newest.
+    fn sheet(&self) -> Option<Sheet<'_>> {
+        let sheets = self.swarm()?.sheets();
+        let turned = sheets.iter().find(|sheet| Some(sheet.round) == self.sheet);
+        turned.or(sheets.last()).copied()
+    }
+
+    /// Makes the blocks of [`Self::sheet`]; another round's is read from its top.
+    fn lay_out(&mut self) {
+        let (round, paper) = self
+            .sheet()
+            .map_or((0, ""), |sheet| (sheet.round, sheet.text));
         if self.blocks.0 != paper {
             self.blocks = Rc::new((paper.to_owned(), markdown::blocks(paper)));
         }
+        if self.shown != round {
+            self.shown = round;
+            self.paper.set_offset(Default::default());
+            if self.selection.ids().next() == Some(PAPER) {
+                self.selection.clear();
+            }
+        }
+    }
+
+    fn turn_sheet(&mut self, round: usize, cx: &mut Context<Self>) {
+        self.sheet = Some(round);
+        self.lay_out();
         cx.notify();
     }
 
@@ -365,7 +419,7 @@ impl SwarmView {
             return ("Closed.".into(), rest.into(), Tone::Plain);
         }
         let (strong, rest) = swarm.over();
-        let tone = if swarm.concluded() {
+        let tone = if swarm.concluded() && !swarm.fruitless() {
             Tone::Good
         } else {
             Tone::Bad
@@ -399,9 +453,16 @@ impl SwarmView {
         }
     }
 
-    /// Whether something can be typed.
-    fn typing(&self) -> bool {
+    /// Whether something can be typed: to those who discuss, or a follow-up once they are done. The
+    /// last sets them to work again, so it is never typed into a box that is not on show.
+    fn typing(&self, cx: &gpui::App) -> bool {
         self.swarm().is_some_and(Swarm::takes_words)
+            || self.asks() && (self.page() == Page::Board || !self.narrow(cx))
+    }
+
+    /// Whether what is typed is a follow-up.
+    fn asks(&self) -> bool {
+        !self.facts.closing && self.swarm().is_some_and(Swarm::takes_question)
     }
 
     /// What the page shows.
@@ -417,7 +478,8 @@ impl SwarmView {
 
     /// Opening from the Inbox leaves the board for the result, or the table without one.
     pub fn default_page(&mut self, cx: &mut Context<Self>) {
-        self.page = None;
+        (self.page, self.sheet) = (None, None);
+        self.lay_out();
         cx.notify();
     }
 
@@ -450,11 +512,15 @@ impl SwarmView {
 
     fn send(&mut self, cx: &mut Context<Self>) {
         let text = self.input.read(cx).text().to_owned();
-        if !self.typing() || self.sending.is_some() || text.trim().is_empty() {
+        if !self.typing(cx) || self.sending.is_some() || text.trim().is_empty() {
             return;
         }
         (self.sending, self.refused) = (Some(text.clone()), None);
-        cx.emit(SwarmEvent::Tell(text));
+        self.question = self.asks();
+        cx.emit(match self.question {
+            true => SwarmEvent::Ask(text),
+            false => SwarmEvent::Tell(text),
+        });
         cx.notify();
     }
 
@@ -484,7 +550,7 @@ impl SwarmView {
     /// The `@` the cursor is after with part of a name or nothing, and those it can be.
     fn named(&self, cx: &gpui::App) -> Option<(usize, Vec<&swarm::Member>)> {
         let input = self.input.read(cx);
-        if !self.typing() || input.selected() || input.composing() {
+        if !self.typing(cx) || input.selected() || input.composing() {
             return None;
         }
         let before = input.text().get(..input.cursor())?;

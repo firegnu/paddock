@@ -26,6 +26,15 @@ pub enum Scene {
     Done,
     /// As `Done`, and two of its agents cannot be ended the first time.
     Unclosed,
+    /// As `Done`, and it takes no follow-up.
+    Unaskable,
+    /// A follow-up (P5-271): just asked, with a draft, with its conclusion, stopped by the person,
+    /// and out of time.
+    Asked,
+    Redraft,
+    Answered,
+    Unanswered,
+    Expired,
     /// Over with a draft alone, and with nothing.
     Draft,
     Nothing,
@@ -54,6 +63,12 @@ impl Scene {
             "review" => Scene::Review,
             "done" => Scene::Done,
             "unclosed" => Scene::Unclosed,
+            "unaskable" => Scene::Unaskable,
+            "asked" => Scene::Asked,
+            "redraft" => Scene::Redraft,
+            "answered" => Scene::Answered,
+            "unanswered" => Scene::Unanswered,
+            "expired" => Scene::Expired,
             "draft" => Scene::Draft,
             "nothing" => Scene::Nothing,
             "lost" => Scene::Lost,
@@ -66,6 +81,14 @@ impl Scene {
                 _ => bail!("--swarm takes no {many}"),
             },
         })
+    }
+
+    /// Whether it is in a follow-up.
+    fn follows(self) -> bool {
+        matches!(
+            self,
+            Scene::Asked | Scene::Redraft | Scene::Answered | Scene::Unanswered | Scene::Expired
+        )
     }
 
     /// Whether its table is open from the start.
@@ -168,6 +191,108 @@ const DRAFT: &str = "## 答案
 ## 关键留言
 #2、#6、#7、#11";
 
+/// The follow-up of the mockup of P5-271, its seconds from when it was asked.
+const QUESTION: &str = "远端机器上的 agent 开的网页，也跟着它走吗？";
+const FOLLOWED: [(&str, f64, &str); 9] = [
+    ("用户", 0.0, QUESTION),
+    (
+        "claude",
+        35.0,
+        "跟。远端的 agent 在侧栏里也有自己的一行，按“机器加名字”记就行，和本机的同名也不会串。",
+    ),
+    (
+        "codex",
+        56.0,
+        "同意，但要补一条：断线时它会暂时从列表消失，不能当成结束。照初稿“消失才丢”的写法，断一次线网页就没了。",
+    ),
+    (
+        "agy",
+        82.0,
+        "@codex 说得对，hosts.rs 里断线和退出分得开。断线时先留着，连回来接着用。",
+    ),
+    (
+        LEAD,
+        110.0,
+        "【收场】三家一致：按机器加名字记，断线不算结束。下一次写初稿。",
+    ),
+    ("claude", 182.0, "同意"),
+    ("codex", 189.0, "同意，断线那条写清楚了。"),
+    ("canter", 193.0, "同意"),
+    ("agy", 200.0, "同意"),
+];
+/// How long after the first round it was asked.
+const LATER: f64 = 840.0;
+
+/// The conclusion of the first round.
+fn last() -> String {
+    let more = "- 后台那些页的消息只认当前页，不会改掉眼前这张。\n- 同名重开算新的";
+    let last = DRAFT.replace("- 同名重开算新的", more);
+    last.replace("#7、#11", "#7、#11、#15")
+}
+
+/// That of the follow-up.
+fn newer() -> String {
+    let more = "- 远端的 agent 按“机器加名字”记，和本机同名的不会串。\n- 断线时先留着，连回来接着用；真的退出了才丢。\n- 关掉窗格先留着";
+    let newer = last().replace(
+        "## 答案\n",
+        "## 答案\n这次问的是远端 agent 开的网页。结论不变，多了两条：远端的也跟着走，断线不算结束。\n\n",
+    );
+    let newer = newer.replace("- 关掉窗格先留着", more);
+    newer.replace("#7、#11、#15", "#7、#11、#15、#20、#21")
+}
+
+/// The swarm in the follow-up `scene`, and how many of [`FOLLOWED`] are on its board.
+fn followed(scene: Scene, cwd: &Path) -> (Value, usize) {
+    let four: &[&str] = &["claude", "codex", "agy", "canter"];
+    let (phase, said, thinking, elapsed, reason): (_, usize, &[&str], f64, _) = match scene {
+        Scene::Redraft => ("reviewing", 5, four, 160.0, None),
+        Scene::Answered => ("ended", 9, &[], 215.0, Some("done")),
+        Scene::Unanswered => ("ended", 3, &[], 95.0, Some("stopped")),
+        Scene::Expired => ("ended", 4, &[], 1320.0, Some("timeout")),
+        _ => ("discussing", 2, &["codex"], 62.0, None),
+    };
+    let (mut swarm, _) = swarm(Scene::Done, cwd);
+    for member in swarm["members"].as_array_mut().into_iter().flatten() {
+        let id = member["id"].as_str().unwrap_or_default().to_owned();
+        if thinking.contains(&&*id) {
+            member["state"] = json!("thinking");
+        }
+        if id != LEAD {
+            let spoke = FOLLOWED[..said.min(5)]
+                .iter()
+                .filter(|(who, ..)| *who == id);
+            member["turns_left"] = json!(2 - spoke.count());
+        }
+    }
+    let conclusion = (scene == Scene::Answered).then(newer);
+    let draft = matches!(scene, Scene::Redraft | Scene::Answered).then(newer);
+    for (key, value) in [
+        ("phase", json!(phase)),
+        ("end_reason", json!((phase == "ended").then_some("done"))),
+        (
+            "postman",
+            json!(if phase == "ended" {
+                "exited"
+            } else {
+                "running"
+            }),
+        ),
+        ("elapsed", json!(elapsed)),
+        ("minutes", json!(10)),
+        ("turns", json!(2)),
+        ("last_n", json!(SAID.len() + said)),
+        ("draft", json!(draft)),
+        ("round", json!(2)),
+        ("conclusion", json!(conclusion.clone().unwrap_or_else(last))),
+    ] {
+        swarm[key] = value;
+    }
+    let round = json!({"round": 2, "question": QUESTION, "first_n": SAID.len() + 1,
+        "end_reason": reason, "conclusion": conclusion});
+    swarm["rounds"].as_array_mut().unwrap().push(round);
+    (swarm, said)
+}
+
 /// What one that thinks is at, and for how many seconds.
 fn doing(kind: &str) -> (&'static str, f64) {
     match kind {
@@ -188,6 +313,10 @@ fn kind(id: &str) -> &str {
 
 /// The swarm in `scene` without its messages, and how many of [`SAID`] are on its board.
 fn swarm(scene: Scene, cwd: &Path) -> (Value, usize) {
+    if scene.follows() {
+        let (swarm, _) = followed(scene, cwd);
+        return (swarm, SAID.len());
+    }
     let four = ["claude", "codex", "agy", "canter"];
     let (phase, said, thinking, elapsed): (&str, usize, &[&str], f64) = match scene {
         Scene::New | Scene::Refused => ("first_round", 0, &four, 6.0),
@@ -196,11 +325,15 @@ fn swarm(scene: Scene, cwd: &Path) -> (Value, usize) {
         Scene::Talk | Scene::Many(_) => ("discussing", 10, &["agy"], 322.0),
         Scene::Stuck | Scene::Tasks => ("discussing", 10, &[], 322.0),
         Scene::Review => ("reviewing", 15, &["claude", "agy"], 645.0),
-        Scene::Done | Scene::Unclosed | Scene::Past | Scene::PastOnly => ("ended", 17, &[], 772.0),
+        Scene::Done | Scene::Unaskable | Scene::Unclosed | Scene::Past | Scene::PastOnly => {
+            ("ended", 17, &[], 772.0)
+        }
         Scene::Draft => ("ended", 17, &[], 1310.0),
         Scene::Nothing => ("ended", 11, &[], 365.0),
         Scene::Lost => ("discussing", 10, &[], 322.0),
         Scene::Unknown => ("voting", 10, &["agy"], 322.0),
+        // Those are made in [`followed`].
+        _ => unreachable!(),
     };
     let mut ids: Vec<String> = four.map(str::to_owned).to_vec();
     if scene == Scene::New || scene == Scene::Refused {
@@ -241,7 +374,7 @@ fn swarm(scene: Scene, cwd: &Path) -> (Value, usize) {
     );
     let done = matches!(
         scene,
-        Scene::Done | Scene::Unclosed | Scene::Past | Scene::PastOnly
+        Scene::Done | Scene::Unaskable | Scene::Unclosed | Scene::Past | Scene::PastOnly
     );
     let reason = match scene {
         _ if done => Some("done"),
@@ -250,11 +383,7 @@ fn swarm(scene: Scene, cwd: &Path) -> (Value, usize) {
         _ => None,
     };
     let draft = (done || matches!(scene, Scene::Review | Scene::Draft)).then_some(DRAFT);
-    let conclusion = done.then(|| {
-        let more = "- 后台那些页的消息只认当前页，不会改掉眼前这张。\n- 同名重开算新的";
-        let last = DRAFT.replace("- 同名重开算新的", more);
-        last.replace("#7、#11", "#7、#11、#15")
-    });
+    let conclusion = done.then(last);
     let postman = match (scene, phase) {
         (Scene::Lost, _) => "lost",
         (_, "ended") => "exited",
@@ -269,6 +398,8 @@ fn swarm(scene: Scene, cwd: &Path) -> (Value, usize) {
     let swarm = json!({"ok": true, "id": ID, "topic": topic, "cwd": cwd, "task": task, "phase": phase,
         "end_reason": reason, "postman": postman, "opened_by": "用户", "elapsed": elapsed,
         "minutes": 20, "turns": 4, "last_n": said, "draft": draft, "conclusion": conclusion,
+        "round": 1, "rounds": [{"round": 1, "question": null, "first_n": 1,
+            "end_reason": reason, "conclusion": conclusion}],
         "members": members});
     (swarm, said)
 }
@@ -379,7 +510,9 @@ fn write_past(home: &Path, cwd: &Path, now: f64) -> Result<()> {
         lines.push(
             json!({"id": id, "topic": topic, "cwd": place, "task": null, "phase": "closed",
                 "end_reason": reason, "postman": "exited", "started_at": started,
-                "ended_at": started + minutes * 60.0, "members": ids, "has_conclusion": done})
+                "ended_at": started + minutes * 60.0, "members": ids, "has_conclusion": done,
+                // One of them was asked on, twice.
+                "round": if nth == 1 { 3 } else { 1 }})
             .to_string(),
         );
         let (mut swarm, _) = swarm(if done { Scene::Done } else { Scene::Nothing }, cwd);
@@ -508,6 +641,44 @@ fn write_on_tasks(home: &Path, cwd: &Path, now: f64) -> Result<()> {
     Ok(())
 }
 
+/// Writes the messages of a follow-up's `scene` into `dir`; and what comes once one is asked of a
+/// swarm that is done: `next-*`, its heads, and `later-*`, its messages.
+fn write_followed(scene: Scene, dir: &Path, cwd: &Path, now: f64) -> Result<()> {
+    let (began, there) = match scene.follows() {
+        true => {
+            let (swarm, said) = followed(scene, cwd);
+            (now - swarm["elapsed"].as_f64().unwrap_or(0.0), said)
+        }
+        false => (now, 0),
+    };
+    for (n, (from, at, text)) in FOLLOWED.iter().enumerate() {
+        let role = match *from {
+            LEAD => "leader",
+            "用户" => "user",
+            _ => "member",
+        };
+        let message = json!({"n": SAID.len() + n + 1, "from": from, "role": role,
+            "at": began + at, "text": text});
+        let kind = if n < there { "m" } else { "later" };
+        let name = format!("{kind}-{}", SAID.len() + n + 1);
+        fs::write(dir.join(name), message.to_string())?;
+    }
+    for (name, scene) in [
+        ("asked", Scene::Asked),
+        ("redraft", Scene::Redraft),
+        ("answered", Scene::Answered),
+    ] {
+        let (mut swarm, _) = followed(scene, cwd);
+        swarm["started_at"] = json!(now - LATER);
+        swarm["round_started_at"] = json!(now);
+        fs::write(dir.join(format!("next-{name}")), head(&swarm))?;
+    }
+    if scene == Scene::Unaskable {
+        fs::write(dir.join("unaskable"), "")?;
+    }
+    Ok(())
+}
+
 /// Writes what the run's `ranch` and `corral` answer with into `home/swarm`: `head`, a file for
 /// each message, and the agents, each as `corral status` has it.
 pub fn write(scene: Scene, home: &Path, cwd: &Path, now: f64) -> Result<()> {
@@ -515,13 +686,26 @@ pub fn write(scene: Scene, home: &Path, cwd: &Path, now: f64) -> Result<()> {
     fs::create_dir_all(dir.join("status"))?;
     let (mut swarm, said) = swarm(scene, cwd);
     let elapsed = swarm["elapsed"].as_f64().unwrap_or(0.0);
-    swarm["started_at"] = json!(now - elapsed);
+    // When the first round began, and the one it is in.
+    let began = match scene.follows() {
+        true => now - elapsed - LATER,
+        false => now - elapsed,
+    };
+    swarm["started_at"] = json!(began);
+    swarm["round_started_at"] = json!(now - elapsed);
     fs::write(dir.join("head"), head(&swarm))?;
     // What `stop` and `close` make of it.
     let mut after = swarm.clone();
     after["phase"] = json!("ended");
     after["postman"] = json!("exited");
-    after["end_reason"] = json!("stopped");
+    // A conclusion from before stands.
+    after["end_reason"] = json!(if scene.follows() { "done" } else { "stopped" });
+    if let Some(round) = after["rounds"]
+        .as_array_mut()
+        .and_then(|all| all.last_mut())
+    {
+        round["end_reason"] = json!("stopped");
+    }
     for member in after["members"].as_array_mut().context("no members")? {
         member["state"] = json!("waiting");
         member["problem"] = Value::Null;
@@ -543,9 +727,10 @@ pub fn write(scene: Scene, home: &Path, cwd: &Path, now: f64) -> Result<()> {
             _ => "member",
         };
         let message = json!({"n": n + 1, "from": from, "role": role,
-            "at": now - elapsed + at, "text": text});
+            "at": began + at, "text": text});
         fs::write(dir.join(format!("m-{}", n + 1)), message.to_string())?;
     }
+    write_followed(scene, &dir, cwd, now)?;
     if scene == Scene::Unknown {
         let message = json!({"n": said + 1, "from": "裁判", "role": "judge", "at": now,
             "text": "先投票：缺号的页要不要保留？"});
@@ -638,7 +823,27 @@ ls)
     fi
     if [ -f "$dir/ls-past" ]; then lines="$lines${lines:+,}$(/bin/cat "$dir/ls-past")"; fi
     printf '{"ok":true,"swarms":[%s]}\n' "$lines" ;;
-show) show "$4" "$2" ;;
+show)
+    # A follow-up goes on by itself: an answer, a draft after six seconds, its conclusion after twelve.
+    if [ -f "$dir/asked" ]; then
+        age=$(($(/bin/date +%s) - $(/bin/cat "$dir/asked")))
+        come() { for n in "$@"; do [ -f "$dir/later-$n" ] && /bin/mv "$dir/later-$n" "$dir/m-$n"; done; }
+        [ $age -ge 2 ] && come 19
+        [ $age -ge 6 ] && come 20 21 22
+        [ $age -ge 6 ] && /bin/cp "$dir/next-redraft" "$dir/head"
+        [ $age -ge 12 ] && come 23 24 25 26
+        [ $age -ge 12 ] && /bin/cp "$dir/next-answered" "$dir/head"
+    fi
+    show "$4" "$2" ;;
+ask)
+    if [ -f "$dir/unaskable" ]; then
+        echo '{"ok":false,"error":"denied","message":"组长已经退出，追问需要原组长和至少两家参加者"}'
+        exit 4
+    fi
+    /bin/mv "$dir/later-18" "$dir/m-18"
+    /bin/date +%s > "$dir/asked"
+    /bin/cp "$dir/next-asked" "$dir/head"
+    show 0 none ;;
 start)
     /bin/sleep 2
     if [ -f "$dir/refused" ]; then
