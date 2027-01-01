@@ -216,6 +216,7 @@ pub fn bindings() -> Vec<KeyBinding> {
         ),
         KeyBinding::new("cmd-w", CloseWindow, Some(crate::new_swarm_view::CONTEXT)),
         KeyBinding::new("escape", Cancel, Some(crate::new_swarm_view::CONTEXT)),
+        KeyBinding::new("enter", OpenSelected, Some(crate::new_swarm_view::MODEL)),
         KeyBinding::new("enter", OpenSelected, Some(crate::new_agent_view::FIELD)),
         KeyBinding::new(
             "enter",

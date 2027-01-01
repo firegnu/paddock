@@ -51,7 +51,7 @@ use std::{
 const HELP: &str = "shot --out FILE.png [--layer none|overview|menubar|kanban|inbox|settings|look] [--look FOLDER] [--light] [--theme NAME] [--pane AGENT] \
 [--asks command|long|wide|question|questions|nothing] [--limits plenty|low|used-up|old|unknown|missing] [--mouse X,Y] \
 [--chat idle|working|asking|approval|unsupported|typing|merged|long] \
-[--swarm new|refused|first|talk|stuck|starting|review|done|unclosed|draft|nothing|asked|redraft|answered|unanswered|expired|unaskable|lost|unknown|opening|unread|past|past-only|tasks|HOW-MANY] \
+[--swarm new|old|refused|first|talk|stuck|starting|review|done|unclosed|draft|nothing|asked|redraft|answered|unanswered|expired|unaskable|lost|unknown|opening|unread|past|past-only|tasks|models|HOW-MANY] \
 [--quiet HOURS] [--hour 17:30] [--at SECONDS] [--private new|tasks] \
 [--size WIDTHxHEIGHT] [--ui-size PX] [--sidebar WIDTH] [--right WIDTH] [--workspaces] [--icons FOLDER] [--do 'STEP']...
 --workspaces adds more repositories and agents, in workspaces and in none.
@@ -68,6 +68,7 @@ stopped and expired ran out of time. done takes one and goes through these in so
 unaskable refuses it.
 --swarm unclosed is done, and the first Close swarm leaves two of its agents.
 --swarm opening has its agents before ranch tells of it; unread is one ranch cannot read.
+--swarm old is new with a ranch that cannot choose models; models has several of a kind at the table.
 --swarm starting has one agent waiting at startup. With --layer inbox the table stays in the background.
 --quiet leaves no agents: --layer overview is then a picture, of --hour, --at so long after it began.
 --private new is a repository with no tasks, not asked yet who they are for; its controller works a

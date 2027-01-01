@@ -721,14 +721,7 @@ impl SwarmView {
                 )
             })
             .children(lines);
-        let mut tip = format!("{}: {}", member.name(), swarm.word(member));
-        if let Some(left) = member.turns_left.filter(|_| swarm.live()) {
-            tip.push_str(&format!(", {left} left"));
-        }
-        if let Some(problem) = &member.problem {
-            tip.push_str(&format!("\n{problem}"));
-        }
-        let tip = Tip::new(tip, &self.theme, ui);
+        let tip = Tip::new(swarm.about(member), &self.theme, ui);
         let wide = table.seats.words();
         let (id, agent) = (member.id.clone(), member.agent.clone());
         let (left, top) = (x - wide / 2.0, y - seat / 2.0);

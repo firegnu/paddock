@@ -103,6 +103,7 @@ pub mod sidebar;
 pub mod skills;
 pub mod sunk;
 pub mod swarm;
+pub mod swarm_roster;
 pub mod swarm_send_view;
 mod swarm_table;
 pub mod swarm_view;

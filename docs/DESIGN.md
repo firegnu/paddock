@@ -43,7 +43,8 @@ paddock 与 Saddle 在代码上完全分开：用到的 Saddle 代码迁入 padd
   | --- | --- | --- |
   | `corral` 命令（`ls`/`status`/`attach`/`start`/`stop`/`reply`/`send` 等）及其 JSON 输出 | ranch（迁入前随 Saddle 安装） | 照公开格式调用，格式变化时 paddock 跟进。收件箱用 `send` 送用户打的字（§13 P5-87），干活中支持插话的 agent 用 `--steer`（P5-199）。总览页读 `ls`／`status` 的 `started_by`、`questions`、`command`，开着时一分钟读一次 `history`（ranch R61，旧版没有就不画以前的；§13 P5-216）。agent 窗格的聊天读 `transcript`，能不能读只看 `status` 的 `supports.transcript`（ranch R71，没有这个字段就当不支持），`Stop` 用 `keys <名字> esc`（§13 P5-230），模型和强度也从 `transcript` 来（ranch R83，旧版没有就用标签；§13 P5-241）。Voice 只在本机大主控空闲时送转写原文（P5-205b） |
   | `corral integration status`、`corral integration install\|uninstall --agent <种类> [--dry-run \| --yes]`（R6）、`corral install-skills --target <位置> --yes`、`ranch dispatch install-skills [--dry-run \| --target <位置> --yes]` 及其 JSON 输出 | ranch（R4 起，约定在 ranch `docs/CONTRACT.md`） | 只有 Settings › Agents › Integrations 用（§13 P5-94）：打开那一页、点 Refresh、装完后读；装技能、装／卸插件只在用户在确认框里点了之后跑（§13 P5-98）。不认识的 `hooks` 值照原样显示，不认识的技能状态当作没事可做 |
-  | `ranch swarm start\|ls\|show\|tell\|ask\|stop\|close` 及其 JSON 输出（R86、R91） | ranch（约定在 ranch `docs/CONTRACT.md`） | 圆桌页面用（§13 P5-265、P5-271）：读只用 `ls` 和 `show --after`，其余只在用户点了之后跑。不认识的取值照原文显示，多出来的字段不理。哪些 agent 是哪一场的，看 `corral status` 的 `swarm` 标签 |
+  | `ranch swarm start\|ls\|show\|tell\|ask\|stop\|close\|kinds\|models` 及其 JSON 输出（R86、R91、R95） | ranch（约定在 ranch `docs/CONTRACT.md`） | 圆桌页面用（§13 P5-265、P5-271）：读只用 `ls` 和 `show --after`，其余只在用户点了之后跑；打开开场窗口时问一次 `kinds`，点开某一种的模型选单时才问 `models`（P5-275）。不认识的取值照原文显示，多出来的字段不理。哪些 agent 是哪一场的，看 `corral status` 的 `swarm` 标签 |
+  | `~/.claude/settings.json` 的 `model`、`effortLevel`，`~/.codex/config.toml` 的 `model`、`model_reasoning_effort` | Claude Code、Codex（不是给 paddock 的约定，随时可能变） | 只读这四项，只给 swarm 的开场窗口显示默认是什么（§13 P5-275），每次打开读一次。不写、不存、不传给 ranch；读不到或读不懂就只写 `Default model`、`Default` |
   | 插件协议 | ranch（迁入前在 Saddle） | paddock 做自己的插件系统：进程、命令、生命周期部分沿用这份协议，界面部分 paddock 自定（下文“插件”） |
   | 遥测命令（迁入前是 `saddle telemetry …`）、Drover 的公开命令 | 遥测归 ranch；Drover 在 Saddle（第 8 步再定） | 需要时照公开命令调用 |
   | `cairn` 命令（PATH 上的 `cairn`）及其 JSON 输出 | 独立仓库 `../cairn` | 只调用 `cairn status --json`、`cairn show --json`、`cairn adopt` 三条（P5-55），和 cairn 0.3.0 起的 `cairn list --json --limit N`、`cairn show <ID> --json` 两条（P5-79）；不读它的数据库、配置和 hook 文件，不装不卸 hook。前三条的输出从 cairn 0.2.0 起是它的公开约定（cairn DESIGN §7.1，只加不改）：`status --json` 的 `agents.*.installed`、`agents.*.last_seen`（P5-78）、`project.status`、`spool.pending_json`，`show --json` 的 `text`、`record_ids` 和 `{"status":"no_data"}`，`adopt` 的退出码。后两条是 0.3.0 加进同一份约定的：`list --json` 的 `total` 和 `records` 里每条的 `id`、`created_at`、`agent`、`branch`、`kind`、`summary`、`source_id`（P5-110）、`session_id`、`line_path`（P5-214，只读，不收取暂存区）；`show <ID> --json` 的 `created_at`、`agent`、`session_id`、`branch`、`body` 和 `correction`（同样的字段；它会先收取暂存区）。不认识的字段忽略；0.1.0 没有 `last_seen`，0.2.0 及更早的 `list` 不认识 `--json`（退出码 2），都照样能用。cairn P1-27 起 `status --json` 多一家 `agents.canter`（同样的 `installed`、`last_seen`），`list --json` 的 `agent` 和账的 `created_by` 多一个 `canter`；没有 `agents.canter` 的旧版当作不知道（§13 P5-200） |
@@ -1319,8 +1320,8 @@ paddock 与 Saddle 在代码上完全分开：用到的 Saddle 代码迁入 padd
   - 最弱的字落在选中行的底上仍只有 2.7:1（原来 2.3）：再亮就和上一档分不开。
   - 三条由测试管住（`memphis_words_read_and_stand_apart`）：最弱的字够清楚、四档字拉得开、关键字和代码分得开。
 - **swarm 圆桌（P5-265，样稿 `docs/设计稿/P5-265-swarm页面/swarm.html` 的乙2）**（用户 12-31：“我不想命令行跑，因为我没法把控每一个agent的进度，而且我想实时的看留言板的讨论。”看过样稿：“可以，就定圆桌标签页，写 P5-265 任务文件吧”）：
-  - 讨论由 ranch 跑，paddock 只是看它的窗口：关掉标签页、关掉 paddock 讨论照跑，再打开接着看。没有带 `swarm` 标签的 agent、也没开着圆桌时，一次 `ranch` 都不跑（两处除外，都只读一次 `ls`、不轮询：用户打开往期列表时，见 P5-270；看板露在眼前或切换仓库时，见 P5-266），画面、存盘、起的命令都和以前一样。只在本机；正看别的机器时照 `New Shell` 的办法。
-  - 入口：左下角菜单、菜单栏 Agent 菜单和 ⌘P 的 `New Swarm…`。开场窗口写题目、选 2 到 4 家（先选好 claude、codex、agy）、选目录（先填当前窗格的）；次数和时间用 ranch 的默认。题目写进临时文件用 `--file` 传，用完就删：直接写在命令行上，`-` 开头的会被 ranch 当成选项。开不起来时 ranch 的原因写在窗口里，填好的都在。
+  - 讨论由 ranch 跑，paddock 只是看它的窗口：关掉标签页、关掉 paddock 讨论照跑，再打开接着看。没有带 `swarm` 标签的 agent、也没开着圆桌时，一次 `ranch` 都不跑（三处除外，都不轮询：用户打开往期列表时读一次 `ls`，见 P5-270；看板露在眼前或切换仓库时读一次 `ls`，见 P5-266；打开开场窗口时问谁能参加，见 P5-275），画面、存盘、起的命令都和以前一样。只在本机；正看别的机器时照 `New Shell` 的办法。
+  - 入口：左下角菜单、菜单栏 Agent 菜单和 ⌘P 的 `New Swarm…`。开场窗口写题目、排谁参加（先是 claude、codex、agy 各一个，见 P5-275）、选目录（先填当前窗格的）；次数和时间见 P5-267。题目写进临时文件用 `--file` 传，用完就删：直接写在命令行上，`-` 开头的会被 ranch 当成选项。开不起来时 ranch 的原因写在窗口里，填好的都在。
   - 圆桌是窗格里显示的第四种内容（`Shown::Swarm(场号)`），不算空窗格：点 agent、新开 shell、新开 agent 都不占它。同一场只有一张桌子，再点左侧栏那行就回到它。
   - 存盘：标签页里写成空窗格，另有一个可选字段 `swarms` 记哪个标签页的哪个窗格是哪一场，没有时不写。旧版读新文件时那里是空窗格，别的标签页都在；这个字段读不懂或对不上空窗格时，只当没有圆桌。
   - 桌子：组长坐最上面，别人按 `members` 的顺序均匀排开。桌沿一圈是总时间，名字外一圈是还剩几条（追问时都按那一轮算，见 P5-271），谁叫了谁是沿桌沿的一道弧。座位分三档：6 个以内全写，13 个以内写名字、正在想的写用时、出了事的写状态，再多只剩图标和要紧的名字。“想了多久、手上在做什么”来自 `corral status`。
@@ -1343,6 +1344,15 @@ paddock 与 Saddle 在代码上完全分开：用到的 Saddle 代码迁入 padd
   - 送出去的依次是 `From swarm <场号> in <目录>, “<题目>”:`（目录 P5-273：结论里的文件是相对路径；不知道目录时不写）、整篇结论原文、一行怎么查完整讨论（`To read the whole discussion, run: ranch swarm show <场号>`，P5-272：留言不送，结论里却常写“见 #7”）、用户的话；没写话时末尾是 `Just read it for now. I’ll tell you what to do next.`。只有初稿时按钮是 `Send draft to…`，开头写明是没谈完的初稿；都没有时没有这个按钮。用公开的 `corral send`，整段作为一个参数传，不经 shell。终端选中文字的 `Send to…`（P5-148c）没有动：它总是预选第一个，这里不能。
   - 没送成时写原因，选的人和写的话留到送成为止，关掉面板再打开也在（paddock 退出就没了）。送到后那一条写送给谁、几点，还能再送给别人；解散以后照样能送。只是送到：不改任务文件，不派活，不解散。
   - 解散都要再确认一次，写明关掉几个 agent、留下什么。左侧栏谈完的那一行，鼠标移上去时间换成 `×`，在那一行里确认，不打开圆桌。没全关掉时，圆桌和那一行都写是哪几个，能再点。解散后圆桌还开着，写 `Closed. You can find it again in Past Swarms.`；从往期打开的写 `You can still read everything here.`。
+- **swarm 谁参加由用户排名单（P5-275，样稿 `docs/设计稿/P5-275-swarm名单/swarm.html` 的甲）**：种类、模型、强度、几个都由用户定，同一种可以有好几行。
+  - 一行一种配法，组长单独一行，只选模型和强度，固定是 Claude Code。`Add agents` 选种类，加在最后。能用哪几种、各有哪些强度、最少最多几个，都以 `ranch swarm kinds` 为准，paddock 不写死；到了上限不能再加，个数不对不能开，都写明。
+  - 名单没动过，起的命令和以前一字不差（`--with claude,codex,agy`）；每种一个、都用默认，也还用 `--with`。其余写进只有自己能读的临时文件用 `--roster` 传，没选的项不写。
+  - 模型：claude、codex 用 New Agent 那份列表；`model_list` 是真的问 `ranch swarm models <种类>`，在后台问，问不到写原因；别的没有列表。名字都能自己打，paddock 不查对错。
+  - 强度：按 `kinds` 给的选，模型自己的更窄就只给它的；换了模型、原来的强度不能用时回到默认。`max`、`ultra`、`persistent` 一律不给选；没得选的写 `–`。
+  - 默认是什么写出来，如 `Default (opus)`，来源见 §3 的表；只是显示，不传。
+  - ranch 旧（`kinds` 退出码 2）时只有原来四种、每种一个、2 到 4 个，并写一行请更新 ranch；`kinds` 因为别的原因失败时也这样，写真正的原因。
+  - 窗口宽 680，行多了变高，放不下时中间滚动，`Start swarm` 一直看得见。菜单和看板卡片开的是同一个窗口；名单和目录、次数一样，题目还在就留着。名单是独立的数据（`swarm_roster.rs`），以后可以从外面填（P5-277）。
+  - 开场后名字照 ranch 的：`claude`、`claude-2`；`@claude-2` 不当成 `@claude`。鼠标停在圆桌的座位上，提示里有它的模型和强度，没选过写 `Default model and effort`；自己选过模型的出错停下时，提示看看模型名。
 - **swarm 谈完了在铃铛里提醒（P5-269）**：用圆桌已经读到的本机状态，和看板 Loop 一样在收件箱各占一行，铃铛也数。解散了就不再提醒。
   - 谈完还没看的场次进 `New replies`，写题目第一行和 `Conclusion ready`，没有结论就写 `No conclusion`、原因和有没有初稿；追问的写法见 P5-271。用户叫停的不提醒。点这一行关掉收件箱，切回 This Mac，打开或跳到那场的结论或初稿，都没有就看圆桌。
   - 点过，或窗口在前台、那一场的圆桌正显示着，就算看过。只在左侧栏看到不算。看过的场号记在本机数据目录的 `swarm-read.json`，第一轮只存场号，追问的那几轮存 `场号#第几轮`，没看过的重开后还提醒。
