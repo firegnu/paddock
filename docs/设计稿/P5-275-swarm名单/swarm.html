@@ -32,9 +32,9 @@ h1{font-size:22px;color:var(--bright);margin:0 0 4px}h2.s{font-size:17px;color:v
 .ln{color:var(--bright);border-bottom:1px dashed var(--faint);line-height:16px}.ln:hover{border-color:var(--acc);color:var(--acc)}
 .pop{position:absolute;left:24px;bottom:80px;background:var(--float);border:1px solid var(--line2);border-radius:12px;box-shadow:0 12px 34px #0009;padding:8px 8px 8px 14px;display:grid;gap:4px;width:270px}.pop div{display:flex;align-items:center}
 /* new */
-.cap{min-height:88px}.dlg{gap:15px}
+.cap{min-height:88px}.dlg{gap:15px;width:680px}.grid{grid-template-columns:repeat(auto-fit,680px)}main{max-width:1480px}
 .rows{border:1px solid var(--line2);border-radius:12px;background:var(--field)}
-.r{display:grid;grid-template-columns:106px minmax(0,1fr) 94px 96px 24px;align-items:center;gap:6px;padding:4px 6px 4px 12px;min-height:40px}.r+.r{border-top:1px solid var(--line)}
+.r{display:grid;grid-template-columns:88px minmax(0,1fr) 138px 90px 24px;align-items:center;gap:3px;padding:4px 6px 4px 12px;min-height:40px}.r+.r{border-top:1px solid var(--line)}
 .nm{display:flex;align-items:center;gap:9px;color:var(--bright);font-weight:500;white-space:nowrap}
 .pk{position:relative;min-width:0}.pk>button{width:100%;height:30px;padding:0 8px;border-radius:8px;display:flex;align-items:center;gap:6px;color:var(--bright)}.pk>button span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.pk>button svg{color:var(--faint)}.pk>button:hover,.pk>.open{background:var(--line)}.pk .def{color:var(--dim)}.pk .no{padding:0 8px;color:var(--faint)}
 .r .st{height:28px}.r .st button{width:28px;height:28px}.r .st output{min-width:34px}
@@ -53,7 +53,7 @@ pre{font:12px/1.5 "SF Mono",Menlo,monospace;color:var(--dim);margin:12px 0 0 4px
 </style>
 <body><main>
 <div class="row"><h1>P5-275 开场名单：种类、模型、强度、几个</h1><span class="g"></span><button id="theme">看浅色</button></div>
-<p>三种摆法，都能点，三个窗口用同一份名单，改一个另外两个跟着变。最下面是真正交给 ranch 的内容。除了名单，窗口别的地方和现在一样。</p>
+<p>用户 2027-01-01 定甲。claude、codex 的默认写出是哪个模型、哪一档强度；窗口从 600 加宽到 680 才放得下。乙、丙留着对照。最下面是真正交给 ranch 的内容。除了名单，窗口别的地方和现在一样。</p>
 <div class="try" id="try"></div>
 <div class="grid" id="opts"></div>
 <h2 class="s">开场以后，在圆桌上点开某一个</h2>
@@ -67,6 +67,7 @@ const K={pi:'<path fill="currentColor" d="M12 8H8V4H0V0H12V8ZM16 16H12V8H16V16ZM
 const kind=(k,s=18)=>`<svg width="${s}" height="${s}" viewBox="0 0 16 16" style="color:var(--${k})">${K[k]}</svg>`;
 const ALL=['claude','codex','agy','canter','pi','omp'],MOST=10;
 const NM={claude:['opus[1m]','fable','opus','sonnet','haiku'],codex:['gpt-6.1-sol','gpt-6-astra','gpt-6-sol','gpt-6-luna'],agy:['gemini-4-neon-high','gemini-4-neon-low'],canter:[],pi:['deepseek/deepseek-flash','deepseek/deepseek-pro','openai/gpt-6-sol'],omp:['deepseek/deepseek-flash','openai/gpt-6-sol']};
+const DF={claude:['opus','xhigh'],codex:['gpt-6.3-astra','high']},df=(k,f)=>{const v=DF[k]?.[f==='m'?0:1];return v?`Default (${v})`:f==='m'?'Default model':'Default'};
 const E5=['low','medium','high','xhigh'],EF={claude:E5,codex:E5,agy:null,canter:null,pi:['off','minimal',...E5],omp:['off','minimal',...E5]};
 const row=(k,n=1,m='',e='')=>({k,n,m,e});
 const SC={'默认':[[row('claude'),row('codex'),row('agy')]],'两个 Opus 加一个 Sonnet':[[row('claude',2,'opus[1m]','high'),row('claude',1,'sonnet'),row('codex')],{m:'opus[1m]',e:'high'}],'六种都来，10 个':[[row('claude',2,'opus[1m]','high'),row('claude',1,'sonnet'),row('codex',2,'gpt-6-astra','high'),row('agy',1,'gemini-4-neon-high'),row('canter'),row('pi',2,'deepseek/deepseek-flash'),row('omp')]],'只剩 1 个':[[row('claude')]],'ranch 太旧':[[row('claude'),row('codex'),row('agy')],null,1]};
@@ -77,9 +78,9 @@ const at=i=>i==='L'?LD:R[i],kk=i=>i==='L'?'claude':R[i].k,is=(o,i,f)=>open===[o,
 const label=x=>[x.m,x.e].filter(Boolean).join(' · ')||'Default';
 function menu(o,i,f){const x=at(i),k=kk(i),list=f==='m'?NM[k]:EF[k];
  const b=(v,t)=>`<button class="${x[f]===v?'on':''}" data-v="${i},${f},${v}">${t}</button>`;
- return`<div class="menu">${f==='m'?`<input aria-label="Model" placeholder="${list.length?'Find or type a model':'Type a model'}" data-in="${i}">`:''}${b('','Default')}${list.length?'<hr>':''}${list.map(v=>b(v,v)).join('')}</div>`}
-const pick=(o,i,f)=>{const x=at(i),k=kk(i);if(f==='e'&&!EF[k])return`<div class="pk"><div class="no" title="${k} has no effort to choose">–</div></div>`;const t=f==='m'?'Default model':'Default';
- return`<div class="pk"><button class="${is(o,i,f)?'open':''}" data-o="${o},${i},${f}" aria-label="${f==='m'?'Model':'Effort'}"><span class="${x[f]?'':'def'}">${x[f]||t}</span>${L(I.down,13)}</button>${is(o,i,f)?menu(o,i,f):''}</div>`};
+ return`<div class="menu">${f==='m'?`<input aria-label="Model" placeholder="${list.length?'Find or type a model':'Type a model'}" data-in="${i}">`:''}${b('',df(k,f))}${list.length?'<hr>':''}${list.map(v=>b(v,v)).join('')}</div>`}
+const pick=(o,i,f)=>{const x=at(i),k=kk(i);if(f==='e'&&!EF[k])return`<div class="pk"><div class="no" title="${k} has no effort to choose">–</div></div>`;const t=df(k,f);
+ return`<div class="pk"><button class="${is(o,i,f)?'open':''}" data-o="${o},${i},${f}" title="${x[f]||(DF[k]?t:'Whatever it is set to use itself')}" aria-label="${f==='m'?'Model':'Effort'}"><span class="${x[f]?'':'def'}">${x[f]||t}</span>${L(I.down,13)}</button>${is(o,i,f)?menu(o,i,f):''}</div>`};
 const st=(o,i)=>`<span class="st"><button aria-label="Fewer" data-n="${i},-1" ${R[i].n>1?'':'disabled'}>${L(I.minus,14)}</button><output>${R[i].n}</output><button aria-label="More" data-n="${i},1" ${old||sum()>=most()?'disabled':''}>${L(I.plus,14)}</button></span>`;
 const plain=i=>old?`<span class="dim" style="grid-column:2/5">Default model</span>`:'';
 const line=(o,i)=>`<div class="r"><span class="nm">${kind(R[i].k)}${R[i].k}</span>${old?plain(i):pick(o,i,'m')+pick(o,i,'e')+st(o,i)}<button class="rm" title="Remove" data-x="${i}">${L(I.x,13)}</button></div>`;
@@ -101,10 +102,10 @@ ${old?'<div class="why"><span>Update ranch to choose models, efforts and how man
 <div class="foot"><p>A Lead (Claude Code) joins to run it, and wraps up when time is out. They’re asked not to change any files, but nothing stops them.</p><button class="pri" ${sum()<2?'disabled':''}>Start swarm</button></div></div>`}
 const cmd=()=>{const bare=R.every(r=>!r.m&&!r.e&&r.n===1)&&new Set(R.map(r=>r.k)).size===R.length&&!LD.m&&!LD.e;if(bare)return`--with ${R.map(r=>r.k).join(',')||'…'}      （和现在一样）`;
  const o=x=>JSON.stringify(Object.fromEntries(Object.entries({kind:x.k,model:x.m,effort:x.e,count:x.n>1?x.n:0}).filter(([,v])=>v)));return`--roster -\n{"members":[\n  ${R.map(o).join(',\n  ')}]${LD.m||LD.e?`,\n "leader":${o({m:LD.m,e:LD.e})}`:''}}`};
-function draw(){const cap=(t,d,r)=>`<div class="cap"><b>${t}</b>${r?'<i>建议选这个</i>':''}<span>${d}</span></div>`,c=`<pre>${cmd()}</pre>`;
+function draw(){const cap=(t,d,r)=>`<div class="cap"><b>${t}</b>${r?'<i>选定</i>':''}<span>${d}</span></div>`,c=`<pre>${cmd()}</pre>`;
  document.getElementById('try').innerHTML='<span class="dim">试几种：</span>'+Object.keys(SC).map(s=>`<button data-set="${s}" class="${s===scene?'on':''}">${s}</button>`).join('');
  opts.innerHTML=`<section>${cap('甲　一行一种配置','种类、模型、强度、几个，一行看完。同一种要两种模型，就再加一行。组长单独一行。行数多了窗口会变高。',1)}${dlg(list('a'))}${c}</section><section>${cap('乙　六格，点开再细选','最像现在：点名字选和不选，加减号定几个。模型和强度写成小字，点它弹出小窗再改。看着紧凑，改模型要多点一下。')}${dlg(six('b'))}${c}</section><section>${cap('丙　平时只有一句话','不打算改的时候最省地方：只写谁参加，点 Change… 才展开成甲那样。要改名单时多点一下。')}${dlg(brief())}${c}</section>`;
- seat.innerHTML=`<div class="tip"><div class="row">${kind('claude')}claude-2</div><p>opus[1m] · high</p><p>Waiting · 2 turns left</p></div><div class="tip"><div class="row">${kind('codex')}codex</div><p>Default model</p><p>Thinking</p></div><div class="tip"><div class="row">${kind('pi')}pi</div><p>deepseek/deepseek-flsh</p><p class="red">Stopped on an error. Check the model’s name.</p></div>`;
+ seat.innerHTML=`<div class="tip"><div class="row">${kind('claude')}claude-2</div><p>opus[1m] · high</p><p>Waiting · 2 turns left</p></div><div class="tip"><div class="row">${kind('codex')}codex</div><p>Default model and effort</p><p>Thinking</p></div><div class="tip"><div class="row">${kind('pi')}pi</div><p>deepseek/deepseek-flsh</p><p class="red">Stopped on an error. Check the model’s name.</p></div>`;
  const f=document.querySelector('.menu input');if(f&&open)f.focus({preventScroll:true})}
 const add=k=>{if(sum()<most())R.push(row(k))};
 document.onclick=e=>{const q=s=>e.target.closest(s);let t;
