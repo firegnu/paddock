@@ -1348,12 +1348,14 @@ esac
         let topic = "-n \"Which\" pane?\n  $(touch oops) `it's`";
         vcx.simulate_input(topic);
         // One alone is no discussion.
-        for kind in ["new-swarm-codex", "new-swarm-agy"] {
-            click(vcx, kind);
+        for line in ["new-swarm-row-2-remove", "new-swarm-row-1-remove"] {
+            click(vcx, line);
         }
         click(vcx, "new-swarm-start");
         assert_eq!(written("started"), "");
-        click(vcx, "new-swarm-codex");
+        until(vcx, "its kinds", |cx| there(cx, "new-swarm-limited"));
+        click(vcx, "new-swarm-add");
+        click(vcx, "new-swarm-add-codex");
         click(vcx, "new-swarm-start");
         until(vcx, "started", |cx| there(cx, "swarm-board"));
         assert_eq!(written("topic"), topic);
@@ -1571,6 +1573,179 @@ esac
         std::fs::remove_file(home("no-start")).unwrap();
         click(cx, "new-swarm-start");
         until(cx, "started", |_| written("topic") == "Which pane?");
+    }
+
+    /// A ranch that says what can be chosen (R95), cannot list omp's models, and keeps the roster it
+    /// is started with in `roster`.
+    fn chooses() {
+        let script = RANCH.replace(
+            "start)\n",
+            "start)\n    [ \"$4\" = --roster ] && cat \"$5\" > \"$HOME/roster\"\n",
+        );
+        let script = script.replace(
+            "case \"$1\" in\nls)",
+            r#"case "$1" in
+kinds) cat "$HOME/kinds" ;;
+models)
+    if [ "$2" = omp ]; then
+        echo '{"ok":false,"error":"failed","message":"omp is not signed in"}'
+        exit 1
+    fi
+    echo '{"ok":true,"models":[{"id":"a/fast","efforts":["low"]},{"id":"a/slow","efforts":null}]}' ;;
+ls)"#,
+        );
+        assert!(script.contains("--roster") && script.contains("a/fast"));
+        std::fs::write(home("ranch"), script).unwrap();
+        let efforts = json!(["low", "medium", "high", "xhigh", "max"]);
+        let kind = |kind: &str, efforts: &Value, list: bool| json!({"kind": kind, "efforts": efforts, "model_list": list});
+        let kinds = [
+            kind("claude", &efforts, false),
+            kind("codex", &efforts, false),
+            kind("agy", &Value::Null, true),
+            kind("canter", &Value::Null, false),
+            kind("pi", &efforts, true),
+            kind("omp", &efforts, true),
+        ];
+        write(
+            "kinds",
+            &json!({"ok": true, "min": 2, "max": 5, "kinds": kinds}),
+        );
+    }
+
+    /// The dialog, once ranch said what can be chosen in it.
+    fn choosing(root: &Entity<PaddockWindow>, cx: &mut VisualTestContext) {
+        root.update_in(cx, |root, window, cx| root.new_swarm(window, cx));
+        cx.run_until_parked();
+        until(cx, "its kinds", |_| written("asked").contains("kinds"));
+        until(cx, "something to choose", |cx| {
+            click(cx, "new-swarm-row-0-model");
+            there(cx, "new-swarm-menu")
+        });
+        cx.simulate_keystrokes("escape");
+        assert!(there(cx, "new-swarm") && !there(cx, "new-swarm-menu"));
+    }
+
+    #[gpui::test]
+    fn who_takes_part_goes_to_ranch_as_it_was_chosen(cx: &mut gpui::TestAppContext) {
+        if !at_home("who_takes_part_goes_to_ranch_as_it_was_chosen") {
+            return;
+        }
+        runs("first_round", 0, json!({}));
+        chooses();
+        // Settings that cannot be read stand in nobody's way.
+        std::fs::create_dir(home(".claude")).unwrap();
+        std::fs::write(home(".claude/settings.json"), "{").unwrap();
+        let (root, cx) = open(cx);
+        choosing(&root, cx);
+        cx.simulate_input("Which pane?");
+        // Two of one setup, agy out, and another line of the same kind.
+        click(cx, "new-swarm-row-0-model");
+        click(cx, "new-swarm-pick-opus[1m]");
+        click(cx, "new-swarm-row-0-effort");
+        assert!(!there(cx, "new-swarm-pick-max"), "not offered");
+        click(cx, "new-swarm-pick-high");
+        click(cx, "new-swarm-row-0-more");
+        click(cx, "new-swarm-row-2-remove");
+        click(cx, "new-swarm-add");
+        click(cx, "new-swarm-add-claude");
+        click(cx, "new-swarm-lead-effort");
+        click(cx, "new-swarm-pick-low");
+        // ranch cannot say which models omp has: a name typed goes all the same.
+        click(cx, "new-swarm-add");
+        click(cx, "new-swarm-add-omp");
+        click(cx, "new-swarm-row-3-model");
+        until(cx, "no list", |cx| there(cx, "new-swarm-unlisted"));
+        cx.simulate_input("deepseek/new one");
+        cx.simulate_keystrokes("enter");
+        assert!(!there(cx, "new-swarm-menu"));
+        // Five is the most there can be.
+        assert_eq!(asked(&root, cx).0, "Which pane?");
+        click(cx, "new-swarm-row-1-more");
+        click(cx, "new-swarm-add");
+        assert!(!there(cx, "new-swarm-menu"));
+        click(cx, "new-swarm-start");
+        until(cx, "started", |_| !written("started").is_empty());
+        let roster: Value = serde_json::from_str(&written("roster")).unwrap();
+        assert_eq!(
+            roster,
+            json!({"members": [
+                {"kind": "claude", "model": "opus[1m]", "effort": "high", "count": 2},
+                {"kind": "codex"},
+                {"kind": "claude"},
+                {"kind": "omp", "model": "deepseek/new one"}],
+            "leader": {"effort": "low"}})
+        );
+        let args = written("started");
+        assert!(args.starts_with("--roster "), "{args}");
+        assert!(
+            args.ends_with(" --cwd / --turns 4 --minutes 20\n"),
+            "{args}"
+        );
+        let file = args.split(' ').nth(1).unwrap();
+        until(cx, "the file gone", |_| {
+            !std::path::Path::new(file).exists()
+        });
+    }
+
+    #[gpui::test]
+    fn another_model_drops_the_effort_it_does_not_take(cx: &mut gpui::TestAppContext) {
+        if !at_home("another_model_drops_the_effort_it_does_not_take") {
+            return;
+        }
+        runs("first_round", 0, json!({}));
+        chooses();
+        let (root, cx) = open(cx);
+        choosing(&root, cx);
+        cx.simulate_input("Which pane?");
+        click(cx, "new-swarm-add");
+        click(cx, "new-swarm-add-pi");
+        click(cx, "new-swarm-row-3-effort");
+        click(cx, "new-swarm-pick-high");
+        click(cx, "new-swarm-row-3-model");
+        until(cx, "a list", |cx| there(cx, "new-swarm-pick-a/fast"));
+        click(cx, "new-swarm-pick-a/fast");
+        click(cx, "new-swarm-start");
+        until(cx, "started", |_| !written("started").is_empty());
+        let roster: Value = serde_json::from_str(&written("roster")).unwrap();
+        assert_eq!(
+            roster["members"][3],
+            json!({"kind": "pi", "model": "a/fast"})
+        );
+        assert_eq!(roster.get("leader"), None);
+    }
+
+    #[gpui::test]
+    fn an_older_ranch_still_starts_its_four_kinds(cx: &mut gpui::TestAppContext) {
+        if !at_home("an_older_ranch_still_starts_its_four_kinds") {
+            return;
+        }
+        runs("first_round", 0, json!({}));
+        let old =
+            r#"kinds) echo '{"ok":false,"error":"usage","message":"unknown command"}'; exit 2 ;;"#;
+        let script = RANCH.replace(
+            "case \"$1\" in\nls)",
+            &format!("case \"$1\" in\n{old}\nls)"),
+        );
+        assert_ne!(script, RANCH);
+        std::fs::write(home("ranch"), script).unwrap();
+        let (root, cx) = open(cx);
+        root.update_in(cx, |root, window, cx| root.new_swarm(window, cx));
+        cx.run_until_parked();
+        cx.simulate_input("Which pane?");
+        until(cx, "told so", |cx| there(cx, "new-swarm-limited"));
+        assert!(!there(cx, "new-swarm-row-0-model") && !there(cx, "new-swarm-lead-model"));
+        click(cx, "new-swarm-add");
+        assert!(!there(cx, "new-swarm-add-claude") && !there(cx, "new-swarm-add-pi"));
+        click(cx, "new-swarm-add-canter");
+        // All four are in.
+        click(cx, "new-swarm-add");
+        assert!(!there(cx, "new-swarm-menu"));
+        click(cx, "new-swarm-start");
+        until(cx, "started", |_| !written("started").is_empty());
+        assert_eq!(
+            written("started"),
+            "--with claude,codex,agy,canter --cwd / --turns 4 --minutes 20\n"
+        );
     }
 
     /// The dialog starts from what Settings has; changed in it, that is for one swarm only.
@@ -3400,7 +3575,6 @@ esac
         cx.simulate_input("Which pane?");
         not_yet();
         until(cx, "asked", |_| written("asked").contains("show"));
-        click(cx, "new-swarm-claude");
         click(cx, "new-swarm-start");
         until(cx, "started", |cx| popup(&root, cx).is_none());
         settle(cx, 1);

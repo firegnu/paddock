@@ -1,5 +1,7 @@
 //! The dialog that starts a swarm (DESIGN §13 P5-265): over the dimmed window, what they should
-//! work out, who takes part and the folder they read from. Start (⌘↩) opens the agents in the
+//! work out, who takes part and the folder they read from. Who is a line for each setup: a kind, its
+//! model and effort, and how many of it, with one more for the leader (P5-275, `swarm_roster.rs`).
+//! Start (⌘↩) opens the agents in the
 //! background, which takes a while: the dialog can be closed meanwhile, and the table opens once
 //! they are there. One that could not be started keeps everything typed and chosen, with ranch's
 //! reason. How often each may speak and how long they talk are Settings' own, to be changed for this
@@ -10,33 +12,52 @@ use crate::{
     activity, card,
     fonts::UiFont,
     footer_icon::{self, Icon},
-    kind_icon, menu,
+    kind_icon, menu, models,
     new_agent_view::hold_main_window,
-    popover,
+    popover::{self, Hang},
     right_panel::Tip,
     swarm::{self, Limits, Start},
+    swarm_roster::{self, Choice, Defaults, Listed, Offer, Roster, Row},
     text_input::{self, Changed, TextInput},
     theme::Theme,
     view::hsla,
 };
 use gpui::{
-    App, BoxShadow, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, Font,
-    FontWeight, Hsla, MouseButton, MouseDownEvent, PathPromptOptions, Render, ScrollHandle,
-    SharedString, Stateful, Subscription, Window, div, point, prelude::*, px,
+    AnyElement, App, Bounds, BoxShadow, ClickEvent, Context, Div, Entity, EventEmitter,
+    FocusHandle, Focusable, Font, FontWeight, Hsla, MouseButton, MouseDownEvent, PathPromptOptions,
+    Pixels, Render, ScrollHandle, SharedString, Stateful, Subscription, Window, canvas, div, point,
+    prelude::*, px,
 };
-use std::{ops::RangeInclusive, path::PathBuf, rc::Rc, sync::atomic::AtomicBool};
+use std::{
+    cell::RefCell, collections::HashMap, ops::RangeInclusive, path::PathBuf, rc::Rc,
+    sync::atomic::AtomicBool,
+};
 
 /// The key context of the dialog: ⌘↩ starts, Esc closes.
 pub const CONTEXT: &str = "PaddockNewSwarm";
+/// That of the field a model is found or typed in: ↩ takes it.
+pub const MODEL: &str = "PaddockNewSwarmModel";
 
 /// Sizes, in points at the base interface size.
-const WIDTH: f32 = 600.0;
+const WIDTH: f32 = 680.0;
 const MARGIN: f32 = 16.0;
 /// The dialog's top edge, as a share of the window's height.
 const TOP: f32 = 0.18;
 /// The topic's lines, and how tall its field is.
 const LINE: f32 = 23.0;
 const FIELD: f32 = 104.0;
+/// A line of who takes part: how tall it is, and its columns but for the model's, which has the
+/// rest.
+const ROW: f32 = 40.0;
+const NAME: f32 = 88.0;
+const EFFORT: f32 = 138.0;
+const COUNT: f32 = 90.0;
+const REMOVE: f32 = 24.0;
+/// The menus of a line, and the tallest the models get before they scroll.
+const MODELS: f32 = 270.0;
+const EFFORTS: f32 = 170.0;
+const ADD: f32 = 190.0;
+const TALLEST: f32 = 262.0;
 /// The tallest a reason gets before it scrolls.
 const REASON: f32 = 140.0;
 /// How faint what cannot be clicked is.
@@ -74,6 +95,30 @@ impl Task {
     }
 }
 
+/// Whose model and effort: those of a line, or the leader's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Who {
+    Row(usize),
+    Leader,
+}
+
+impl Who {
+    /// What its controls are called by: two lines may be of one kind.
+    fn key(self) -> String {
+        match self {
+            Who::Row(at) => format!("new-swarm-row-{at}"),
+            Who::Leader => "new-swarm-lead".into(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Menu {
+    Model(Who),
+    Effort(Who),
+    Add,
+}
+
 pub struct NewSwarmView {
     theme: Rc<Theme>,
     /// The code font, for the task's id.
@@ -84,7 +129,15 @@ pub struct NewSwarmView {
     inside: bool,
     topic: Entity<TextInput>,
     scroll: ScrollHandle,
-    with: Vec<&'static str>,
+    roster: Roster,
+    /// What can be chosen in it, and what is used where nothing is.
+    offer: Offer,
+    defaults: Defaults,
+    open: Option<Menu>,
+    /// Where what opens a menu was last drawn.
+    spots: Rc<RefCell<HashMap<Menu, Bounds<Pixels>>>>,
+    /// The model to find, or its name.
+    model: Entity<TextInput>,
     /// The folder they read from.
     cwd: String,
     /// How long it may go on, and what Settings had when it was last opened.
@@ -95,7 +148,7 @@ pub struct NewSwarmView {
     started: bool,
     failure: Option<String>,
     rise: f32,
-    _typing: Subscription,
+    _typing: [Subscription; 2],
 }
 
 impl EventEmitter<NewSwarmEvent> for NewSwarmView {}
@@ -186,14 +239,21 @@ impl NewSwarmView {
             this.failure = None;
             cx.notify();
         });
-        NewSwarmView {
+        let model = cx.new(|cx| TextInput::new("", "", colors, cx));
+        let finding = cx.observe(&model, |_, _, cx| cx.notify());
+        let this = NewSwarmView {
             theme,
             mono,
             task,
             inside: true,
             topic,
             scroll: ScrollHandle::new(),
-            with: swarm::KINDS[..3].to_vec(),
+            roster: Roster::default(),
+            offer: Offer::default(),
+            defaults: Defaults::default(),
+            open: None,
+            spots: Rc::default(),
+            model,
             cwd,
             limits,
             usual: limits,
@@ -201,8 +261,67 @@ impl NewSwarmView {
             started: false,
             failure: None,
             rise: 0.0,
-            _typing: typing,
+            _typing: [typing, finding],
+        };
+        this.look(cx);
+        this
+    }
+
+    /// Finds out what can be chosen now and what each uses by itself: each time it is opened.
+    fn look(&self, cx: &mut Context<Self>) {
+        let read = cx.background_spawn(async {
+            let config = crate::config::Config::load(&crate::config::default_path());
+            let lists = models::load(&config.unwrap_or_default().agent_models);
+            let home = std::env::var_os("HOME").map(PathBuf::from);
+            (lists, home.map(|home| Defaults::read(&home)))
+        });
+        let kinds = cx.background_spawn(async {
+            swarm_roster::kinds(swarm::PROGRAM, &AtomicBool::new(false))
+        });
+        cx.spawn(async move |this, cx| {
+            let (lists, defaults) = read.await;
+            let _ = this.update(cx, |this, cx| {
+                this.offer.take_lists(&lists);
+                this.defaults = defaults.unwrap_or_default();
+                cx.notify();
+            });
+            let kinds = kinds.await;
+            let _ = this.update(cx, |this, cx| {
+                this.offer.take_kinds(kinds);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Asks ranch for the models of `kind`, unless they are known or being asked for. Nothing
+    /// waits for it: a name can be typed meanwhile, and when it fails.
+    fn ask_models(&mut self, kind: &str, cx: &mut Context<Self>) {
+        if !self.offer.to_ask(kind) {
+            return;
         }
+        self.offer.set_models(kind, Listed::Asking);
+        let kind = kind.to_owned();
+        let asked = kind.clone();
+        let models = cx.background_spawn(async move {
+            swarm_roster::models(swarm::PROGRAM, &asked, &AtomicBool::new(false))
+        });
+        cx.spawn(async move |this, cx| {
+            let models = models.await;
+            let _ = this.update(cx, |this, cx| {
+                let listed = match models {
+                    Ok(models) => Listed::There(models),
+                    Err(refusal) => Listed::Failed(refusal.message),
+                };
+                this.offer.set_models(&kind, listed);
+                // Of a model typed meanwhile more is known now.
+                for row in this.roster.rows.iter_mut().filter(|row| row.kind == kind) {
+                    this.offer.settle(&kind, &mut row.choice);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Drawn `rise` points below its place, as it comes in over the window (P5-148a).
@@ -213,8 +332,9 @@ impl NewSwarmView {
     pub fn restyle(&mut self, theme: Rc<Theme>, mono: Font, cx: &mut Context<Self>) {
         self.mono = mono;
         let colors = colors(&theme);
-        self.topic
-            .update(cx, |topic, cx| topic.set_colors(colors, cx));
+        for input in [&self.topic, &self.model] {
+            input.update(cx, |input, cx| input.set_colors(colors, cx));
+        }
         self.theme = theme;
         cx.notify();
     }
@@ -252,18 +372,22 @@ impl NewSwarmView {
     }
 
     /// Opened again: the folder of the pane active now and what Settings has now, unless it holds
-    /// something already, or is on a task; numbers not changed here follow Settings even then.
+    /// something already, or is on a task; numbers not changed here follow Settings even then. Who
+    /// takes part is kept or not as the numbers are.
     pub fn reopen(&mut self, cwd: String, usual: Limits, cx: &mut Context<Self>) {
         if !self.starting {
             let empty = self.task.is_none() && self.topic.read(cx).text().is_empty();
             if empty {
                 self.cwd = cwd;
+                self.roster = Roster::default();
             }
             if empty || self.limits == self.usual {
                 self.limits = usual;
             }
             self.usual = usual;
         }
+        self.open = None;
+        self.look(cx);
         cx.notify();
     }
 
@@ -274,11 +398,27 @@ impl NewSwarmView {
     fn can_start(&self, cx: &App) -> bool {
         !self.starting
             && !self.started
-            && swarm::PICK.contains(&self.with.len())
+            && self.enough()
             && !self.topic.read(cx).text().trim().is_empty()
     }
 
-    fn start(&mut self, _: &menu::CreateAgent, _: &mut Window, cx: &mut Context<Self>) {
+    /// Whether as many take part as ranch takes.
+    fn enough(&self) -> bool {
+        let (least, most) = self.offer.range();
+        (least..=most).contains(&self.roster.count())
+    }
+
+    /// Whether ranch takes one more.
+    fn room(&self) -> bool {
+        !self.starting && self.roster.count() < self.offer.range().1
+    }
+
+    fn start(&mut self, _: &menu::CreateAgent, window: &mut Window, cx: &mut Context<Self>) {
+        // A name half typed is part of it: taken first, to be seen.
+        if let Some(Menu::Model(who)) = self.open {
+            return self.take_typed(who, window, cx);
+        }
+        self.shut(window, cx);
         if !self.can_start(cx) {
             return;
         }
@@ -286,15 +426,18 @@ impl NewSwarmView {
         cx.notify();
         let start = Start {
             topic: self.topic.read(cx).text().to_owned(),
-            with: self.with.iter().map(|kind| (*kind).to_owned()).collect(),
+            with: self.roster.rows.clone(),
             cwd: self.cwd.clone(),
             limits: self.limits,
         };
         let on = self.on_task().map(|task| task.id.clone());
         let noted = on.is_some();
+        let leader = self.roster.leader.clone();
+        // One that knows its kinds knows the command: what it refuses then is the roster.
+        let known = self.offer.known();
         let task = cx.background_spawn(async move {
             let never = AtomicBool::new(false);
-            swarm::start_on(swarm::PROGRAM, &start, on.as_deref(), &never)
+            swarm::start_on(swarm::PROGRAM, &start, &leader, on.as_deref(), &never)
         });
         // Kept until it is known how it went: another card's dialog may have taken its place.
         let this = cx.entity();
@@ -308,7 +451,7 @@ impl NewSwarmView {
                         cx.emit(NewSwarmEvent::Started(swarm.id));
                     }
                     Err(refusal) => {
-                        let why = match refusal.no_swarm() {
+                        let why = match refusal.no_swarm() && !known {
                             // It may only not know `--task` yet.
                             true if noted => {
                                 "This ranch can’t start a swarm on a task yet. Install a newer ranch."
@@ -328,23 +471,107 @@ impl NewSwarmView {
         .detach();
     }
 
-    fn cancel(&mut self, _: &menu::Cancel, _: &mut Window, cx: &mut Context<Self>) {
-        cx.emit(NewSwarmEvent::Close);
+    /// Esc: an open menu first.
+    fn cancel(&mut self, _: &menu::Cancel, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.shut(window, cx) {
+            cx.emit(NewSwarmEvent::Close);
+        }
     }
 
-    fn pick(&mut self, kind: &'static str, cx: &mut Context<Self>) {
-        if self.starting {
+    /// Closes the menu, the keyboard back at the topic; whether one was open.
+    fn shut(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let was = self.open.take();
+        if was.is_some() {
+            window.focus(&self.topic.focus_handle(cx), cx);
+            cx.notify();
+        }
+        was.is_some()
+    }
+
+    fn show(&mut self, menu: Menu, window: &mut Window, cx: &mut Context<Self>) {
+        self.open = Some(menu);
+        if let Menu::Model(who) = menu {
+            let kind = self.kind(who).to_owned();
+            self.ask_models(&kind, cx);
+            let some =
+                matches!(self.offer.listed(&kind), Some(Listed::There(all)) if !all.is_empty());
+            self.model.update(cx, |model, cx| {
+                model.set_text("", cx);
+                let hint = if some {
+                    "Find or type a model"
+                } else {
+                    "Type a model"
+                };
+                model.set_placeholder(hint, cx);
+            });
+            window.focus(&self.model.focus_handle(cx), cx);
+        }
+        cx.notify();
+    }
+
+    fn kind(&self, who: Who) -> &str {
+        match who {
+            Who::Row(at) => &self.roster.rows[at].kind,
+            Who::Leader => "claude",
+        }
+    }
+
+    fn choice(&self, who: Who) -> &Choice {
+        match who {
+            Who::Row(at) => &self.roster.rows[at].choice,
+            Who::Leader => &self.roster.leader,
+        }
+    }
+
+    fn set_model(
+        &mut self,
+        who: Who,
+        model: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let kind = self.kind(who).to_owned();
+        let choice = match who {
+            Who::Row(at) => &mut self.roster.rows[at].choice,
+            Who::Leader => &mut self.roster.leader,
+        };
+        self.offer.set_model(&kind, choice, model);
+        self.failure = None;
+        self.shut(window, cx);
+    }
+
+    fn set_effort(
+        &mut self,
+        who: Who,
+        effort: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match who {
+            Who::Row(at) => self.roster.rows[at].choice.effort = effort,
+            Who::Leader => self.roster.leader.effort = effort,
+        }
+        self.failure = None;
+        self.shut(window, cx);
+    }
+
+    /// The name in the field as it was typed, whether or not it is in a list; nothing typed leaves
+    /// the model as it is.
+    fn take_typed(&mut self, who: Who, window: &mut Window, cx: &mut Context<Self>) {
+        if self.model.read(cx).composing() {
             return;
         }
-        // In the order they are shown, whichever was clicked first.
-        let had = self.with.contains(&kind);
-        let kinds = swarm::KINDS.into_iter();
-        self.with = kinds
-            .filter(|one| (*one == kind) != self.with.contains(one))
-            .collect();
-        debug_assert_ne!(had, self.with.contains(&kind));
-        self.failure = None;
-        cx.notify();
+        let typed = self.model.read(cx).text().trim().to_owned();
+        match typed.is_empty() {
+            true => drop(self.shut(window, cx)),
+            false => self.set_model(who, Some(typed), window, cx),
+        }
+    }
+
+    fn confirm(&mut self, _: &menu::OpenSelected, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(Menu::Model(who)) = self.open {
+            self.take_typed(who, window, cx);
+        }
     }
 
     /// The system's folder chooser.
@@ -380,7 +607,7 @@ impl NewSwarmView {
         .detach();
     }
 
-    fn label(&self, words: &'static str, more: &'static str, ui: &UiFont) -> Div {
+    fn label(&self, words: &'static str, ui: &UiFont) -> Div {
         div()
             .flex()
             .gap(ui.px(4.0))
@@ -389,73 +616,660 @@ impl NewSwarmView {
             .line_height(ui.px(17.0))
             .text_color(self.fg(|t| t.agents_dim))
             .child(words)
-            .child(div().text_color(self.fg(|t| t.agents_dimmer)).child(more))
     }
 
-    fn who(&self, kind: &'static str, ui: &UiFont, cx: &mut Context<Self>) -> Stateful<Div> {
-        let (text, accent) = (self.fg(|t| t.agents_text), self.fg(|t| t.agents_accent));
-        let on = self.with.contains(&kind);
+    /// How many take part, and how many can.
+    fn total(&self) -> (String, bool) {
+        let (least, most) = self.offer.range();
+        let count = self.roster.count();
+        let agents = if count == 1 { "agent" } else { "agents" };
+        let words = match count {
+            _ if count < least => format!("· pick at least {least}"),
+            _ if count > most => format!("· {count} agents, {most} at most"),
+            _ if count == most => format!("· {count} agents, the most there can be"),
+            // Not known yet.
+            _ if !self.offer.known() && self.offer.refused().is_none() => {
+                format!("· {count} {agents}")
+            }
+            _ => format!("· {count} {agents}, up to {most}"),
+        };
+        (words, self.enough())
+    }
+
+    /// Why only the kinds can be chosen.
+    fn limited(&self, ui: &UiFont) -> Option<Div> {
+        let refusal = self.offer.refused()?;
+        let words = match refusal.no_swarm() {
+            true => "Update ranch to choose models, efforts and how many of each.".to_owned(),
+            false => format!(
+                "Models, efforts and how many of each can’t be chosen now.\n{}",
+                refusal.message
+            ),
+        };
+        let accent = self.fg(|t| t.agents_accent);
+        let notice = div()
+            .debug_selector(|| "new-swarm-limited".into())
+            .mt(ui.px(8.0))
+            .px(ui.px(12.0))
+            .py(ui.px(9.0))
+            .rounded(ui.px(12.0))
+            .bg(accent.opacity(0.09))
+            .text_size(ui.px(12.5))
+            .line_height(ui.px(18.0));
+        Some(notice.child(words))
+    }
+
+    /// An empty layer over its parent that notes where the parent is drawn, for `menu` to hang
+    /// from; an open one follows when it moves.
+    fn spot(&self, menu: Menu) -> impl IntoElement + use<> {
+        let spots = self.spots.clone();
+        let open = self.open == Some(menu);
+        canvas(
+            move |bounds, window, _| {
+                let moved = spots.borrow_mut().insert(menu, bounds) != Some(bounds);
+                if moved && open {
+                    window.request_animation_frame();
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .inset_0()
+    }
+
+    /// The name of a line: its kind, or the leader's.
+    fn name(&self, kind: &str, name: String, ui: &UiFont) -> Div {
         let color = self.fg(card::brand(kind).color);
         div()
-            .id(SharedString::from(format!("new-swarm-{kind}")))
-            .debug_selector(move || format!("new-swarm-{kind}"))
-            .flex_1()
+            .flex_shrink_0()
+            .w(ui.px(NAME))
             .flex()
             .items_center()
             .gap(ui.px(9.0))
-            .px(ui.px(12.0))
-            .py(ui.px(10.0))
-            .rounded(ui.px(12.0))
-            .border_1()
-            .border_color(if on { accent } else { text.opacity(0.14) })
-            .when(on, |who| who.bg(accent.opacity(0.11)))
-            .text_color(match on {
-                true => self.fg(|t| t.bright),
-                false => self.fg(|t| t.agents_dim),
-            })
+            .text_color(self.fg(|t| t.bright))
             .font_weight(FontWeight::MEDIUM)
-            .children(kind_icon::of(kind).map(|icon| icon.render(ui.px(18.0), color)))
-            .child(kind)
-            .map(|who| match self.starting {
-                true => who.opacity(OFF),
-                false => who
+            .whitespace_nowrap()
+            .child(
+                div()
+                    .w(ui.px(18.0))
+                    .flex()
+                    .justify_center()
+                    .children(kind_icon::of(kind).map(|icon| icon.render(ui.px(18.0), color))),
+            )
+            .child(name)
+    }
+
+    /// What is used where nothing is chosen, as far as it is known, and whether it is.
+    fn usual(&self, who: Who, effort: bool) -> (String, bool) {
+        let kind = self.kind(who);
+        match effort {
+            false => match self.defaults.model(kind) {
+                Some(model) => (format!("Default ({model})"), true),
+                None => ("Default model".into(), false),
+            },
+            true => match self.defaults.effort(kind) {
+                Some(effort) => (format!("Default ({effort})"), true),
+                None => ("Default".into(), false),
+            },
+        }
+    }
+
+    /// The model or the effort of `who`: what is chosen, or what is used otherwise; a click shows
+    /// what there is.
+    fn picker(&self, who: Who, effort: bool, ui: &UiFont, cx: &mut Context<Self>) -> Div {
+        let (text, dimmer) = (self.fg(|t| t.agents_text), self.fg(|t| t.agents_dimmer));
+        let choice = self.choice(who);
+        let (menu, part) = match effort {
+            true => (Menu::Effort(who), "effort"),
+            false => (Menu::Model(who), "model"),
+        };
+        let id = format!("{}-{part}", who.key());
+        let selector = id.clone();
+        let chosen = if effort {
+            &choice.effort
+        } else {
+            &choice.model
+        };
+        let (usual, known) = self.usual(who, effort);
+        let field = div()
+            .id(SharedString::from(id))
+            .debug_selector(move || selector)
+            .relative()
+            .w_full()
+            .h(ui.px(30.0))
+            .px(ui.px(8.0))
+            .rounded(ui.px(8.0))
+            .flex()
+            .items_center()
+            .gap(ui.px(6.0));
+        let none = effort
+            && self.offer.known()
+            && (self.offer.efforts(self.kind(who), choice.model.as_deref())).is_empty();
+        let (field, tip) = if none {
+            let whose = choice.model.as_deref().unwrap_or(self.kind(who));
+            let field = field.text_color(dimmer).child("–");
+            (field, format!("{whose} has no effort to choose"))
+        } else {
+            let tip = match chosen {
+                Some(chosen) => chosen.clone(),
+                None if known => usual.clone(),
+                None => "Whatever it is set to use itself".into(),
+            };
+            let field = field
+                .text_color(match chosen {
+                    Some(_) => self.fg(|t| t.bright),
+                    None => self.fg(|t| t.agents_dim),
+                })
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .child(chosen.clone().unwrap_or(usual)),
+                )
+                .child(footer_icon::sized(Icon::Down, dimmer, ui.scale(13.0)))
+                .child(self.spot(menu))
+                .when(self.open == Some(menu), |field| {
+                    field.bg(text.opacity(0.08))
+                })
+                .when(!self.starting && self.offer.known(), |field| {
+                    field
+                        .cursor_pointer()
+                        .hover(move |field| field.bg(text.opacity(0.08)))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            this.show(menu, window, cx)
+                        }))
+                });
+            (field, tip)
+        };
+        let tip = Tip::new(tip, &self.theme, ui);
+        let field = field.when(self.open.is_none(), |field| {
+            field.tooltip(move |_, cx| cx.new(|_| tip.clone()).into())
+        });
+        match effort {
+            true => div().flex_shrink_0().w(ui.px(EFFORT)).child(field),
+            false => div().flex_1().min_w(px(0.0)).child(field),
+        }
+    }
+
+    /// A line of who takes part.
+    fn row(&self, at: usize, row: &Row, ui: &UiFont, cx: &mut Context<Self>) -> Div {
+        let (text, dimmer) = (self.fg(|t| t.agents_text), self.fg(|t| t.agents_dimmer));
+        let who = Who::Row(at);
+        let key = who.key();
+        let remove = format!("{key}-remove");
+        let selector = remove.clone();
+        let limited = self.offer.refused().is_some();
+        let count = row.count;
+        let fewer = self.step(
+            format!("{key}-less"),
+            Icon::Minus,
+            28.0,
+            !self.starting && count > 1,
+            ui,
+            cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.roster.rows[at].count -= 1;
+                this.failure = None;
+                cx.notify();
+            }),
+        );
+        let more = self.step(
+            format!("{key}-more"),
+            Icon::Plus,
+            28.0,
+            self.offer.known() && self.room(),
+            ui,
+            cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.roster.rows[at].count += 1;
+                this.failure = None;
+                cx.notify();
+            }),
+        );
+        let stepper = div()
+            .flex_shrink_0()
+            .w(ui.px(COUNT))
+            .h(ui.px(28.0))
+            .flex()
+            .items_center()
+            .rounded(ui.px(8.0))
+            .bg(text.opacity(0.075))
+            .child(fewer)
+            .child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .justify_center()
+                    .text_color(self.fg(|t| t.bright))
+                    .child(count.to_string()),
+            )
+            .child(more);
+        let tip = Tip::new("Remove", &self.theme, ui);
+        self.line(ui)
+            .child(self.name(&row.kind, row.kind.clone(), ui))
+            .map(|line| match limited {
+                true => line.child(
+                    div()
+                        .flex_1()
+                        .px(ui.px(8.0))
+                        .text_color(self.fg(|t| t.agents_dim))
+                        .child("Default model"),
+                ),
+                false => line
+                    .child(self.picker(who, false, ui, cx))
+                    .child(self.picker(who, true, ui, cx))
+                    .child(stepper),
+            })
+            .child(
+                div()
+                    .id(SharedString::from(remove))
+                    .debug_selector(move || selector)
+                    .flex_shrink_0()
+                    .size(ui.px(REMOVE))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(ui.px(6.0))
+                    .text_color(dimmer)
+                    .child(footer_icon::as_text(Icon::Close, ui.scale(13.0)))
+                    .map(|button| match self.starting {
+                        true => button.opacity(OFF),
+                        false => button
+                            .cursor_pointer()
+                            .hover(move |button| button.bg(text.opacity(0.08)).text_color(text))
+                            .tooltip(move |_, cx| cx.new(|_| tip.clone()).into())
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.roster.rows.remove(at);
+                                this.failure = None;
+                                cx.notify();
+                            })),
+                    }),
+            )
+    }
+
+    fn line(&self, ui: &UiFont) -> Div {
+        div()
+            .min_h(ui.px(ROW))
+            .flex()
+            .items_center()
+            .gap(ui.px(3.0))
+            .pl(ui.px(12.0))
+            .pr(ui.px(6.0))
+            .py(ui.px(4.0))
+    }
+
+    /// Who takes part, a line each, with what adds one more; under them the leader.
+    fn who(&self, ui: &UiFont, cx: &mut Context<Self>) -> Div {
+        let text = self.fg(|t| t.agents_text);
+        let dim = self.fg(|t| t.agents_dim);
+        let edge = text.opacity(0.14);
+        let field = hsla(self.theme.bg(|t| t.agents_bg), 1.0);
+        let frame = || {
+            div()
+                .rounded(ui.px(12.0))
+                .border_1()
+                .border_color(edge)
+                .bg(field)
+        };
+        let can = self.room() && !self.offer.free(&self.roster.rows).is_empty();
+        let add = div()
+            .id("new-swarm-add")
+            .debug_selector(|| "new-swarm-add".into())
+            .relative()
+            .h(ui.px(30.0))
+            .pl(ui.px(5.0))
+            .pr(ui.px(8.0))
+            .flex()
+            .items_center()
+            .gap(ui.px(8.0))
+            .rounded(ui.px(8.0))
+            .text_color(dim)
+            .child(footer_icon::as_text(Icon::Plus, ui.scale(15.0)))
+            .child("Add agents")
+            .child(self.spot(Menu::Add))
+            .when(self.open == Some(Menu::Add), |add| {
+                add.bg(text.opacity(0.08))
+            })
+            .map(|add| match can {
+                true => add
                     .cursor_pointer()
-                    .hover(move |who| who.border_color(if on { accent } else { text.opacity(0.3) }))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.pick(kind, cx))),
+                    .hover(move |add| add.bg(text.opacity(0.08)).text_color(text))
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.show(Menu::Add, window, cx)
+                    })),
+                false => add.opacity(OFF),
+            });
+        let rows = self.roster.rows.iter().enumerate();
+        let rows: Vec<Div> = rows
+            .map(|(at, row)| {
+                self.row(at, row, ui, cx)
+                    .border_b_1()
+                    .border_color(text.opacity(0.08))
+            })
+            .collect();
+        let leader = self.offer.refused().is_none().then(|| {
+            let runs = div()
+                .flex_shrink_0()
+                .w(ui.px(COUNT + 3.0 + REMOVE))
+                .pl(ui.px(4.0))
+                .text_size(ui.px(12.5))
+                .text_color(self.fg(|t| t.agents_dimmer))
+                .child("runs it");
+            let line = self
+                .line(ui)
+                .child(self.name("claude", "Lead".into(), ui))
+                .child(self.picker(Who::Leader, false, ui, cx))
+                .child(self.picker(Who::Leader, true, ui, cx))
+                .child(runs);
+            frame().mt(ui.px(8.0)).child(line)
+        });
+        let (total, enough) = self.total();
+        let label = self.label("Who takes part", ui).child(
+            div()
+                .text_color(match enough {
+                    true => self.fg(|t| t.agents_dimmer),
+                    false => self.fg(|t| t.agents_yellow),
+                })
+                .child(total),
+        );
+        let add = div().flex().px(ui.px(8.0)).py(ui.px(5.0)).child(add);
+        div()
+            .child(label)
+            .child(frame().children(rows).child(add))
+            .children(leader)
+            .children(self.limited(ui))
+    }
+
+    /// A row of a menu: what it stands for, ticked when it is chosen.
+    fn choose(
+        &self,
+        id: String,
+        words: String,
+        on: bool,
+        ui: &UiFont,
+        act: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let selector = id.clone();
+        popover::text_row(
+            &self.theme,
+            ui,
+            SharedString::from(id),
+            words,
+            popover::Tone::Plain,
+        )
+        .debug_selector(move || selector)
+        .gap(ui.px(8.0))
+        .when(on, |row| {
+            let accent = self.fg(|t| t.agents_accent);
+            row.text_color(accent)
+                .child(popover::tick(&self.theme, ui, true))
+        })
+        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| act(this, window, cx)))
+        .into_any_element()
+    }
+
+    /// The models of `who`: a field to find one or to type any name, the default, and the list.
+    fn model_rows(&self, who: Who, ui: &UiFont, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let (text, dimmer) = (self.fg(|t| t.agents_text), self.fg(|t| t.agents_dimmer));
+        let chosen = self.choice(who).model.as_deref();
+        let typed = self.model.read(cx).text().trim().to_owned();
+        let handle = self.model.focus_handle(cx);
+        let field = div()
+            .key_context(MODEL)
+            .debug_selector(|| "new-swarm-model".into())
+            .flex_shrink_0()
+            .mb(ui.px(4.0))
+            .px(ui.px(9.0))
+            .py(ui.px(6.0))
+            .rounded(ui.px(8.0))
+            .border_1()
+            .border_color(self.fg(|t| t.agents_accent))
+            .bg(hsla(self.theme.bg(|t| t.agents_bg), 1.0))
+            .line_height(ui.px(18.0))
+            .cursor_text()
+            .overflow_hidden()
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                window.focus(&handle, cx)
+            })
+            .child(self.model.clone());
+        let note = |words: String| {
+            div()
+                .px(ui.px(9.0))
+                .py(ui.px(5.0))
+                .whitespace_normal()
+                .text_size(ui.px(12.5))
+                .line_height(ui.px(18.0))
+                .text_color(dimmer)
+                .child(words)
+                .into_any_element()
+        };
+        let mut rows = Vec::new();
+        let listed = self.offer.listed(self.kind(who));
+        let ids: Vec<&str> = match listed {
+            Some(Listed::There(models)) => models.iter().map(|model| model.id.as_str()).collect(),
+            _ => Vec::new(),
+        };
+        if typed.is_empty() {
+            let (usual, _) = self.usual(who, false);
+            let id = "new-swarm-pick-default".to_owned();
+            rows.push(self.choose(
+                id,
+                usual,
+                chosen.is_none(),
+                ui,
+                move |this, window, cx| this.set_model(who, None, window, cx),
+                cx,
+            ));
+            // One typed before is not in the list.
+            if let Some(own) = chosen.filter(|own| !ids.contains(own)) {
+                let id = "new-swarm-pick-own".to_owned();
+                let act = |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                    this.shut(window, cx);
+                };
+                rows.push(self.choose(id, own.to_owned(), true, ui, act, cx));
+            }
+        } else if !ids.contains(&typed.as_str()) {
+            let words = format!("Use “{typed}”");
+            rows.push(self.choose(
+                "new-swarm-pick-typed".into(),
+                words,
+                false,
+                ui,
+                move |this, window, cx| this.take_typed(who, window, cx),
+                cx,
+            ));
+        }
+        let wanted = typed.to_lowercase();
+        let found = ids.iter().filter(|id| id.to_lowercase().contains(&wanted));
+        let found: Vec<AnyElement> = found
+            .map(|id| {
+                let model = (*id).to_owned();
+                let on = chosen == Some(*id);
+                self.choose(
+                    format!("new-swarm-pick-{id}"),
+                    model.clone(),
+                    on,
+                    ui,
+                    move |this, window, cx| this.set_model(who, Some(model.clone()), window, cx),
+                    cx,
+                )
+            })
+            .collect();
+        if !found.is_empty() && !rows.is_empty() {
+            rows.push(popover::rule(&self.theme, ui).into_any_element());
+        }
+        rows.extend(found);
+        match listed {
+            Some(Listed::Asking) => rows.push(note("Looking for its models…".into())),
+            Some(Listed::Failed(why)) => rows.push(
+                div()
+                    .debug_selector(|| "new-swarm-unlisted".into())
+                    .child(note(format!(
+                        "Its models can’t be listed. Type a name instead.\n{why}"
+                    )))
+                    .into_any_element(),
+            ),
+            _ => {}
+        }
+        let list = div()
+            .id("new-swarm-models")
+            .max_h(ui.px(TALLEST))
+            .overflow_y_scroll()
+            .text_color(text)
+            .children(rows);
+        vec![field.into_any_element(), list.into_any_element()]
+    }
+
+    /// What is open, hung under what opened it (over it when there is more room there), over a
+    /// layer that closes it when clicked.
+    fn menu(&self, menu: Menu, ui: &UiFont, window: &Window, cx: &mut Context<Self>) -> Div {
+        let (width, rows) = match menu {
+            Menu::Model(who) => (MODELS, self.model_rows(who, ui, cx)),
+            Menu::Effort(who) => {
+                let choice = self.choice(who);
+                let (usual, _) = self.usual(who, true);
+                let efforts = self.offer.efforts(self.kind(who), choice.model.as_deref());
+                let default = self.choose(
+                    "new-swarm-pick-default".into(),
+                    usual,
+                    choice.effort.is_none(),
+                    ui,
+                    move |this, window, cx| this.set_effort(who, None, window, cx),
+                    cx,
+                );
+                let rule = popover::rule(&self.theme, ui).into_any_element();
+                let efforts = efforts.into_iter().map(|effort| {
+                    let own = effort.to_owned();
+                    self.choose(
+                        format!("new-swarm-pick-{effort}"),
+                        own.clone(),
+                        choice.effort.as_deref() == Some(effort),
+                        ui,
+                        move |this, window, cx| this.set_effort(who, Some(own.clone()), window, cx),
+                        cx,
+                    )
+                });
+                let efforts: Vec<AnyElement> = efforts.collect();
+                let rows = [default, rule].into_iter().chain(efforts);
+                (EFFORTS, rows.collect())
+            }
+            Menu::Add => {
+                let kinds = self.offer.free(&self.roster.rows).into_iter();
+                let rows = kinds.map(|kind| {
+                    let color = self.fg(card::brand(kind).color);
+                    let icon = kind_icon::of(kind).map(|icon| icon.render(ui.px(16.0), color));
+                    let (id, own) = (format!("new-swarm-add-{kind}"), kind.to_owned());
+                    let selector = id.clone();
+                    popover::marked_row(
+                        &self.theme,
+                        ui,
+                        SharedString::from(id),
+                        div().w(ui.px(16.0)).children(icon),
+                        own.clone(),
+                        popover::Tone::Plain,
+                    )
+                    .debug_selector(move || selector)
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.roster.rows.push(Row::from(own.as_str()));
+                        this.failure = None;
+                        this.shut(window, cx);
+                    }))
+                    .into_any_element()
+                });
+                (ADD, rows.collect())
+            }
+        };
+        let anchor = self.spots.borrow().get(&menu).copied().unwrap_or_default();
+        let placed = popover::hang(
+            anchor,
+            ui.scale(width),
+            Hang::BelowLeft,
+            window.viewport_size(),
+            ui.scale(1.0),
+        );
+        let panel = popover::panel(&self.theme, ui)
+            .id("new-swarm-menu")
+            .debug_selector(|| "new-swarm-menu".into())
+            .absolute()
+            .left(px(placed.left))
+            .map(|panel| match (placed.top, placed.bottom) {
+                (Some(top), _) => panel.top(px(top)),
+                (None, Some(bottom)) => panel.bottom(px(bottom)),
+                _ => panel,
+            })
+            .w(px(placed.width))
+            .max_h(px(placed.max_height))
+            .overflow_y_scroll()
+            .occlude()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .children(rows);
+        let under = div()
+            .id("new-swarm-menu-backdrop")
+            .absolute()
+            .inset_0()
+            .occlude()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.shut(window, cx);
+                }),
+            );
+        div().absolute().inset_0().child(under).child(panel)
+    }
+
+    /// A − or + beside a number, `wide` points wide.
+    fn step(
+        &self,
+        id: String,
+        icon: Icon,
+        wide: f32,
+        can: bool,
+        ui: &UiFont,
+        act: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Stateful<Div> {
+        let (text, dim) = (self.fg(|t| t.agents_text), self.fg(|t| t.agents_dim));
+        div()
+            .id(SharedString::from(id.clone()))
+            .debug_selector(move || id)
+            .flex_shrink_0()
+            .w(ui.px(wide))
+            .h_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_color(dim)
+            .child(footer_icon::as_text(icon, ui.scale(14.0)))
+            .map(|button| match can {
+                true => button
+                    .cursor_pointer()
+                    .hover(move |button| button.text_color(text))
+                    .on_click(act),
+                false => button.opacity(OFF),
             })
     }
 
     /// One of the two numbers: what it is, and − and + either side of it, as in Settings.
     fn limit(&self, limit: Limit, ui: &UiFont, cx: &mut Context<Self>) -> Div {
-        let (text, dim) = (self.fg(|t| t.agents_text), self.fg(|t| t.agents_dim));
+        let text = self.fg(|t| t.agents_text);
         let mut limits = self.limits;
         let value = *limit.of(&mut limits);
         let (range, step) = (limit.range(), limit.step());
         let button = |way: &'static str, icon: Icon, to: u32| {
-            let id = format!("new-swarm-{}-{way}", limit.key());
-            let can = !self.starting && to != value;
-            div()
-                .id(SharedString::from(id.clone()))
-                .debug_selector(move || id)
-                .flex_shrink_0()
-                .w(ui.px(30.0))
-                .h_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_color(dim)
-                .child(footer_icon::as_text(icon, ui.scale(14.0)))
-                .map(|button| match can {
-                    true => button
-                        .cursor_pointer()
-                        .hover(move |button| button.text_color(text))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            *limit.of(&mut this.limits) = to;
-                            this.failure = None;
-                            cx.notify();
-                        })),
-                    false => button.opacity(OFF),
-                })
+            self.step(
+                format!("new-swarm-{}-{way}", limit.key()),
+                icon,
+                30.0,
+                !self.starting && to != value,
+                ui,
+                cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    *limit.of(&mut this.limits) = to;
+                    this.failure = None;
+                    cx.notify();
+                }),
+            )
         };
         let less = value.saturating_sub(step).max(*range.start());
         let more = (value + step).min(*range.end());
@@ -559,6 +1373,7 @@ impl Render for NewSwarmView {
         let field = hsla(self.theme.bg(|t| t.agents_bg), 1.0);
         let focused = self.topic.focus_handle(cx).is_focused(window);
         let header = div()
+            .flex_shrink_0()
             .flex()
             .items_center()
             .gap(ui.px(8.0))
@@ -588,7 +1403,7 @@ impl Render for NewSwarmView {
             );
         let handle = self.topic.focus_handle(cx);
         let topic = div()
-            .child(self.label("What should they work out?", "", &ui))
+            .child(self.label("What should they work out?", &ui))
             .child(
                 div()
                     .h(ui.px(FIELD))
@@ -614,61 +1429,51 @@ impl Render for NewSwarmView {
                             .child(self.topic.clone()),
                     ),
             );
-        let kinds: Vec<_> = swarm::KINDS
-            .into_iter()
-            .map(|kind| self.who(kind, &ui, cx))
-            .collect();
-        let who = div()
-            .child(self.label("Who takes part", "· pick 2 to 4", &ui))
-            .child(div().flex().gap(ui.px(8.0)).children(kinds));
+        let who = self.who(&ui, cx);
         let home = std::env::var("HOME").ok();
         let folder = crate::card::tilde(&self.cwd, home.as_deref());
-        let folder = div()
-            .child(self.label("Folder they read from", "", &ui))
-            .child(
-                div()
-                    .id("new-swarm-folder")
-                    .debug_selector(|| "new-swarm-folder".into())
-                    .flex()
-                    .items_center()
-                    .gap(ui.px(9.0))
-                    .px(ui.px(12.0))
-                    .py(ui.px(9.0))
-                    .rounded(ui.px(12.0))
-                    .border_1()
-                    .border_color(text.opacity(0.14))
-                    .bg(field)
-                    .text_color(bright)
-                    .child(footer_icon::icon(Icon::Folder, dim, ui.scale(1.0)))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .child(folder),
-                    )
-                    .child(footer_icon::icon(Icon::Down, dim, ui.scale(1.0)))
-                    .when(!self.starting, |row| {
-                        row.cursor_pointer()
-                            .hover(move |row| row.border_color(text.opacity(0.3)))
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.browse(cx)))
-                    }),
-            );
-        let limits = div()
-            .child(self.label("How long they talk", "", &ui))
-            .child(
-                div()
-                    .flex()
-                    .gap(ui.px(8.0))
-                    .child(self.limit(Limit::Turns, &ui, cx))
-                    .child(self.limit(Limit::Minutes, &ui, cx)),
-            );
+        let folder = div().child(self.label("Folder they read from", &ui)).child(
+            div()
+                .id("new-swarm-folder")
+                .debug_selector(|| "new-swarm-folder".into())
+                .flex()
+                .items_center()
+                .gap(ui.px(9.0))
+                .px(ui.px(12.0))
+                .py(ui.px(9.0))
+                .rounded(ui.px(12.0))
+                .border_1()
+                .border_color(text.opacity(0.14))
+                .bg(field)
+                .text_color(bright)
+                .child(footer_icon::icon(Icon::Folder, dim, ui.scale(1.0)))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .child(folder),
+                )
+                .child(footer_icon::icon(Icon::Down, dim, ui.scale(1.0)))
+                .when(!self.starting, |row| {
+                    row.cursor_pointer()
+                        .hover(move |row| row.border_color(text.opacity(0.3)))
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.browse(cx)))
+                }),
+        );
+        let limits = div().child(self.label("How long they talk", &ui)).child(
+            div()
+                .flex()
+                .gap(ui.px(8.0))
+                .child(self.limit(Limit::Turns, &ui, cx))
+                .child(self.limit(Limit::Minutes, &ui, cx)),
+        );
         let can = self.can_start(cx);
         let words = match self.starting {
             // The leader comes with them.
-            true => format!("Opening {} agents…", self.with.len() + 1),
+            true => format!("Opening {} agents…", self.roster.count() + 1),
             false => "Start swarm".to_owned(),
         };
         let start = div()
@@ -697,6 +1502,7 @@ impl Render for NewSwarmView {
         let note = "A Lead (Claude Code) joins to run it, and wraps up when time is out. \
                     They’re asked not to change any files, but nothing stops them.";
         let foot = div()
+            .flex_shrink_0()
             .flex()
             .items_center()
             .gap(ui.px(16.0))
@@ -716,7 +1522,6 @@ impl Render for NewSwarmView {
             .debug_selector(|| "new-swarm".into())
             .w(px(width))
             .max_h(px(tallest))
-            .overflow_y_scroll()
             .flex()
             .flex_col()
             .gap(ui.px(16.0))
@@ -738,16 +1543,29 @@ impl Render for NewSwarmView {
             .text_color(text)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(header)
-            .child(topic)
-            .child(who)
-            .child(folder)
-            .child(limits)
-            .children(failure)
+            // Only this scrolls when there are more lines than room: Start stays in view.
+            .child(
+                div()
+                    .id("new-swarm-form")
+                    .min_h(px(0.0))
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .gap(ui.px(16.0))
+                    .child(topic.flex_shrink_0())
+                    .child(who.flex_shrink_0())
+                    .child(folder.flex_shrink_0())
+                    .child(limits.flex_shrink_0()),
+            )
+            .children(failure.map(Styled::flex_shrink_0))
             .child(foot);
+        let menu = self.open.filter(|_| !self.starting);
+        let menu = menu.map(|menu| self.menu(menu, &ui, window, cx));
         hold_main_window(
             div()
                 .key_context(CONTEXT)
                 .on_action(cx.listener(Self::start))
+                .on_action(cx.listener(Self::confirm))
                 .on_action(cx.listener(Self::cancel))
                 .on_action(
                     cx.listener(|_, _: &menu::CloseWindow, _, cx| cx.emit(NewSwarmEvent::Close)),
@@ -766,6 +1584,7 @@ impl Render for NewSwarmView {
             cx.listener(|_, _: &MouseDownEvent, _, cx| cx.emit(NewSwarmEvent::Close)),
         )
         .child(div().relative().top(px(self.rise)).child(panel))
+        .children(menu)
         // It dims the whole window, the Browser's page and all.
         .child(crate::browser::cover())
     }

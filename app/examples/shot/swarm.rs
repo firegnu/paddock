@@ -15,6 +15,8 @@ const LEAD: &str = "组长";
 pub enum Scene {
     /// None yet: one can be started.
     New,
+    /// As `New`, with a ranch that has nothing to choose but the kinds (P5-275).
+    Old,
     /// As `New`, and ranch can neither start one nor list them.
     Refused,
     First,
@@ -51,6 +53,8 @@ pub enum Scene {
     /// `Stuck` on a task of the board's, its table not open, with one on each of three others: going
     /// on, closed with a conclusion and closed without (P5-266).
     Tasks,
+    /// `Talk` among several of a kind, with models chosen for some, one of them misspelt (P5-275).
+    Models,
     /// `Talk` with this many at the table beside the leader.
     Many(usize),
 }
@@ -59,6 +63,8 @@ impl Scene {
     pub fn read(name: &str) -> Result<Scene> {
         Ok(match name {
             "new" => Scene::New,
+            "old" => Scene::Old,
+            "models" => Scene::Models,
             "refused" => Scene::Refused,
             "first" => Scene::First,
             "talk" => Scene::Talk,
@@ -102,6 +108,7 @@ impl Scene {
         !matches!(
             self,
             Scene::New
+                | Scene::Old
                 | Scene::Refused
                 | Scene::Opening
                 | Scene::Unread
@@ -331,10 +338,12 @@ fn swarm(scene: Scene, cwd: &Path) -> (Value, usize) {
     }
     let four = ["claude", "codex", "agy", "canter"];
     let (phase, said, thinking, elapsed): (&str, usize, &[&str], f64) = match scene {
-        Scene::New | Scene::Refused | Scene::Opening => ("first_round", 0, &four, 6.0),
+        Scene::New | Scene::Old | Scene::Refused | Scene::Opening => ("first_round", 0, &four, 6.0),
         Scene::First => ("first_round", 2, &["agy", "canter"], 66.0),
         Scene::Starting => ("first_round", 0, &["claude", "agy", "canter"], 80.0),
-        Scene::Talk | Scene::Many(_) | Scene::Unread => ("discussing", 10, &["agy"], 322.0),
+        Scene::Talk | Scene::Models | Scene::Many(_) | Scene::Unread => {
+            ("discussing", 10, &["agy"], 322.0)
+        }
         Scene::Stuck | Scene::Tasks => ("discussing", 10, &[], 322.0),
         Scene::Review => ("reviewing", 15, &["claude", "agy"], 645.0),
         Scene::Done | Scene::Unaskable | Scene::Unclosed | Scene::Past | Scene::PastOnly => {
@@ -348,8 +357,13 @@ fn swarm(scene: Scene, cwd: &Path) -> (Value, usize) {
         _ => unreachable!(),
     };
     let mut ids: Vec<String> = four.map(str::to_owned).to_vec();
-    if scene == Scene::New || scene == Scene::Refused {
+    if matches!(scene, Scene::New | Scene::Old | Scene::Refused) {
         ids.truncate(3);
+    }
+    if scene == Scene::Models {
+        ids = ["claude", "claude-2", "claude-3", "codex", "pi"]
+            .map(str::to_owned)
+            .to_vec();
     }
     if let Scene::Many(count) = scene {
         ids = (0..count)
@@ -365,6 +379,8 @@ fn swarm(scene: Scene, cwd: &Path) -> (Value, usize) {
             (Scene::Stuck | Scene::Tasks, "agy") => ("needs_you", Some("卡在确认框上")),
             (Scene::Starting, "codex") => ("needs_you", Some("还没启动好")),
             (Scene::Unknown, "codex") => ("splitting_work", None),
+            (Scene::Models, "codex") => ("thinking", None),
+            (Scene::Models, "pi") => ("failed", Some("出错停下了")),
             _ if thinking.contains(&id) => ("thinking", None),
             _ => ("waiting", None),
         };
@@ -372,8 +388,14 @@ fn swarm(scene: Scene, cwd: &Path) -> (Value, usize) {
             true => 1 + (n * 7) % 3,
             false => 4 - spoke.count(),
         };
+        let (model, effort) = match (scene, id) {
+            (Scene::Models, "claude" | "claude-2") => (Some("opus[1m]"), Some("high")),
+            (Scene::Models, "claude-3") => (Some("sonnet"), None),
+            (Scene::Models, "pi") => (Some("deepseek/deepseek-flsh"), None),
+            _ => (None, None),
+        };
         json!({"id": id, "role": "member", "agent": format!("swarm/{ID}/{id}"), "instance": "i",
-            "state": state, "turns_left": left, "problem": problem})
+            "kind": kind(id), "model": model, "effort": effort, "state": state, "turns_left": left, "problem": problem})
     };
     let mut members: Vec<Value> = ids
         .iter()
@@ -738,6 +760,16 @@ pub fn write(scene: Scene, home: &Path, cwd: &Path, now: f64) -> Result<()> {
             "用户" => "user",
             _ => "member",
         };
+        let (mut from, mut text) = (*from, (*text).to_owned());
+        if scene == Scene::Models {
+            // Two of a kind take the parts of those who are not there.
+            for (one, other) in [("agy", "claude-2"), ("canter", "claude-3")] {
+                if from == one {
+                    from = other;
+                }
+                text = text.replace(&format!("@{one}"), &format!("@{other}"));
+            }
+        }
         let message = json!({"n": n + 1, "from": from, "role": role,
             "at": began + at, "text": text});
         fs::write(dir.join(format!("m-{}", n + 1)), message.to_string())?;
@@ -812,10 +844,29 @@ pub fn write(scene: Scene, home: &Path, cwd: &Path, now: f64) -> Result<()> {
     if scene == Scene::Refused {
         fs::write(dir.join("refused"), "")?;
     }
+    if scene == Scene::Old {
+        fs::write(dir.join("old"), "")?;
+    }
+    // What the two use by themselves.
+    for (folder, file, text) in [
+        (
+            ".claude",
+            "settings.json",
+            r#"{"model": "opus", "effortLevel": "xhigh"}"#,
+        ),
+        (
+            ".codex",
+            "config.toml",
+            "model = \"gpt-6.3-astra\"\nmodel_reasoning_effort = \"high\"\n",
+        ),
+    ] {
+        fs::create_dir_all(home.join(folder))?;
+        fs::write(home.join(folder).join(file), text)?;
+    }
     Ok(())
 }
 
-/// The run's `ranch`: what it is asked to do is noted down for the report.
+/// The run's `ranch`: what it is asked to do is noted down for the report, a roster as it reads.
 pub const RANCH: &str = r##"#!/bin/sh
 dir="$HOME/swarm"
 if [ "$1" != swarm ]; then
@@ -823,7 +874,7 @@ if [ "$1" != swarm ]; then
     exit 1
 fi
 shift
-case "$1" in ls|show) ;; *) printf '%s\0' "$(($# + 1))" swarm "$@" >> "$HOME/ranch-calls" ;; esac
+case "$1" in ls|show|kinds) ;; *) printf '%s\0' "$(($# + 1))" swarm "$@" >> "$HOME/ranch-calls" ;; esac
 show() {
     [ -d "$dir/$2" ] && dir="$dir/$2"
     /bin/cat "$dir/head"
@@ -836,6 +887,28 @@ show() {
     echo ']}'
 }
 case "$1" in
+kinds)
+    if [ -f "$dir/old" ]; then
+        echo '{"ok":false,"error":"usage","message":"unknown command"}'
+        exit 2
+    fi
+    all='"off","minimal","low","medium","high","xhigh","max"'
+    printf '{"ok":true,"min":2,"max":10,"kinds":[%s,%s,%s,%s,%s,%s]}\n' \
+        '{"kind":"claude","efforts":["low","medium","high","xhigh","max"],"model_list":false}' \
+        '{"kind":"codex","efforts":["low","medium","high","xhigh","max","ultra","persistent"],"model_list":false}' \
+        '{"kind":"agy","efforts":null,"model_list":true}' \
+        '{"kind":"canter","efforts":null,"model_list":false}' \
+        '{"kind":"pi","efforts":['"$all"'],"model_list":true}' \
+        '{"kind":"omp","efforts":['"$all"',"persistent","auto"],"model_list":true}' ;;
+models)
+    case "$2" in
+    agy) echo '{"ok":true,"models":[{"id":"gemini-4-neon-high","efforts":null},{"id":"gemini-4-neon-low","efforts":null}]}' ;;
+    pi) echo '{"ok":true,"models":[{"id":"deepseek/deepseek-flash","efforts":null},{"id":"deepseek/deepseek-pro","efforts":null},{"id":"openai/gpt-6-sol","efforts":null},{"id":"openai/gpt-6-nano","efforts":[]}]}' ;;
+    *)
+        /bin/sleep 1
+        echo '{"ok":false,"error":"failed","message":"omp 没有登录，先运行 omp login"}'
+        exit 1 ;;
+    esac ;;
 ls)
     if [ -f "$dir/refused" ]; then
         echo '{"ok":false,"error":"io","message":"读不到往期的记录：~/.local/state/ranch/swarm 打不开（Permission denied）。先看看这个目录归谁，再试一次"}'
@@ -882,6 +955,7 @@ start)
     fi
     # On a task it is kept with it, in all it says of itself.
     while [ $# -gt 0 ]; do
+        [ "$1" = --roster ] && printf '%s\0' 2 roster "$(/bin/cat "$2")" >> "$HOME/ranch-calls"
         if [ "$1" = --task ]; then
             for head in head head-stop head-close; do
                 /usr/bin/sed 's/"task":null/"task":"'"$2"'"/; s/"started_at":[0-9.]*/"started_at":'"$(/bin/date +%s)"'/' "$dir/$head" > "$dir/new"

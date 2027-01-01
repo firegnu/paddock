@@ -1,12 +1,16 @@
 //! A discussion several agents hold (DESIGN §13 P5-265), as `ranch swarm` runs it: paddock only
 //! shows it and passes on what the person says. Everything goes through ranch's public commands,
 //! as ranch's `docs/CONTRACT.md` sets them out (R86, R91): `start`, `tell`, `ask`, `stop`, `close`,
-//! `show` and `ls`, each one line of JSON. The discussion goes on without paddock. A phase, a role,
-//! a state or a reason ranch adds later is shown by its own name, and a field it adds is left alone.
+//! `show` and `ls`, and for who can take part `kinds` and `models` (R95), each one line of JSON. The
+//! discussion goes on without paddock. A phase, a role, a state or a reason ranch adds later is
+//! shown by its own name, and a field it adds is left alone.
 //!
 //! What is written goes to ranch as an argument or in a file, never through a shell. Every call
 //! blocks, so call them off the UI thread.
-use crate::corral::Agent;
+use crate::{
+    corral::Agent,
+    swarm_roster::{Choice, Handed, Row},
+};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::Value;
 use std::{
@@ -25,15 +29,11 @@ use std::{
 pub const PROGRAM: &str = crate::dispatch::PROGRAM;
 /// The label corral lists a swarm's agents with, its value the swarm's number.
 pub const LABEL: &str = "swarm";
-/// Who can take part, as ranch names them.
-pub const KINDS: [&str; 4] = ["claude", "codex", "agy", "canter"];
-/// How many of them.
-pub const PICK: RangeInclusive<usize> = 2..=4;
 /// The one that runs it, as ranch names it: `@组长` reaches it.
 pub const LEADER: &str = "组长";
 
 /// How long a call may take: reading or writing a small file, and one that ends its agents.
-const TIMEOUT: Duration = Duration::from_secs(15);
+pub(crate) const TIMEOUT: Duration = Duration::from_secs(15);
 const CLOSING: Duration = Duration::from_secs(180);
 /// Asking a follow-up, for which it first looks at each of its agents.
 const ASKING: Duration = Duration::from_secs(60);
@@ -91,6 +91,9 @@ pub struct Member {
     pub turns_left: Option<usize>,
     /// Why, for the last three states.
     pub problem: Option<String>,
+    /// What was chosen for it when it was started; none where it runs as it is set to itself.
+    pub model: Option<String>,
+    pub effort: Option<String>,
 }
 
 impl Member {
@@ -130,6 +133,17 @@ impl Member {
     pub fn kind(&self) -> &str {
         kind(&self.id)
     }
+
+    /// The model and the effort it was started with.
+    fn setup(&self) -> String {
+        match (&self.model, &self.effort) {
+            (None, None) => "Default model and effort".into(),
+            (Some(model), None) => model.clone(),
+            (model, Some(effort)) => {
+                format!("{} · {effort}", model.as_deref().unwrap_or("Default model"))
+            }
+        }
+    }
 }
 
 /// How a participant is called on the page.
@@ -142,7 +156,7 @@ pub fn kind(id: &str) -> &str {
     if id == LEADER {
         return "claude";
     }
-    // `claude-2`, should ranch ever let a kind take part twice.
+    // `claude-2`: the second of its kind.
     match id.rsplit_once('-') {
         Some((kind, n)) if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => kind,
         _ => id,
@@ -444,6 +458,22 @@ impl Swarm {
             "gone" => "Gone",
             other => other,
         }
+    }
+
+    /// All there is to say of `member`, a line each: what it does, what it runs on and what is
+    /// wrong. A model ranch does not check is the first thing to look at when it stopped.
+    pub fn about(&self, member: &Member) -> String {
+        let mut about = format!("{}: {}", member.name(), self.word(member));
+        if let Some(left) = member.turns_left.filter(|_| self.live()) {
+            about.push_str(&format!(", {left} left"));
+        }
+        about.push_str(&format!("\n{}", member.setup()));
+        if member.state == "failed" && member.model.is_some() {
+            about.push_str("\nStopped on an error. Check the model’s name.");
+        } else if let Some(problem) = &member.problem {
+            about.push_str(&format!("\n{problem}"));
+        }
+        about
     }
 
     /// The tone of `member`'s state; plain once the swarm is closed.
@@ -893,9 +923,8 @@ pub fn marks(text: &str, members: &[Member], last: usize) -> Vec<(Range<usize>, 
         let rest = &text[at..];
         let found = match letter {
             '@' => {
-                let named = members.iter().filter(|m| rest[1..].starts_with(&m.id));
-                let longest = named.map(|member| member.id.len()).max();
-                longest.map(|len| (1 + len, Mark::Name))
+                let named = members.iter().find(|m| names(&rest[1..], &m.id));
+                named.map(|member| (1 + member.id.len(), Mark::Name))
             }
             '#' => {
                 let digits = digits(&rest[1..]);
@@ -925,6 +954,14 @@ pub fn marks(text: &str, members: &[Member], last: usize) -> Vec<(Range<usize>, 
         }
     }
     marks
+}
+
+/// Whether `text` begins with `id` and not with a longer name, as ranch tells `@claude-2` from
+/// `@claude`. Another script may follow at once.
+fn names(text: &str, id: &str) -> bool {
+    let more = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_');
+    let after = text.strip_prefix(id).filter(|_| !id.is_empty());
+    after.is_some_and(|after| !(id.ends_with(more) && after.starts_with(more)))
 }
 
 fn in_path(letter: char) -> bool {
@@ -1001,7 +1038,7 @@ pub fn called(agents: &[String], members: &[Member]) -> String {
     names.join(", ")
 }
 
-fn call<T: DeserializeOwned>(
+pub(crate) fn call<T: DeserializeOwned>(
     program: &str,
     args: &[&str],
     timeout: Duration,
@@ -1102,12 +1139,12 @@ impl Limits {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Start {
     pub topic: String,
-    pub with: Vec<String>,
+    pub with: Vec<Row>,
     pub cwd: String,
     pub limits: Limits,
 }
 
-/// A file with what was typed in it, only the person's to read, gone once it is dropped.
+/// A file with what was typed or chosen in it, only the person's to read, gone once it is dropped.
 struct Topic(PathBuf);
 
 impl Topic {
@@ -1138,29 +1175,42 @@ impl Drop for Topic {
 /// Opens the agents and starts them on the topic; back once all are there. The topic goes in a
 /// file: as an argument ranch would take one that begins with `-` for an option.
 pub fn start(program: &str, start: &Start, cancel: &AtomicBool) -> Result<Swarm, Refusal> {
-    start_on(program, start, None, cancel)
+    start_on(program, start, &Choice::default(), None, cancel)
 }
 
-/// As [`start`], on the task `task` if there is one: ranch keeps it with the swarm (P5-266).
+/// As [`start`], with what the leader runs on, and on the task `task` if there is one: ranch keeps
+/// it with the swarm (P5-266).
 pub fn start_on(
     program: &str,
     start: &Start,
+    leader: &Choice,
     task: Option<&str>,
     cancel: &AtomicBool,
 ) -> Result<Swarm, Refusal> {
-    let topic = Topic::new(&start.topic).map_err(|error| Refusal {
-        message: format!("The topic could not be passed on: {error}"),
-        ..Refusal::default()
-    })?;
+    let pass = |what: &str, text: &str| {
+        Topic::new(text).map_err(|error| Refusal {
+            message: format!("The {what} could not be passed on: {error}"),
+            ..Refusal::default()
+        })
+    };
+    let topic = pass("topic", &start.topic)?;
     let file = topic.0.to_string_lossy();
-    let with = start.with.join(",");
+    // Kept until ranch has read it.
+    let roster;
+    let (option, with) = match Handed::of(&start.with, leader) {
+        Handed::With(kinds) => ("--with", kinds),
+        Handed::Roster(json) => {
+            roster = pass("agents", &json)?;
+            ("--roster", roster.0.to_string_lossy().into_owned())
+        }
+    };
     let turns = start.limits.turns.to_string();
     let minutes = start.limits.minutes.to_string();
     let mut args = vec![
         "start",
         "--file",
         &file,
-        "--with",
+        option,
         &with,
         "--cwd",
         &start.cwd,
@@ -1613,6 +1663,46 @@ exit {exit}
             ]
         );
         assert!(found("v1.5 at 11:47, e.g. a.m. or 3/4; @nobody #0 #x ...").is_empty());
+    }
+
+    #[test]
+    fn a_longer_name_is_not_taken_for_a_shorter_one() {
+        let member = |id: &str| Member {
+            id: id.into(),
+            ..Member::default()
+        };
+        let one = [member("claude"), member(LEADER)];
+        assert!(marks("@claude-2 and @claudette", &one, 0).is_empty());
+        let two = [member("claude"), member("claude-2"), member(LEADER)];
+        let text = "@claude-2请接话，@claude，轮到你了 @组长a @claude-20";
+        let marks: Vec<_> = marks(text, &two, 0).into_iter().collect();
+        let found: Vec<&str> = marks.into_iter().map(|(at, _)| &text[at]).collect();
+        assert_eq!(found, ["@claude-2", "@claude", "@组长"]);
+    }
+
+    #[test]
+    fn what_each_runs_on_is_said_and_a_chosen_model_is_suspected() {
+        let mut now = sample();
+        assert_eq!(
+            now.about(&now.members[1]),
+            "codex: Thinking, 2 left\nDefault model and effort"
+        );
+        now.members[1].state = "failed".into();
+        now.members[1].problem = Some("出错停下了".into());
+        assert_eq!(
+            now.about(&now.members[1]),
+            "codex: Stopped working, 2 left\nDefault model and effort\n出错停下了"
+        );
+        now.members[1].effort = Some("high".into());
+        assert!(
+            now.about(&now.members[1])
+                .contains("\nDefault model · high\n")
+        );
+        now.members[1].model = Some("gpt-7".into());
+        assert_eq!(
+            now.about(&now.members[1]),
+            "codex: Stopped working, 2 left\ngpt-7 · high\nStopped on an error. Check the model’s name."
+        );
     }
 
     #[test]
