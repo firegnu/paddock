@@ -123,7 +123,7 @@ ${newer()}${top?`<div class="sug"><span>${kind('claude',18)}</span><div><b>paddo
 <div><span class="lb">Folder they read from</span><div class="dir"><span class="dim">${L(I.folder)}</span>~/paddock<span class="g"></span><span class="dim">${L(I.down,15)}</span></div></div>
 <div><span class="lb">How long they talk</span><div class="two"><div><span class="g">Turns each</span><span class="st"><button>${L(I.minus,14)}</button><output>4</output><button>${L(I.plus,14)}</button></span></div><div><span class="g">Discussion</span><span class="st"><button>${L(I.minus,14)}</button><output>20<small>min</small></output><button>${L(I.plus,14)}</button></span></div></div></div>
 <div class="foot"><p>A Lead (Claude Code) joins to run it, and wraps up when time is out. They’re asked not to change any files, but nothing stops them.</p><button class="sec" data-no>Not needed</button><button class="pri" data-start ${sum()<2?'disabled':''}>Start swarm</button></div></div>`}
-function draw(){const cap=(t,d,r)=>`<div class="cap"><b>${t}</b>${r?'<i>建议选这个</i>':''}<span>${d}</span></div>`;
+function draw(){const cap=(t,d,r)=>`<div class="cap"><b>${t}</b>${r?'<i>选定</i>':''}<span>${d}</span></div>`;
  document.getElementById('try').innerHTML='<span class="dim">看几种时候：</span>'+SS.map(s=>`<button data-set="${s}" class="${s===ss?'on':''}">${s}</button>`).join('');
  bell.innerHTML=inbox();
  opts.innerHTML=gone()?'':`<section>${cap('甲　最上面一条','一打开先看到谁建议的、为什么，再往下看它填了什么。窗口高出一截。',1)}${win(1)}</section><section>${cap('乙　写在名单下面','理由挨着它解释的名单，标题旁只写谁建议的。窗口矮一点，但要看到名单那里才知道为什么。')}${win(0)}</section>`;
