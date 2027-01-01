@@ -335,7 +335,7 @@ impl PastSwarmsView {
         };
         let started = swarm.started_at as i64;
         let time = clock((started + activity::local_offset(started)).rem_euclid(86_400));
-        let mut facts = vec![time, format!("{} min", swarm.took(now))];
+        let mut facts = vec![time, swarm.length(now)];
         if let Some(cwd) = &swarm.cwd {
             facts.push(short_dir(cwd, home().as_deref()));
         }

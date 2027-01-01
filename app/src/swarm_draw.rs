@@ -422,7 +422,9 @@ impl SwarmView {
         let thinking = swarm.thinking();
         let at = |id: &str| seats.iter().position(|member| member.id == id);
         // Whoever spoke last, the person left out, called those who think now.
+        // Not one of the round before.
         let said = swarm.messages.iter().rev();
+        let said = said.take_while(|message| message.n >= swarm.first_n());
         let caller = said
             .map(|m| m.from.as_str())
             .find(|from| at(from).is_some());
@@ -443,8 +445,8 @@ impl SwarmView {
             },
             rim: match (ended, &swarm.conclusion) {
                 (false, _) => ink.accent,
-                (true, Some(_)) => ink.green,
-                (true, None) => ink.red,
+                (true, Some(_)) if !swarm.fruitless() => ink.green,
+                (true, _) => ink.red,
             },
             calls,
         };
@@ -500,16 +502,7 @@ impl SwarmView {
     /// In the middle of the table: how far it is, and what was said last.
     fn middle(&self, swarm: &Swarm, table: &Table, look: &Look) -> Div {
         let (ui, ink) = (&look.ui, look.ink);
-        let took = swarm.took();
-        let time = match (swarm.closed(), swarm.live()) {
-            (true, _) => format!("Closed · took {took} min"),
-            (_, false) => format!("Finished · took {took} min"),
-            _ => {
-                let phase = swarm.phase_name();
-                let gone = (swarm.elapsed / 60.0) as u64;
-                format!("{phase} · {gone} of {} min", swarm.minutes)
-            }
-        };
+        let time = swarm.time();
         let last = swarm.messages.last();
         let wide = table.radius * 1.5;
         let lines = if table.scale < 0.7 { 2 } else { 4 };
@@ -839,7 +832,8 @@ impl SwarmView {
     /// The conclusion, or the draft until there is one, saying so.
     fn paper(&self, swarm: &Swarm, look: &Look, cx: &mut Context<Self>) -> Div {
         let (ui, ink) = (&look.ui, look.ink);
-        let note = swarm.conclusion.is_none().then(|| {
+        let sheet = self.sheet();
+        let note = sheet.is_some_and(|sheet| sheet.draft).then(|| {
             let why = match swarm.live() {
                 true => "The others are still checking it.",
                 false => swarm.why_none(),
@@ -859,6 +853,9 @@ impl SwarmView {
                 .bg(ink.yellow.opacity(0.13))
                 .child(StyledText::new(words).with_highlights([(0..17, bold)]))
         });
+        let sheets = self.sheets(swarm, look, cx);
+        let before = sheet.and_then(|sheet| self.before(swarm, sheet, look));
+        let question = sheet.and_then(|sheet| self.question(swarm, sheet.round, look));
         let sheet = ink.ground.blend(ink.text.opacity(0.04));
         let blocks = self.blocks.clone();
         div().flex_1().min_h(px(0.0)).flex().flex_col().child(
@@ -886,8 +883,118 @@ impl SwarmView {
                 )
                 .on_mouse_move(cx.listener(Self::drag))
                 .on_mouse_up(MouseButton::Left, cx.listener(Self::release))
+                .children(sheets)
                 .children(note)
+                .children(before)
+                .children(question)
                 .child(self.blocks(&blocks.1, swarm, look)),
+        )
+    }
+
+    /// Which there are to read, where there are several.
+    fn sheets(&self, swarm: &Swarm, look: &Look, cx: &mut Context<Self>) -> Option<Div> {
+        let (ui, ink) = (&look.ui, look.ink);
+        let sheets = swarm.sheets();
+        let shown = self.sheet()?.round;
+        if sheets.len() < 2 {
+            return None;
+        }
+        let chips = sheets.into_iter().map(|sheet| {
+            let (round, on) = (sheet.round, sheet.round == shown);
+            let draft = if sheet.draft { " · draft" } else { "" };
+            let id = format!("swarm-sheet-{round}");
+            let of = id.clone();
+            div()
+                .id(SharedString::from(id))
+                .debug_selector(move || of)
+                .px(ui.px(12.0))
+                .py(ui.px(4.0))
+                .rounded_full()
+                .text_size(ui.px(SMALL))
+                .line_height(ui.px(20.0))
+                .map(|chip| match on {
+                    true => chip
+                        .bg(ink.ground.blend(ink.accent.opacity(0.24)))
+                        .text_color(ink.bright)
+                        .font_weight(FontWeight::SEMIBOLD),
+                    false => chip
+                        .bg(ink.text.opacity(0.08))
+                        .text_color(ink.dim)
+                        .cursor_pointer()
+                        .hover(|chip| chip.text_color(ink.bright)),
+                })
+                // Before the page takes the press for a selection.
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(
+                    cx.listener(move |this, _: &ClickEvent, _, cx| this.turn_sheet(round, cx)),
+                )
+                .child(format!("{}{draft}", swarm.round_name(round)))
+        });
+        let chips: Vec<_> = chips.collect();
+        Some(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap(ui.px(6.0))
+                .mb(ui.px(14.0))
+                .children(chips),
+        )
+    }
+
+    /// That `sheet` is from before the last follow-up, and whether there is a newer one.
+    fn before(&self, swarm: &Swarm, sheet: Sheet, look: &Look) -> Option<Div> {
+        let (ui, ink) = (&look.ui, look.ink);
+        if sheet.round >= swarm.follow_ups() {
+            return None;
+        }
+        let newest = swarm.sheets().last().copied();
+        let more = match newest {
+            Some(newest) if newest.draft => "There is a newer draft.",
+            Some(newest) if newest.round > sheet.round => "There is a newer one.",
+            _ if swarm.live() && !swarm.lost() => "They’re working on a new one.",
+            _ => "It still stands.",
+        };
+        let strong = match swarm.asker(swarm.follow_ups()) {
+            None => "From before your follow-up.",
+            Some(_) => "From before the follow-up.",
+        };
+        let bold = HighlightStyle {
+            color: Some(ink.bright),
+            font_weight: Some(FontWeight::SEMIBOLD),
+            ..HighlightStyle::default()
+        };
+        let words = StyledText::new(format!("{strong} {more}"));
+        Some(
+            div()
+                .debug_selector(|| "swarm-before".into())
+                .mb(ui.px(16.0))
+                .px(ui.px(14.0))
+                .py(ui.px(11.0))
+                .rounded(ui.px(12.0))
+                .bg(ink.text.opacity(0.08))
+                .child(words.with_highlights([(0..strong.len(), bold)])),
+        )
+    }
+
+    /// What was asked in the follow-up `round`, over what it came to.
+    fn question(&self, swarm: &Swarm, round: usize, look: &Look) -> Option<Div> {
+        let (ui, ink) = (&look.ui, look.ink);
+        let question = swarm.rounds.get(round)?.question.as_deref()?.trim();
+        let strong = format!("{} asked:", swarm.asker(round).unwrap_or("You"));
+        let bold = HighlightStyle {
+            color: Some(ink.bright),
+            font_weight: Some(FontWeight::SEMIBOLD),
+            ..HighlightStyle::default()
+        };
+        let words = StyledText::new(format!("{strong} {question}"));
+        Some(
+            div()
+                .debug_selector(|| "swarm-question".into())
+                .mb(ui.px(18.0))
+                .text_size(ui.px(SAID))
+                .line_height(relative(SAID_LINE))
+                .text_color(ink.dim)
+                .child(words.with_highlights([(0..strong.len(), bold)])),
         )
     }
 
@@ -1031,9 +1138,10 @@ impl SwarmView {
     /// The switch between what fills the page; none while there is only one.
     fn switch(&self, swarm: &Swarm, look: &Look, cx: &mut Context<Self>) -> Option<Div> {
         let (ui, ink) = (&look.ui, look.ink);
-        let paper = swarm.paper().map(|_| match swarm.conclusion {
-            Some(_) => (Page::Paper, "Conclusion"),
-            None => (Page::Paper, "Draft"),
+        let newest = swarm.sheets().last().copied();
+        let paper = newest.map(|sheet| match sheet.draft {
+            false => (Page::Paper, "Conclusion"),
+            true => (Page::Paper, "Draft"),
         });
         let narrow = self.narrow(cx);
         let board = narrow.then_some((Page::Board, "Board"));
@@ -1404,6 +1512,7 @@ impl SwarmView {
             .when(at == 0, |line| line.pt(ui.px(8.0)));
         match swarm.messages.get(at) {
             Some(message) => line
+                .children(self.round_line(&swarm, message, &look))
                 .child(self.message(&swarm, message, at, &look))
                 .into_any_element(),
             None => line
@@ -1411,6 +1520,38 @@ impl SwarmView {
                 .child(self.waiting(&swarm, &look))
                 .into_any_element(),
         }
+    }
+
+    /// The line over the question of a follow-up, where it begins.
+    fn round_line(&self, swarm: &Swarm, message: &Message, look: &Look) -> Option<Div> {
+        let (ui, ink) = (&look.ui, look.ink);
+        let round = swarm.asked_at(message.n)?;
+        let rule = || div().flex_1().h(px(1.0)).bg(ink.text.opacity(0.16));
+        Some(
+            div()
+                .debug_selector(move || format!("swarm-round-{round}"))
+                .flex()
+                .items_center()
+                .gap(ui.px(10.0))
+                .pt(ui.px(16.0))
+                .pb(ui.px(8.0))
+                .text_size(ui.px(SMALL))
+                .line_height(ui.px(18.0))
+                .child(rule())
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(ink.text)
+                        .child(swarm.round_name(round)),
+                )
+                .child(
+                    div()
+                        .text_size(ui.px(TINY))
+                        .text_color(ink.dimmer)
+                        .child(clock(message.at)),
+                )
+                .child(rule()),
+        )
     }
 
     fn message(&self, swarm: &Swarm, message: &Message, at: usize, look: &Look) -> Div {
@@ -1570,12 +1711,13 @@ impl SwarmView {
         div().children(nothing).children(lines)
     }
 
-    /// Under the board while it goes on: where the person says something, or why nothing can be
-    /// said.
+    /// Under the board: where the person says something while it goes on, or why nothing can be
+    /// said; once it is over, where a follow-up is asked.
     fn foot(&self, swarm: &Swarm, look: &Look, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (ui, ink) = (&look.ui, look.ink);
         if !swarm.live() {
-            return None;
+            let field = self.asks().then(|| self.composer(look, cx));
+            return field.map(IntoElement::into_any_element);
         }
         if swarm.lost() {
             let rest = " The program behind this swarm quit. Stop it, then close it.";
@@ -1685,6 +1827,13 @@ impl SwarmView {
         div()
             .relative()
             .children(self.refused.as_ref().map(|why| {
+                if self.question {
+                    let why = format!(" {why}");
+                    let alert = self.alert("They can’t be asked.", &why, ink.red, look);
+                    return alert
+                        .debug_selector(|| "swarm-refused".into())
+                        .mb(ui.px(8.0));
+                }
                 div()
                     .debug_selector(|| "swarm-refused".into())
                     .px(ui.px(4.0))
