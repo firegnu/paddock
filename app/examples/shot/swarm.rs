@@ -100,6 +100,15 @@ impl Scene {
             "groups-failed" => Scene::Groups(groups::Stage::Failed, 15),
             "groups-meeting" => Scene::Groups(groups::Stage::Meeting, 15),
             "groups-done" => Scene::Groups(groups::Stage::Done, 15),
+            "groups-headless" => Scene::Groups(groups::Stage::Headless, 15),
+            "groups-head-stuck" => Scene::Groups(groups::Stage::HeadStuck, 15),
+            "groups-asks-you" => Scene::Groups(groups::Stage::AsksYou, 15),
+            "groups-asks-main" => Scene::Groups(groups::Stage::AsksMain, 15),
+            "groups-missed" => Scene::Groups(groups::Stage::Missed, 15),
+            "groups-again" => Scene::Groups(groups::Stage::Again, 15),
+            "groups-stood" => Scene::Groups(groups::Stage::Stood, 15),
+            "groups-followed" => Scene::Groups(groups::Stage::Followed, 15),
+            "groups-answered" => Scene::Groups(groups::Stage::Answered, 15),
             many => match many.parse() {
                 Ok(count @ 2..=60) => Scene::Many(count),
                 _ => bail!("--swarm takes no {many}"),
@@ -927,7 +936,7 @@ kinds)
         exit 2
     fi
     all='"off","minimal","low","medium","high","xhigh","max"'
-    printf '{"ok":true,"min":2,"max":10,"grouped_max":30,"kinds":[%s,%s,%s,%s,%s,%s]}\n' \
+    printf '{"ok":true,"min":2,"max":10,"grouped_max":30,"advisor":true,"kinds":[%s,%s,%s,%s,%s,%s]}\n' \
         '{"kind":"claude","efforts":["low","medium","high","xhigh","max"],"model_list":false}' \
         '{"kind":"codex","efforts":["low","medium","high","xhigh","max","ultra","persistent"],"model_list":false}' \
         '{"kind":"agy","efforts":null,"model_list":true}' \

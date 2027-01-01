@@ -216,6 +216,15 @@ impl PaddockWindow {
                 text,
                 needs,
             };
+            // What the head lead asks, until it was seen; answered, it is not there any more.
+            if let Some(key) = swarm.question_key().filter(|key| !read.contains(key)) {
+                let view = self.swarms.views.get(id).map(|view| view.read(cx));
+                if shown.contains(id) && view.is_some_and(SwarmView::shows_questions) {
+                    changed |= read.insert(key);
+                } else {
+                    notices.extend(swarm.question_notice().map(|text| notice(text, true)));
+                }
+            }
             if swarm.live() {
                 let at_it = swarm.at_it().into_iter();
                 for (name, _) in at_it.filter(|(_, m)| m.starting(agents, now)) {
@@ -251,14 +260,19 @@ impl PaddockWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let key = self.swarm(id).map(Swarm::read_key);
-        if !needs
-            && let (Some(read), Some(key)) = (&mut self.swarms.read, key)
+        let key = match needs {
+            true => self.swarm(id).and_then(Swarm::question_key),
+            false => self.swarm(id).map(Swarm::read_key),
+        };
+        if let (Some(read), Some(key)) = (&mut self.swarms.read, key)
             && read.insert(key)
         {
             let _ = swarm::save_read(read);
         }
         self.show_swarm(id, window, cx);
+        if needs && let Some(view) = self.swarms.views.get(id) {
+            view.update(cx, |view, cx| view.answer_first(window, cx));
+        }
     }
 
     /// The table of `id`, at its conclusion if it has one.
@@ -572,6 +586,7 @@ impl PaddockWindow {
                 SwarmEvent::Open(agent) => this.open_member(&of, agent, window, cx),
                 SwarmEvent::Tell(text) => this.tell_swarm(&of, text.clone(), window, cx),
                 SwarmEvent::Ask(text) => this.ask_swarm(&of, text.clone(), window, cx),
+                SwarmEvent::Answer(n, text) => this.answer_swarm(&of, *n, text.clone(), window, cx),
                 SwarmEvent::Stop => this.stop_swarm(&of, window, cx),
                 SwarmEvent::Close => this.close_swarm(&of, window, cx),
                 SwarmEvent::Send => this.send_swarm(&of, window, cx),
@@ -585,6 +600,7 @@ impl PaddockWindow {
                         SwarmEvent::Again => this.read_again(&part, window, cx),
                         // These are for the whole alone.
                         SwarmEvent::Ask(_)
+                        | SwarmEvent::Answer(..)
                         | SwarmEvent::Close
                         | SwarmEvent::Send
                         | SwarmEvent::In(..) => {}
@@ -953,6 +969,7 @@ impl PaddockWindow {
                     lasts: (room.swarm.iter())
                         .flat_map(|swarm| swarm.groups().iter().map(|group| group.last_n))
                         .collect(),
+                    whole: None,
                 };
                 Some((view.clone(), facts))
             })
@@ -1049,6 +1066,31 @@ impl PaddockWindow {
                     view.update(cx, |view, cx| view.told(result, cx));
                 }
                 this.tell_swarms(cx);
+                this.read_again(&id, window, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// What the head lead asked as its question `n` is answered; ranch takes the first answer.
+    fn answer_swarm(
+        &mut self,
+        id: &str,
+        n: usize,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (id, of) = (id.to_owned(), id.to_owned());
+        let answered = cx.background_spawn(async move {
+            swarm::answer(swarm::PROGRAM, &of, n, &text, &AtomicBool::new(false))
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = answered.await.map_err(|refusal| refusal.message);
+            let _ = this.update_in(cx, |this, window, cx| {
+                if let Some(view) = this.swarms.views.get(&id) {
+                    view.update(cx, |view, cx| view.answered(n, result, cx));
+                }
                 this.read_again(&id, window, cx);
             });
         })
@@ -4761,5 +4803,387 @@ esac
         until(cx, "why not", |cx| there(cx, "new-swarm-unplanned"));
         click(cx, "new-swarm-start");
         until(cx, "an overview", |cx| there(cx, "swarm-group-g2"));
+    }
+
+    /// [`SPLIT`]'s ranch once its head lead can ask (R97b): it writes down answers and follow-ups
+    /// in `put`, or says no with what is in `no-answer` or `no-ask`.
+    fn asking() {
+        splitting(Some(30));
+        split_agents();
+        std::fs::copy(home("agents"), home("ls")).unwrap();
+        let more = r#"answer | ask)
+    printf '%s|' "$@" >> "$HOME/put"
+    if [ -f "$HOME/no-$1" ]; then cat "$HOME/no-$1"; exit 4; fi
+    cat "$HOME/show-261231-1-0" ;;
+tell | stop | close)"#;
+        let script = SPLIT.replace("tell | stop | close)", more);
+        assert!(script.contains("no-$1"));
+        std::fs::write(home("ranch"), script).unwrap();
+    }
+
+    const SAT: [(&str, &str); 3] = [("g1", "waiting"), ("g2", "waiting"), ("总组长", "waiting")];
+
+    /// A question of the head lead's as ranch tells of it: to the user without `to`.
+    fn question(n: usize, to: Option<&str>, state: &str) -> Value {
+        json!({"n": n, "text": format!("Which of them, {n}?"), "to": to, "state": state,
+            "asked_at": now(), "expires_at": now() + 250.0, "answer": null, "answered_by": null,
+            "answered_at": null})
+    }
+
+    /// [`ID`]'s swarm with its groups done and its leads at it in `phase`, as `questions` stand and
+    /// changed by `with`.
+    fn meets(phase: &str, questions: &[Value], with: Value) {
+        let said = json!({"conclusion": "By pane.", "end_reason": "done"});
+        let groups = ["g1", "g2"].map(|g| part(g, "ended", 2, &OVER, said.clone()));
+        meets_with(&groups, phase, questions, with);
+    }
+
+    fn meets_with(groups: &[Value], phase: &str, questions: &[Value], with: Value) {
+        let over = phase == "ended";
+        let mut own = json!({"minutes": 15, "turns": 3});
+        for key in ["end_reason", "conclusion", "round", "rounds"] {
+            if let Some(value) = with.get(key) {
+                own[key] = value.clone();
+            }
+        }
+        let meeting = part("top", phase, 4, &SAT, own);
+        let mut whole = json!({"head": meeting["members"][2], "questions": questions,
+            "waiting_for": null});
+        if questions.iter().any(|one| one["state"] == "waiting") {
+            whole["waiting_for"] = json!("question");
+        }
+        let whole = and(whole, with);
+        splits(
+            if over { "ended" } else { "meeting" },
+            groups,
+            meeting,
+            whole,
+        );
+    }
+
+    /// Whom the head lead's questions have waited for, and what the tab's dot says of it.
+    fn how(root: &Entity<PaddockWindow>, cx: &VisualTestContext) -> (String, Tone, Tone) {
+        root.read_with(cx, |root, _| {
+            let swarm = root.swarm(ID).unwrap();
+            let (words, tone) = swarm.summary();
+            (words, tone, swarm.worst())
+        })
+    }
+
+    /// The head lead's question to the user: it rings once, the bell leads to it, half an answer is
+    /// still there after every read, and it is gone once it was answered.
+    #[gpui::test]
+    fn a_question_to_the_user_is_answered_where_it_is_asked(cx: &mut gpui::TestAppContext) {
+        if !at_home("a_question_to_the_user_is_answered_where_it_is_asked") {
+            return;
+        }
+        asking();
+        let asks = question(1, None, "waiting");
+        meets(
+            "discussing",
+            std::slice::from_ref(&asks),
+            json!({"task": "P9-1"}),
+        );
+        let (root, cx) = open(cx);
+        until(cx, "a notice", |cx| !ringing(&root, cx).is_empty());
+        let items = ringing(&root, cx);
+        assert_eq!(items.len(), 1);
+        assert!(items[0].needs() && items[0].note.contains("Which of them, 1?"));
+        let yellow = ("Has a question for you".into(), Tone::Wait, Tone::Wait);
+        assert_eq!(how(&root, cx), yellow);
+        // On its task's card too.
+        let card = root.read_with(cx, |root, _| root.talks()[0].clone());
+        assert_eq!((card.words, card.tone), (yellow.0, Tone::Wait));
+
+        cx.simulate_keystrokes("cmd-shift-a enter");
+        until(cx, "the question", |cx| there(cx, "swarm-answer-1"));
+        settle(cx, 2);
+        assert!(ringing(&root, cx).is_empty());
+        let read: Vec<String> = serde_json::from_str(&written(READ_SWARMS)).unwrap();
+        assert!(
+            read.len() == 1 && !read.contains(&ID.to_owned()),
+            "{read:?}"
+        );
+
+        // Typed at once it is the answer, not a word to the leads, whatever is read meanwhile.
+        cx.simulate_input("ac");
+        cx.simulate_keystrokes("left");
+        let before = times(&written("asked"), "show ");
+        settle(cx, 3);
+        assert!(times(&written("asked"), "show ") > before);
+        cx.simulate_input("b");
+        assert_eq!(typed(&root, cx), "");
+        // On the leads' own page it is the same one, and the keyboard stays in it.
+        click(cx, "swarm-tab-top");
+        until(cx, "the leads", |cx| there(cx, "swarm-seat-g1"));
+        // The input method's own Enter sends nothing.
+        let input = view(&root, cx).read_with(cx, |view, cx| view.answer(1, cx).unwrap());
+        cx.update(|window, cx| {
+            input.update(cx, |input, cx| {
+                let end = input.text().len();
+                input.put(end..end, "", cx);
+                gpui::EntityInputHandler::replace_and_mark_text_in_range(
+                    input, None, "ni", None, window, cx,
+                )
+            })
+        });
+        cx.simulate_keystrokes("enter");
+        settle(cx, 1);
+        assert_eq!(written("put"), "");
+        cx.update(|window, cx| {
+            input.update(cx, |input, cx| {
+                gpui::EntityInputHandler::replace_text_in_range(input, None, "你", window, cx)
+            })
+        });
+        cx.simulate_keystrokes("enter");
+        until(cx, "answered", |_| !written("put").is_empty());
+        assert_eq!(written("put"), format!("answer|{ID}|1|abc你|"));
+        assert_eq!(written("done"), "", "nothing was said on the board");
+        let answered = and(asks, json!({"state": "answered", "answered_by": "用户"}));
+        meets("discussing", &[answered], json!({}));
+        until(cx, "put away", |cx| !there(cx, "swarm-ask-1"));
+        settle(cx, 2);
+        assert!(ringing(&root, cx).is_empty() && !there(cx, "swarm-ask-1"));
+        assert_eq!(how(&root, cx).1, Tone::Work);
+
+        // What is typed after it is for nobody until a box is chosen; that is for the board.
+        cx.simulate_input("lost");
+        cx.simulate_keystrokes("enter");
+        settle(cx, 1);
+        assert_eq!(written("done"), "");
+        // A second rings again, and not answered in time it stops by itself.
+        cx.simulate_keystrokes("cmd-w");
+        meets("discussing", &[question(2, None, "waiting")], json!({}));
+        until(cx, "another", |cx| ringing(&root, cx).len() == 1);
+        meets("discussing", &[question(2, None, "expired")], json!({}));
+        until(cx, "too late", |cx| ringing(&root, cx).is_empty());
+    }
+
+    /// A question to the controller does not ring, and the user can answer it all the same, too late
+    /// too: until the head lead writes the final version. What ranch does not take stays typed.
+    #[gpui::test]
+    fn a_question_to_the_controller_takes_the_users_answer_too(cx: &mut gpui::TestAppContext) {
+        if !at_home("a_question_to_the_controller_takes_the_users_answer_too") {
+            return;
+        }
+        asking();
+        let to = Some("demo/main");
+        let first = question(1, to, "expired");
+        meets(
+            "discussing",
+            &[first.clone(), question(2, to, "waiting")],
+            json!({}),
+        );
+        let (root, cx) = open(cx);
+        table(cx);
+        until(cx, "both", |cx| {
+            there(cx, "swarm-ask-1") && there(cx, "swarm-ask-2")
+        });
+        let tops = ["swarm-ask-1", "swarm-ask-2"].map(|one| cx.debug_bounds(one).unwrap().top());
+        assert!(tops[1] < tops[0], "the one that waits is first");
+        assert_eq!(
+            how(&root, cx),
+            ("Waiting for demo/main".into(), Tone::Work, Tone::Plain)
+        );
+        assert!(ringing(&root, cx).is_empty());
+
+        // The two boxes, and the board's, do not mix.
+        click(cx, "swarm-answer-1");
+        cx.simulate_input("Late");
+        click(cx, "swarm-input");
+        cx.simulate_input("For all");
+        let no = json!({"ok": false, "error": "denied", "message": "已经答过了"});
+        write("no-answer", &no);
+        click(cx, "swarm-answer-send-1");
+        until(cx, "refused", |cx| there(cx, "swarm-answer-refused-1"));
+        assert_eq!(written("put"), format!("answer|{ID}|1|Late|"));
+        settle(cx, 2);
+        let answer = |n: usize, cx: &VisualTestContext| {
+            let input = view(&root, cx).read_with(cx, |view, cx| view.answer(n, cx));
+            input.map(|input| input.read_with(cx, |input, _| input.text().to_owned()))
+        };
+        assert!(there(cx, "swarm-answer-refused-1"));
+        assert_eq!(
+            (answer(1, cx), answer(2, cx)),
+            (Some("Late".into()), Some(String::new()))
+        );
+        assert_eq!(typed(&root, cx), "For all");
+
+        // Writing the final, it takes none; what is typed still is not lost.
+        meets("revising", &[first, question(2, to, "expired")], json!({}));
+        until(cx, "put away", |cx| !there(cx, "swarm-ask-2"));
+        assert!(there(cx, "swarm-answer-clear-1") && !there(cx, "swarm-answer-send-1"));
+        assert_eq!(answer(1, cx), Some("Late".into()));
+        click(cx, "swarm-answer-clear-1");
+        assert!(!there(cx, "swarm-ask-1"));
+        assert!(ringing(&root, cx).is_empty());
+    }
+
+    /// A group the head lead sent back: the overview says whom the leads wait for, and what the group
+    /// came to before stands when it comes to nothing now.
+    #[gpui::test]
+    fn a_group_sent_back_keeps_what_it_came_to(cx: &mut gpui::TestAppContext) {
+        if !at_home("a_group_sent_back_keeps_what_it_came_to") {
+            return;
+        }
+        asking();
+        let said = json!({"conclusion": "By pane.", "end_reason": "done"});
+        let one = part("g1", "ended", 2, &OVER, said);
+        let again = and(rounds(&[DONE, (None, None)]), json!({"end_reason": "done"}));
+        let two = part("g2", "discussing", 4, &TALKING, again);
+        let waits = json!({"waiting_for": "g2"});
+        meets_with(&[one.clone(), two], "discussing", &[], waits);
+        let (root, cx) = open(cx);
+        table(cx);
+        until(cx, "an overview", |cx| there(cx, "swarm-group-g2"));
+        assert_eq!(how(&root, cx).0, "Group 2 is talking again");
+        root.read_with(cx, |root, _| {
+            let swarm = root.swarm(ID).unwrap();
+            let [_, two] = swarm.groups() else { panic!() };
+            let top = swarm.meeting.as_ref().unwrap();
+            assert_eq!(swarm.stage_of(top), "Waiting for\nGroup 2");
+            assert_eq!(swarm.stage_of(two), "Discussion");
+            assert_eq!(swarm.says_of(two), ("codex is thinking".into(), Tone::Work));
+        });
+        click(cx, "swarm-tab-g2");
+        until(cx, "its board", |cx| there(cx, "swarm-round-1"));
+        assert!(there(cx, "swarm-stop") && there(cx, "swarm-input"));
+
+        let nothing = rounds(&[DONE, (Some("timeout"), None)]);
+        let nothing = and(nothing, json!({"end_reason": "done"}));
+        let two = part("g2", "ended", 4, &OVER, nothing);
+        meets_with(&[one, two], "discussing", &[], json!({}));
+        until(cx, "what it came to", |cx| there(cx, "swarm-before"));
+        let reads = view(&root, cx).read_with(cx, |view, cx| {
+            view.part_page("g2").unwrap().read(cx).reads().to_owned()
+        });
+        assert_eq!(reads, "By pane.");
+        assert!(
+            !there(cx, "swarm-input"),
+            "no follow-up is asked of a group"
+        );
+        click(cx, "swarm-tab-all");
+        until(cx, "the overview", |cx| there(cx, "swarm-says-g2"));
+        assert!(!there(cx, "swarm-failed-g2"));
+        assert_eq!(
+            how(&root, cx),
+            ("The leads are meeting".into(), Tone::Work, Tone::Plain)
+        );
+    }
+
+    /// A follow-up of the whole goes from the overview to the leads, and what it comes to rings once
+    /// more; neither a group's page nor the leads' asks one.
+    #[gpui::test]
+    fn a_follow_up_of_the_whole_rings_once_more(cx: &mut gpui::TestAppContext) {
+        if !at_home("a_follow_up_of_the_whole_rings_once_more") {
+            return;
+        }
+        asking();
+        let old = question(1, None, "expired");
+        let done = and(rounds(&[DONE]), json!({"end_reason": "done"}));
+        // One whose leads never met takes none.
+        let said = json!({"conclusion": "By pane.", "end_reason": "done"});
+        let groups = [
+            part("g1", "ended", 2, &OVER, said),
+            part("g2", "ended", 0, &OVER, json!({"end_reason": "failed"})),
+        ];
+        let alone = and(done.clone(), json!({"questions": [], "head": null}));
+        splits("ended", &groups, Value::Null, alone);
+        let (root, cx) = open(cx);
+        table(cx);
+        until(cx, "over", |cx| there(cx, "swarm-end"));
+        settle(cx, 1);
+        assert!(!there(cx, "swarm-input"));
+
+        meets("ended", std::slice::from_ref(&old), done);
+        until(cx, "a box", |cx| there(cx, "swarm-input"));
+        assert!(!there(cx, "swarm-ask-1"), "too late for an answer");
+        for part in ["swarm-tab-g1", "swarm-tab-top"] {
+            click(cx, part);
+            until(cx, "its page", |cx| there(cx, "swarm-paper"));
+            assert!(!there(cx, "swarm-input"), "{part}");
+        }
+        click(cx, "swarm-tab-all");
+        click(cx, "swarm-input");
+        cx.simulate_input("And by name?");
+        meets("discussing", &[old], rounds(&[DONE, (None, None)]));
+        cx.simulate_keystrokes("enter");
+        until(cx, "asked", |_| !written("put").is_empty());
+        assert_eq!(written("put"), format!("ask|{ID}|And by name?|"));
+        until(cx, "the tables", |cx| there(cx, "swarm-group-top"));
+        // What was not answered the last time can be now.
+        assert!(there(cx, "swarm-ask-1") && there(cx, "swarm-page-paper"));
+        assert!(ringing(&root, cx).is_empty());
+
+        cx.simulate_keystrokes("cmd-w");
+        cx.run_until_parked();
+        let new = rounds(&[DONE, (Some("done"), Some("By name."))]);
+        meets("ended", &[], and(new, json!({"end_reason": "done"})));
+        until(cx, "a notice", |cx| !ringing(&root, cx).is_empty());
+        assert_eq!(ringing(&root, cx)[0].note, "New conclusion ready");
+        cx.simulate_keystrokes("cmd-shift-a enter");
+        until(cx, "both", |cx| {
+            there(cx, "swarm-sheet-0") && there(cx, "swarm-sheet-1")
+        });
+        assert!(ringing(&root, cx).is_empty());
+    }
+
+    /// The controller who suggested one goes with it where ranch takes its name and there is a head
+    /// lead to ask; an older ranch and a swarm at one table are asked what they always were.
+    #[gpui::test]
+    fn who_suggested_it_is_named_only_to_a_ranch_that_asks(cx: &mut gpui::TestAppContext) {
+        if !at_home("who_suggested_it_is_named_only_to_a_ranch_that_asks") {
+            return;
+        }
+        suggesting(cx);
+        let listed = written("ls");
+        splitting(Some(30));
+        runs("discussing", 1, json!({}));
+        std::fs::copy(home("after-0"), home(&format!("show-{ID}-0"))).unwrap();
+        let (kinds, repo) = (handed("kinds"), home("repo").display().to_string());
+        for (advisor, count, named) in [
+            (false, 11, ""),
+            (true, 9, ""),
+            (true, 11, " --advisor demo/main"),
+        ] {
+            let kinds = match advisor {
+                true => and(kinds.clone(), json!({"advisor": true})),
+                false => kinds.clone(),
+            };
+            write("kinds", &kinds);
+            std::fs::write(home("ls"), &listed).unwrap();
+            let _ = std::fs::remove_file(home("started"));
+            let (root, vcx) = suggesting(cx);
+            let members = json!([{"kind": "claude", "count": count}]);
+            suggest(&root, json!({"members": members, "leader": null}), vcx);
+            let before = times(&written("asked"), "kinds");
+            from_bell(&root, vcx);
+            until(vcx, "its kinds", |_| {
+                times(&written("asked"), "kinds") > before
+            });
+            settle(vcx, 2);
+            click(vcx, "new-swarm-start");
+            until(vcx, "started", |_| !written("started").is_empty());
+            let end = format!("--cwd {repo} --turns 3 --minutes 15 --task P9-1{named}\n");
+            assert_eq!(written("started"), end, "{advisor} {count}");
+        }
+
+        // One the user starts names nobody.
+        std::fs::remove_file(home("started")).unwrap();
+        let (root, cx) = suggesting(cx);
+        let before = times(&written("asked"), "kinds");
+        root.update_in(cx, |root, window, cx| root.new_swarm(window, cx));
+        cx.run_until_parked();
+        cx.simulate_input("Which pane?");
+        until(cx, "its kinds", |_| {
+            times(&written("asked"), "kinds") > before
+        });
+        until(cx, "more of them", |cx| there(cx, "new-swarm-row-0-more"));
+        for _ in 0..8 {
+            click(cx, "new-swarm-row-0-more");
+        }
+        click(cx, "new-swarm-start");
+        until(cx, "started", |_| !written("started").is_empty());
+        assert!(!written("started").contains("--advisor"));
     }
 }

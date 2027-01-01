@@ -1,7 +1,8 @@
 //! A discussion several agents hold (DESIGN §13 P5-265), as `ranch swarm` runs it: paddock only
 //! shows it and passes on what the person says. Everything goes through ranch's public commands,
 //! as ranch's `docs/CONTRACT.md` sets them out (R86, R91): `start`, `tell`, `ask`, `stop`, `close`,
-//! `show` and `ls`, and for who can take part `kinds` and `models` (R95), each one line of JSON. The
+//! `show` and `ls`, for who can take part `kinds` and `models` (R95), and `answer` to a question of
+//! the head lead's (R97b), each one line of JSON. The
 //! discussion goes on without paddock. A phase, a role, a state or a reason ranch adds later is
 //! shown by its own name, and a field it adds is left alone.
 //!
@@ -9,7 +10,7 @@
 //! blocks, so call them off the UI thread.
 use crate::{
     corral::Agent,
-    swarm_groups::{self, Group},
+    swarm_groups::{self, Group, Question, Waits},
     swarm_roster::{Choice, Handed, Row},
 };
 use serde::{Deserialize, de::DeserializeOwned};
@@ -261,6 +262,12 @@ pub struct Swarm {
     pub groups: Option<Vec<Group>>,
     /// The leads' meeting, from when the groups are done.
     pub meeting: Option<Group>,
+    /// Who runs that meeting, from the start, and what they asked the user or the controller; none
+    /// with a ranch whose head lead cannot ask (before R97b).
+    pub head: Option<Member>,
+    pub questions: Option<Vec<Question>>,
+    /// What holds the meeting up: `question`, or the group sent back to it, `g2`.
+    pub waiting_for: Option<String>,
     /// How many of a split one's agents corral lists, as the window counted them.
     #[serde(skip)]
     pub listed: usize,
@@ -448,9 +455,12 @@ impl Swarm {
     }
 
     /// Whether a follow-up can be asked: over with a conclusion, and its agents still there. Ranch
-    /// takes none for a split one, nor for a part of it.
+    /// takes none for a part of a split one, and for all of it since R97b, if the leads met.
     pub fn takes_question(&self) -> bool {
-        let whole = !self.grouped() && self.part().is_none();
+        let whole = match self.grouped() {
+            true => self.questions.is_some() && self.meeting.is_some(),
+            false => self.part().is_none(),
+        };
         whole && self.round.is_some() && self.phase == "ended" && self.concluded()
     }
 
@@ -567,6 +577,9 @@ impl Swarm {
         if self.lost() {
             return ("Not running".into(), Tone::Bad);
         }
+        if let Some(Waits::User(_)) = self.waits() {
+            return ("Has a question for you".into(), Tone::Wait);
+        }
         let (who, rest, tone) = self.now();
         (format!("{who}{rest}"), tone)
     }
@@ -596,7 +609,10 @@ impl Swarm {
             return plain("Closed.");
         }
         if self.fruitless() {
-            return plain("The follow-up has no result.");
+            return plain(&match self.sent_back() {
+                Some(group) => format!("{group} keeps its conclusion."),
+                None => "The follow-up has no result.".into(),
+            });
         }
         if let Some(part) = self.part().filter(|_| !self.live()) {
             let what = match part {
@@ -654,7 +670,11 @@ impl Swarm {
         let names = phases.iter().map(|(_, name)| (*name).to_owned());
         if !self.live() {
             let done = self.reason() == Some("done");
-            let end = Step::End(self.why().to_owned(), done);
+            let end = match self.fruitless() && self.sent_back().is_some() {
+                // Its conclusion stands: nothing of the group failed.
+                true => Step::Was(self.why().to_owned()),
+                false => Step::End(self.why().to_owned(), done),
+            };
             let was = names.filter(|_| done).map(Step::Was);
             return was.chain([end]).collect();
         }
@@ -853,6 +873,9 @@ impl Swarm {
         let stuck = at_it.into_iter().find(|(_, member)| member.stuck());
         if let (Some((name, _)), false) = (stuck, self.lost()) {
             (talk.words, talk.tone) = (format!("{name} needs you"), Tone::Wait);
+        }
+        if let Some(Waits::User(_)) = self.waits() {
+            (talk.words, talk.tone) = ("Has a question for you".into(), Tone::Wait);
         }
         if self.fruitless() && !self.closed() {
             (talk.words, talk.tone) = ("No result".into(), Tone::Plain);
@@ -1392,16 +1415,18 @@ pub fn plan(
 /// Opens the agents and starts them on the topic; back once all are there. The topic goes in a
 /// file: as an argument ranch would take one that begins with `-` for an option.
 pub fn start(program: &str, start: &Start, cancel: &AtomicBool) -> Result<Swarm, Refusal> {
-    start_on(program, start, &Choice::default(), None, cancel)
+    start_on(program, start, &Choice::default(), None, None, cancel)
 }
 
 /// As [`start`], with what the leader runs on, and on the task `task` if there is one: ranch keeps
-/// it with the swarm (P5-266).
+/// it with the swarm (P5-266). `advisor` is the controller its head lead can ask (P5-279b), by its
+/// name in corral.
 pub fn start_on(
     program: &str,
     start: &Start,
     leader: &Choice,
     task: Option<&str>,
+    advisor: Option<&str>,
     cancel: &AtomicBool,
 ) -> Result<Swarm, Refusal> {
     let topic = passed("topic", &start.topic)?;
@@ -1423,6 +1448,7 @@ pub fn start_on(
         &minutes,
     ];
     args.extend(task.into_iter().flat_map(|task| ["--task", task]));
+    args.extend((advisor.into_iter()).flat_map(|advisor| ["--advisor", advisor]));
     call(program, &args, OPENING, cancel)
 }
 
@@ -1434,6 +1460,19 @@ pub fn tell(program: &str, id: &str, text: &str, cancel: &AtomicBool) -> Result<
 /// Asks those of a swarm that has a conclusion one thing more; back once they are at it.
 pub fn ask(program: &str, id: &str, question: &str, cancel: &AtomicBool) -> Result<Swarm, Refusal> {
     call(program, &["ask", id, question], ASKING, cancel)
+}
+
+/// Answers the question `n` of the head lead's in the split swarm `id`; ranch takes the first
+/// answer alone.
+pub fn answer(
+    program: &str,
+    id: &str,
+    n: usize,
+    text: &str,
+    cancel: &AtomicBool,
+) -> Result<(), Refusal> {
+    let args = ["answer", id, &n.to_string(), text];
+    call::<Value>(program, &args, TIMEOUT, cancel).map(|_| ())
 }
 
 /// Calls nobody any more; there will be no conclusion.

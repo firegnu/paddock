@@ -52,7 +52,7 @@ use std::{
 const HELP: &str = "shot --out FILE.png [--layer none|overview|menubar|kanban|inbox|settings|look] [--look FOLDER] [--light] [--theme NAME] [--pane AGENT] \
 [--asks command|long|wide|question|questions|nothing] [--limits plenty|low|used-up|old|unknown|missing] [--mouse X,Y] \
 [--chat idle|working|asking|approval|unsupported|typing|merged|long] \
-[--swarm new|old|refused|first|talk|stuck|starting|review|done|unclosed|draft|nothing|asked|redraft|answered|unanswered|expired|unaskable|lost|unknown|opening|unread|past|past-only|tasks|models|groups-opening|groups-untold|groups|groups-failed|groups-meeting|groups-done|groups-30|HOW-MANY] \
+[--swarm new|old|refused|first|talk|stuck|starting|review|done|unclosed|draft|nothing|asked|redraft|answered|unanswered|expired|unaskable|lost|unknown|opening|unread|past|past-only|tasks|models|groups-opening|groups-untold|groups|groups-failed|groups-headless|groups-head-stuck|groups-meeting|groups-asks-you|groups-asks-main|groups-missed|groups-again|groups-stood|groups-done|groups-followed|groups-answered|groups-30|HOW-MANY] \
 [--quiet HOURS] [--hour 17:30] [--at SECONDS] [--private new|tasks] \
 [--size WIDTHxHEIGHT] [--ui-size PX] [--sidebar WIDTH] [--right WIDTH] [--workspaces] [--icons FOLDER] [--do 'STEP']...
 --workspaces adds more repositories and agents, in workspaces and in none.
@@ -73,7 +73,9 @@ unaskable refuses it.
 --swarm groups has 15 in three groups, one of them waiting for the user; groups-30 is 30 in six, the
 others are how such a one goes on. new with 4 claude, 4 codex and 3 agy starts one that goes through
 all of it: its groups talk from the 5th second, the leads meet from the 40th, and it is done at the
-70th.
+70th. groups-asks-you and groups-asks-main have a question of the head lead's that takes one answer;
+groups-missed one it did not wait for any longer; groups-again a group sent back to it, which comes
+to nothing in groups-stood. groups-done takes a follow-up, whose conclusion comes after 8 seconds.
 --swarm starting has one agent waiting at startup. With --layer inbox the table stays in the background.
 --quiet leaves no agents: --layer overview is then a picture, of --hour, --at so long after it began.
 --private new is a repository with no tasks, not asked yet who they are for; its controller works a

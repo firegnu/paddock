@@ -3,6 +3,10 @@
 //! who writes the one conclusion. `show` of the whole tells how each of these parts stands
 //! ([`Group`]); what was said in one is read by the part's own number, `270102-1/g2`. Only whether
 //! ranch tells of groups decides: paddock neither splits them itself nor makes up a name.
+//!
+//! In their meeting the head lead can ask the user, or the controller who suggested the swarm
+//! ([`Question`]), and send a group back to what it came to; meanwhile the leads wait ([`Waits`],
+//! P5-279b).
 use crate::swarm::{self, Member, PHASES, Step, Swarm, Tone};
 use serde::Deserialize;
 
@@ -10,6 +14,8 @@ use serde::Deserialize;
 pub const TOP: &str = "top";
 /// The one that runs the meeting, as ranch names it.
 pub const HEAD: &str = "总组长";
+/// The same one where it is told of.
+const THE_HEAD: &str = "The head lead";
 /// How long ranch lets the leads meet, in minutes, until their board says so itself.
 pub const MEETING: f64 = 15.0;
 
@@ -36,6 +42,49 @@ pub fn part_name(part: &str) -> &str {
     match part {
         TOP => "Leads",
         group => swarm::name(group),
+    }
+}
+
+/// What the head lead asked, as `show` of the whole swarm tells of it.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Question {
+    /// Its number among the questions, which is not that of its message on the leads' board.
+    pub n: usize,
+    pub text: String,
+    /// The controller it is for, by its name in corral; the user's without.
+    pub to: Option<String>,
+    /// `waiting`, `answered`, or `expired` once the leads went on without an answer.
+    pub state: String,
+    /// In Unix seconds: when they do.
+    pub expires_at: f64,
+    /// `用户`, or the controller.
+    pub answered_by: Option<String>,
+}
+
+impl Question {
+    pub fn waits(&self) -> bool {
+        self.state == "waiting"
+    }
+}
+
+/// What the leads' meeting waits for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Waits<'a> {
+    /// The user's answer.
+    User(&'a Question),
+    /// The answer of the controller of this name; the user can give it too.
+    Controller(&'a str),
+    /// What the group of this name comes to now.
+    Group(&'a str),
+}
+
+impl Waits<'_> {
+    pub fn words(self) -> String {
+        match self {
+            Waits::User(_) => "Waiting for your answer".into(),
+            Waits::Controller(name) | Waits::Group(name) => format!("Waiting for {name}"),
+        }
     }
 }
 
@@ -180,7 +229,7 @@ impl Group {
     /// `member` as it is called from outside the part: `codex in Group 2`.
     fn called(&self, member: &Member) -> String {
         match (self.meets(), member.leader()) {
-            (true, true) => "The head lead".into(),
+            (true, true) => THE_HEAD.into(),
             (true, false) => format!("{}’s lead", member.name()),
             (false, true) => format!("{}’s lead", self.name()),
             (false, false) => format!("{} in {}", member.name(), self.name()),
@@ -243,10 +292,16 @@ impl Swarm {
         opening(&self.members).filter(|_| part)
     }
 
+    /// The head lead while there is no meeting for them to be a member of.
+    pub fn head_apart(&self) -> Option<&Member> {
+        self.head.as_ref().filter(|_| self.meeting.is_none())
+    }
+
     /// Whether the agent `name` takes part.
     pub fn has(&self, name: &str) -> bool {
         let parts = self.parts().flat_map(|part| &part.members);
-        self.members.iter().chain(parts).any(|m| m.agent == name)
+        let all = self.members.iter().chain(parts).chain(self.head_apart());
+        all.into_iter().any(|m| m.agent == name)
     }
 
     /// Everybody in what goes on now, each as it is called from outside its group: a lead whose
@@ -255,7 +310,67 @@ impl Swarm {
         let own = self.members.iter().map(|m| (m.name().to_owned(), m));
         let parts = self.parts().filter(|part| part.live());
         let parts = parts.flat_map(|part| part.members.iter().map(|m| (part.called(m), m)));
-        own.chain(parts).collect()
+        let head = self.head_apart().filter(|_| self.live());
+        let head = head.map(|head| (THE_HEAD.to_owned(), head));
+        own.chain(parts).chain(head).collect()
+    }
+
+    /// What of the head lead's can be answered now, the one waited for first: until the final
+    /// version is being written, those not answered in time too, and in a follow-up again.
+    pub fn open_questions(&self) -> Vec<&Question> {
+        let meeting = self.meeting.as_ref();
+        let takes = self.live()
+            && !self.lost()
+            && meeting.is_some_and(|meeting| meeting.live() && meeting.phase != "revising");
+        let all = self.questions.iter().flatten().filter(|_| takes);
+        let mut open: Vec<_> = all
+            .filter(|question| matches!(question.state.as_str(), "waiting" | "expired"))
+            .collect();
+        open.sort_by_key(|question| !question.waits());
+        open
+    }
+
+    /// What its leads wait for; nothing while they talk.
+    pub fn waits(&self) -> Option<Waits<'_>> {
+        let open = self.open_questions();
+        let mut open = open.into_iter().filter(|question| question.waits());
+        // The user's own first.
+        let first = open.clone().find(|question| question.to.is_none());
+        if let Some(question) = first.or_else(|| open.next()) {
+            return Some(match &question.to {
+                None => Waits::User(question),
+                Some(name) => Waits::Controller(name),
+            });
+        }
+        let group = self
+            .waiting_for
+            .as_deref()
+            .filter(|id| number(id).is_some());
+        let group = group.filter(|_| self.live() && !self.lost());
+        group.map(|id| Waits::Group(swarm::name(id)))
+    }
+
+    /// What is kept once the user saw the question that waits for them: apart from the keys of
+    /// its ends ([`Swarm::read_key`]), which an older paddock knows too.
+    pub fn question_key(&self) -> Option<String> {
+        match self.waits()? {
+            Waits::User(question) => Some(format!("{}?{}", self.id, question.n)),
+            _ => None,
+        }
+    }
+
+    /// What the Inbox says of the question that waits for the user.
+    pub(crate) fn question_notice(&self) -> Option<String> {
+        match self.waits()? {
+            Waits::User(question) => Some(format!("{THE_HEAD} asks: {}", question.text.trim())),
+            _ => None,
+        }
+    }
+
+    /// The group this is the board of, when the head lead sent it back to what it came to.
+    pub(crate) fn sent_back(&self) -> Option<&str> {
+        let group = self.part().filter(|part| *part != TOP)?;
+        (self.follow_ups() > 0).then(|| swarm::name(group))
     }
 
     /// The names the agents ranch could not end are called by: `codex in Group 2`.
@@ -269,6 +384,8 @@ impl Swarm {
                 let member = part.members.iter().find(|m| m.agent == *agent)?;
                 Some(part.called(member))
             });
+            let head = self.head_apart().filter(|head| head.agent == *agent);
+            let found = found.or(head.map(|_| THE_HEAD.into()));
             found.unwrap_or_else(|| agent.clone())
         };
         agents.iter().map(name).collect::<Vec<_>>().join(", ")
@@ -277,8 +394,19 @@ impl Swarm {
     /// How a split one stands while it goes on: those the user is to see to, and the rest.
     pub(crate) fn split_now(&self) -> (String, String, Tone) {
         let plain = |words: &str| (String::new(), words.to_owned(), Tone::Work);
+        let waits = self.waits();
+        // Before those that are stuck: it is not waited for as long.
+        if let Some(Waits::User(_)) = waits {
+            let asks = " has a question for you";
+            return (THE_HEAD.into(), asks.into(), Tone::Wait);
+        }
         if let Some((name, _)) = self.at_it().into_iter().find(|(_, m)| m.stuck()) {
             return (name, " needs you".into(), Tone::Wait);
+        }
+        match waits {
+            Some(Waits::Controller(name)) => return plain(&format!("Waiting for {name}")),
+            Some(Waits::Group(name)) => return plain(&format!("{name} is talking again")),
+            _ => {}
         }
         if self.meeting.is_some() {
             return plain("The leads are meeting");
@@ -308,7 +436,9 @@ impl Swarm {
     pub(crate) fn split_tones(&self) -> Vec<Tone> {
         let parts = self.parts().filter(|_| !self.closed());
         let tones = parts.flat_map(|part| part.members.iter().map(|m| part.tone(m)));
-        tones.collect()
+        let head = self.head_apart().map(|head| self.tone(head));
+        let asks = matches!(self.waits(), Some(Waits::User(_))).then_some(Tone::Wait);
+        tones.chain(head).chain(asks).collect()
     }
 
     pub(crate) fn split_steps(&self) -> Vec<Step> {
@@ -325,6 +455,26 @@ impl Swarm {
             "groups" => vec![Step::Now(groups), Step::Next(meeting), Step::Next(finished)],
             "meeting" => vec![Step::Was(groups), Step::Now(meeting), Step::Next(finished)],
             other => vec![Step::Now(other.to_owned())],
+        }
+    }
+
+    /// How far `part` is, for the middle of its table: the leads' wait for a group in two lines.
+    pub fn stage_of(&self, part: &Group) -> String {
+        match self.waits().filter(|_| part.meets()) {
+            Some(Waits::Group(name)) => format!("Waiting for\n{name}"),
+            _ => part.stage().into(),
+        }
+    }
+
+    /// The line under the table of `part`: [`Group::says`], or whom the leads wait for.
+    pub fn says_of(&self, part: &Group) -> (String, Tone) {
+        let own = part.says();
+        match self.waits().filter(|_| part.meets()) {
+            Some(waits @ Waits::User(_)) => (waits.words(), Tone::Wait),
+            _ if own.1 == Tone::Wait => own,
+            Some(waits @ Waits::Controller(_)) => (waits.words(), Tone::Plain),
+            Some(Waits::Group(name)) => (format!("{name} is talking again"), Tone::Plain),
+            None => own,
         }
     }
 

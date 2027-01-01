@@ -38,6 +38,8 @@ const HEAD: f32 = 26.0;
 const HEAD_LINE: f32 = 33.0;
 const HEAD_TOP: f32 = 14.0;
 const HEADS: f32 = 78.0;
+/// The most of the page's height the head lead's questions take; they scroll in it.
+const ASKED: f32 = 0.5;
 /// The room at the page's sides.
 const SIDE: f32 = 26.0;
 const BOARD_SIDE: f32 = 18.0;
@@ -116,7 +118,7 @@ fn pill(
         .child(words)
 }
 
-fn button(
+pub(super) fn button(
     id: impl Into<SharedString>,
     words: impl Into<SharedString>,
     ui: &UiFont,
@@ -128,7 +130,7 @@ fn button(
 }
 
 /// The one button that matters most.
-fn chief(
+pub(super) fn chief(
     id: impl Into<SharedString>,
     words: impl Into<SharedString>,
     ui: &UiFont,
@@ -370,7 +372,11 @@ impl SwarmView {
     /// The large words, and what it is all about under them.
     fn head(&self, swarm: &Swarm, look: &Look, cx: &mut Context<Self>) -> Div {
         let (ui, ink) = (&look.ui, look.ink);
-        let (who, rest, tone) = swarm.headline();
+        let whole = self.facts.whole.as_ref();
+        let (who, rest, tone) = match whole.filter(|whole| whole.waits().is_some()) {
+            Some(whole) => whole.headline(),
+            None => swarm.headline(),
+        };
         let color = match tone {
             Tone::Plain => ink.bright,
             tone => toned(tone, ink),
@@ -469,7 +475,7 @@ impl SwarmView {
             },
             rim: match (ended, &swarm.conclusion) {
                 (false, _) => ink.accent,
-                (true, Some(_)) if !swarm.fruitless() => ink.green,
+                (true, Some(_)) if !swarm.fruitless() || swarm.sent_back().is_some() => ink.green,
                 (true, _) => ink.red,
             },
             calls,
@@ -526,7 +532,11 @@ impl SwarmView {
     /// In the middle of the table: how far it is, and what was said last.
     fn middle(&self, swarm: &Swarm, table: &Table, look: &Look) -> Div {
         let (ui, ink) = (&look.ui, look.ink);
-        let time = swarm.time();
+        // While the leads wait their clock does not run.
+        let time = match self.waits() {
+            Some(waits) => waits.words(),
+            None => swarm.time(),
+        };
         let last = swarm.messages.last();
         let wide = table.radius * 1.5;
         let lines = if table.scale < 0.7 { 2 } else { 4 };
@@ -971,7 +981,8 @@ impl SwarmView {
             _ if swarm.live() && !swarm.lost() => "They’re working on a new one.",
             _ => "It still stands.",
         };
-        let strong = match swarm.asker(swarm.follow_ups()) {
+        let strong = match self.asker(swarm, swarm.follow_ups()) {
+            _ if swarm.sent_back().is_some() => "From before the head lead asked again.",
             None => "From before your follow-up.",
             Some(_) => "From before the follow-up.",
         };
@@ -993,11 +1004,18 @@ impl SwarmView {
         )
     }
 
+    /// Who asked the follow-up `at`, when that was not the person: of a split one it is on the
+    /// leads' board.
+    fn asker<'a>(&'a self, swarm: &'a Swarm, at: usize) -> Option<&'a str> {
+        let board = self.on_board().map_or(swarm, |board| board);
+        board.asker(at)
+    }
+
     /// What was asked in the follow-up `round`, over what it came to.
     fn question(&self, swarm: &Swarm, round: usize, look: &Look) -> Option<Div> {
         let (ui, ink) = (&look.ui, look.ink);
         let question = swarm.rounds.get(round)?.question.as_deref()?.trim();
-        let strong = format!("{} asked:", swarm.asker(round).unwrap_or("You"));
+        let strong = format!("{} asked:", self.asker(swarm, round).unwrap_or("You"));
         let bold = HighlightStyle {
             color: Some(ink.bright),
             font_weight: Some(FontWeight::SEMIBOLD),
@@ -1260,6 +1278,9 @@ impl SwarmView {
         }
         let words = small().flex_1().min_w(px(0.0));
         let words = words.child(match group {
+            Some(_) if swarm.sent_back().is_some() => {
+                "Its conclusion from before stands. The leads go on."
+            }
             Some(_) => "It won’t write a conclusion. The other groups go on.",
             None => "No conclusion will be written.",
         });
@@ -1431,6 +1452,15 @@ impl SwarmView {
                 alert.mb(ui.px(8.0)).child(open)
             })
             .collect();
+        let most = self.room.get().height * ASKED;
+        let asked = (!self.asked.read(cx).is_empty(cx)).then(|| {
+            div()
+                .id("swarm-asked")
+                .max_h(most)
+                .overflow_y_scroll()
+                .mb(ui.px(8.0))
+                .child(self.asked.clone())
+        });
         div()
             .size_full()
             .flex()
@@ -1467,6 +1497,7 @@ impl SwarmView {
                     .pb(ui.px(14.0))
                     .children(stuck)
                     .children(self.stale(look, cx))
+                    .children(asked)
                     .children(self.foot(swarm, look, cx)),
             )
             .text_color(ink.text)
@@ -1591,7 +1622,10 @@ impl SwarmView {
     fn message(&self, message: &Message, at: usize, look: &Look, cx: &mut Context<Self>) -> Div {
         let (ui, ink) = (&look.ui, look.ink);
         let person = message.role == "user";
-        let leader = message.role == "leader";
+        // The head lead, on the board of a group they sent back to it: not its own lead (P5-279b).
+        let board = self.on_board().and_then(|board| board.part());
+        let visits = message.from == swarm_groups::HEAD && board != Some(swarm_groups::TOP);
+        let leader = message.role == "leader" && !visits;
         let set = Set {
             size: SAID,
             line: SAID_LINE,
@@ -1661,8 +1695,18 @@ impl SwarmView {
                 }))
                 .child("Read all of it")
         });
+        let again = |group: usize| {
+            let from = swarm_groups::number(&message.from);
+            let before = self.messages().iter().take_while(|one| one.n < message.n);
+            let mut before = before.filter(|one| one.role == "conclusion");
+            from == Some(group) && before.any(|one| one.from == message.from)
+        };
         let role = match message.role.as_str() {
+            _ if visits => Some("from the leads’ meeting".to_owned()),
             "opener" => Some("started this".to_owned()),
+            "advisor" => Some("answers the head lead".to_owned()),
+            // What it came to the second time, which can be nothing new.
+            "conclusion" if group.is_some_and(again) => Some("After talking again".to_owned()),
             "conclusion" => Some("Its conclusion".to_owned()),
             "member" | "leader" => None,
             other => Some(other.to_owned()),
@@ -1871,6 +1915,9 @@ impl SwarmView {
                 .occlude()
                 .children(rows.collect::<Vec<_>>())
         });
+        // A press beside its words is for it too, and does not go to an answer begun before.
+        let keys = self.input.read(cx).focus_handle(cx);
+        let answering = self.asked.read(cx).held(cx).is_some();
         let color = if ready { ink.on } else { ink.dimmer };
         let send = div()
             .id("swarm-send")
@@ -1923,6 +1970,12 @@ impl SwarmView {
                         .border_1()
                         .border_color(ink.text.opacity(0.14))
                         .bg(ink.float)
+                        .when(answering, |field| {
+                            field.on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                                window.prevent_default();
+                                window.focus(&keys, cx);
+                            })
+                        })
                         .child(
                             div()
                                 .flex_1()
@@ -2014,13 +2067,25 @@ impl Render for SwarmView {
         let (ui, ink) = (&look.ui, look.ink);
         // What had the keyboard in here is not there any more; nor is the page that had it, once
         // another part of a split one shows.
-        let keys = self.focus_handle(cx);
         let input = self.input.read(cx).focus_handle(cx);
+        if self.part_shown().is_none() && self.asked.read(cx).left(window) {
+            // Until the keyboard is somewhere else, or the page is clicked.
+            let over = cx.on_blur(&self.focus, window, |this, _, cx| {
+                this.resting = None;
+                cx.notify();
+            });
+            self.resting = Some(over);
+            window.focus(&self.focus, cx);
+        }
+        let elsewhere = input.is_focused(window);
+        (self.asked).update(cx, |asked, cx| asked.hold(elsewhere, window, cx));
+        let keys = self.focus_handle(cx);
         let mut others = self
             .parts
             .values()
             .filter(|part| Some(*part) != self.part_shown());
-        let other = others.any(|part| part.read(cx).focused(window, cx));
+        let other = others.any(|part| part.read(cx).focused(window, cx))
+            || !self.shows_questions() && self.asked.read(cx).focused(window, cx);
         if !keys.is_focused(window)
             && (input.is_focused(window) || self.focus.is_focused(window) || other)
         {
@@ -2073,6 +2138,16 @@ impl Render for SwarmView {
             .on_action(cx.listener(Self::enter))
             .on_action(cx.listener(Self::tab))
             .on_action(cx.listener(Self::escape))
+            // The board's box has the keyboard again once the page is clicked.
+            .when(self.resting.is_some(), |page| {
+                page.on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        this.resting = None;
+                        cx.notify();
+                    }),
+                )
+            })
             .child(measured);
         let Some(swarm) = self.facts.swarm.clone() else {
             return page.child(self.nothing(&look, cx));

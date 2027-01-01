@@ -608,11 +608,16 @@ impl NewSwarmView {
         let on = self.on_task().map(|task| task.id.clone());
         let noted = on.is_some();
         let leader = self.roster.leader.clone();
+        let count = self.roster.count();
+        let from = self.from.as_ref();
+        let advisor = from.filter(|_| self.offer.takes_advisor(count));
+        let advisor = advisor.map(|one| one.by.name.clone());
         // One that knows its kinds knows the command: what it refuses then is the roster.
         let known = self.offer.known();
         let task = cx.background_spawn(async move {
             let never = AtomicBool::new(false);
-            swarm::start_on(swarm::PROGRAM, &start, &leader, on.as_deref(), &never)
+            let (on, advisor) = (on.as_deref(), advisor.as_deref());
+            swarm::start_on(swarm::PROGRAM, &start, &leader, on, advisor, &never)
         });
         // Kept until it is known how it went: another card's dialog may have taken its place.
         let this = cx.entity();

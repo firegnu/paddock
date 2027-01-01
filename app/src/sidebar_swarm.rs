@@ -469,10 +469,10 @@ impl Sidebar {
         let groups = swarm.groups().iter().map(|group| {
             let part = group.part();
             let words = swarm_groups::number(part).map_or(part.to_owned(), |n| n.to_string());
-            tile(part, words, group.says().1)
+            tile(part, words, swarm.says_of(group).1)
         });
         let meeting = swarm.meeting.as_ref();
-        let leads = meeting.map_or(swarm::Tone::Plain, |meeting| meeting.says().1);
+        let leads = meeting.map_or(swarm::Tone::Plain, |meeting| swarm.says_of(meeting).1);
         let leads = tile(swarm_groups::TOP, "Leads".into(), leads);
         div()
             .flex()
