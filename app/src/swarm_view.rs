@@ -7,11 +7,16 @@
 //! `docs/设计稿/P5-279-swarm分组/swarm.html` (its 甲), and for each part a page like any other
 //! swarm's, which is a [`SwarmView`] too: [`SwarmView::show_part`] turns to it. What its head lead
 //! asks is answered in `swarm_asked.rs` (P5-279b).
+//!
+//! One that writes its task (P5-274b) has its parts where the others have the table, after the
+//! mockup `docs/设计稿/P5-274b-圆桌上看分工/swarm.html` (its 甲), and its lead's report in the place
+//! of the board once it is over: `swarm_desk.rs` and `swarm_build_draw.rs`.
 use crate::{
     activity,
     chat_text::{self, Drawn, Selection, Spot},
     chat_view, markdown, menu, past_swarms_view,
     swarm::{self, Doing, Mark, Message, Refusal, Scope, Sheet, Swarm, Tone},
+    swarm_build::{self, Decision},
     swarm_groups::{self, TOP, Waits},
     swarm_send_view::{How, Sent},
     text_input::{self, Changed, TextInput},
@@ -32,10 +37,13 @@ use std::{
 
 #[path = "swarm_asked.rs"]
 mod asked;
+#[path = "swarm_desk.rs"]
+mod desk;
 #[path = "swarm_draw.rs"]
 mod draw;
 
 use asked::{Answer, AskedView};
+use desk::Desk;
 
 gpui::actions!(
     paddock,
@@ -56,6 +64,8 @@ const ASK: &str = "Ask a follow-up…";
 /// The same for a split one: in its overview, and once the leads meet.
 const SAY_ALL: &str = "Say something to every group";
 const SAY_LEADS: &str = "Say something to the leads";
+/// And for one that writes, where it is the lead's unless somebody is named.
+const SAY_LEAD: &str = "Say something to the lead, or @ one of them";
 
 /// How long a message jumped to stands out.
 const FLASH: Duration = Duration::from_millis(1600);
@@ -126,6 +136,8 @@ pub enum SwarmEvent {
     Ask(String),
     /// The answer to the head lead's question of this number (P5-279b).
     Answer(usize, String),
+    /// What the user decided about one that writes (P5-274b).
+    Decide(Decision),
     Stop,
     Close,
     /// Choose an agent to send what it came to.
@@ -197,6 +209,8 @@ pub struct SwarmView {
     question: bool,
     /// What the head lead asks; the leads' page has that of the whole.
     asked: Entity<AskedView>,
+    /// What the page of one that writes keeps besides.
+    desk: Desk,
     /// The keyboard was in one of its boxes that is done with: it stays out of the board's box
     /// for a while, for the rest of an answer would be said to all there.
     resting: Option<Subscription>,
@@ -297,10 +311,12 @@ impl SwarmView {
             cx.emit(SwarmEvent::Answer(*n, text.clone()));
         })
         .detach();
+        let desk = Desk::new(self::colors(&theme), cx);
         SwarmView {
             id,
             theme,
             mono,
+            desk,
             facts: Facts::default(),
             focus: cx.focus_handle(),
             input,
@@ -595,6 +611,7 @@ impl SwarmView {
             }
             None if swarm.meeting.is_some() => SAY_LEADS.into(),
             None if swarm.grouped() => SAY_ALL.into(),
+            None if swarm.builds() => SAY_LEAD.into(),
             None => SAY.into(),
         }
     }
@@ -604,6 +621,8 @@ impl SwarmView {
         let colors = colors(&self.theme);
         self.input
             .update(cx, |field, cx| field.set_colors(colors, cx));
+        let colors = self::colors(&self.theme);
+        (self.desk.words).update(cx, |field, cx| field.set_colors(colors, cx));
         let theme = self.theme.clone();
         (self.asked).update(cx, |asked, cx| asked.restyle(theme, cx));
         for part in self.parts.values() {
@@ -640,6 +659,7 @@ impl SwarmView {
         if facts.closing {
             self.asking = None;
         }
+        self.ask_changed(&facts, cx);
         self.facts = facts;
         let prompt = self.prompt();
         if prompt != self.prompt {
@@ -661,7 +681,8 @@ impl SwarmView {
             self.waits = waits;
         }
         self.lay_out();
-        if let Some(swarm) = self.facts.swarm.clone().filter(|swarm| swarm.grouped()) {
+        let asks = |swarm: &Rc<Swarm>| swarm.grouped() || swarm.builds();
+        if let Some(swarm) = self.facts.swarm.clone().filter(asks) {
             let now = self.facts.now;
             (self.asked).update(cx, |asked, cx| asked.tell(&swarm, now, cx));
         }
@@ -794,7 +815,9 @@ impl SwarmView {
 
     /// The lines at the board's end: one for each who is thinking, one for all when there are many.
     fn waiting_lines(&self) -> usize {
-        let thinking = self.on_board().map_or(0, |swarm| swarm.thinking().len());
+        // Of one that writes its parts say who is at what.
+        let board = self.on_board().filter(|swarm| !swarm.builds());
+        let thinking = board.map_or(0, |swarm| swarm.thinking().len());
         if thinking > draw::MOST_THINKING {
             1
         } else {
@@ -817,6 +840,15 @@ impl SwarmView {
     /// What the page shows.
     fn page(&self) -> Page {
         let paper = self.swarm().filter(|swarm| swarm.paper().is_some());
+        // The report of one that wrote says more than its conclusion: it is there without one.
+        if let Some(swarm) = self.swarm().filter(|swarm| swarm.builds()) {
+            return match self.page {
+                Some(Page::Paper) if swarm.live() => Page::Table,
+                Some(page) => page,
+                None if swarm.live() => Page::Table,
+                None => Page::Paper,
+            };
+        }
         match self.page {
             Some(Page::Paper) if paper.is_none() => Page::Table,
             Some(page) => page,
@@ -895,6 +927,10 @@ impl SwarmView {
             cx.notify();
         } else if self.asking.is_some() {
             self.ask(None, cx);
+        } else if self.desk.stopping.is_some() {
+            self.ask_one(None, cx);
+        } else if self.desk.limits {
+            self.hang_limits(false, cx);
         }
     }
 
@@ -909,9 +945,10 @@ impl SwarmView {
         let at = before.rfind('@')?;
         let part = before[at + 1..].to_lowercase();
         let fits = |name: &str| name.to_lowercase().starts_with(&part);
-        let seats = self.on_board()?.seats();
-        let found: Vec<_> = seats
-            .into_iter()
+        let board = self.on_board()?;
+        let gone = |member: &&swarm::Member| board.builds() && !member.here();
+        let found: Vec<_> = (board.seats().into_iter())
+            .filter(|member| !gone(member))
             .filter(|member| fits(member.name()) || fits(&member.id))
             .collect();
         (!found.is_empty()).then_some((at, found))

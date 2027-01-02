@@ -65,6 +65,9 @@ pub struct Panel {
     /// The agents, by name, a swarm's row over the list stands for (P5-265): they are listed, but
     /// have no row of their own.
     pub gathered: HashSet<String>,
+    /// Those of them who write a task together (P5-274b): one stopped by an error is its lead's to
+    /// see to, and rings no bell.
+    pub writers: HashSet<String>,
 }
 
 /// The groups folded to their heading and the workspaces folded to their title, their cards out

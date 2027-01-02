@@ -17,11 +17,13 @@ use crate::{
 };
 use gpui::{
     Animation, AnimationExt as _, AnyElement, App, BoxShadow, ClickEvent, Div, FontStyle,
-    FontWeight, HighlightStyle, Hsla, Render, SharedString, Stateful, StyledText, canvas, div,
-    list, point, relative,
+    FontWeight, HighlightStyle, Hsla, Render, SharedString, Stateful, StyledText, canvas, deferred,
+    div, list, point, relative,
 };
 use std::time::Duration;
 
+#[path = "swarm_build_draw.rs"]
+mod build;
 #[path = "swarm_overview.rs"]
 mod overview;
 
@@ -1180,16 +1182,23 @@ impl SwarmView {
         });
         let narrow = self.narrow(cx);
         let board = narrow.then_some((Page::Board, "Board"));
-        let pages: Vec<_> = [Some((Page::Table, "Table")), board, paper]
-            .into_iter()
-            .flatten()
-            .collect();
+        let pages = match swarm.builds() {
+            // Its parts are always there beside the board, whose place the report takes.
+            true => [
+                narrow.then_some((Page::Table, "Parts")),
+                (!swarm.live()).then_some((Page::Paper, "Report")),
+                Some((Page::Board, "Board")),
+            ],
+            false => [Some((Page::Table, "Table")), board, paper],
+        };
+        let pages: Vec<_> = pages.into_iter().flatten().collect();
         if pages.len() < 2 {
             return None;
         }
         // Beside the board, it is the table's place that turns.
         let shown = match self.page() {
-            Page::Board if !narrow => Page::Table,
+            Page::Table if !narrow && swarm.builds() => Page::Board,
+            Page::Board if !narrow && !swarm.builds() => Page::Table,
             page => page,
         };
         Some(
@@ -1251,6 +1260,9 @@ impl SwarmView {
     /// Stop while it goes on; asked about once more in its place.
     fn act(&self, swarm: &Swarm, look: &Look, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let (ui, ink) = (&look.ui, look.ink);
+        if swarm.builds() && !swarm.live() {
+            return self.act_over(swarm, look, cx);
+        }
         // The leads' meeting alone cannot be stopped.
         if !swarm.live() || swarm.part() == Some(swarm_groups::TOP) {
             return Vec::new();
@@ -1282,6 +1294,7 @@ impl SwarmView {
                 "Its conclusion from before stands. The leads go on."
             }
             Some(_) => "It won’t write a conclusion. The other groups go on.",
+            None if swarm.builds() => "What is in stays on its branch, the rest is kept.",
             None => "No conclusion will be written.",
         });
         let buttons = self.asked(Ending::Stop, ("Stop it", "Keep going"), look, cx);
@@ -1296,8 +1309,8 @@ impl SwarmView {
     /// `Send to…` with something to send.
     fn bar(&self, swarm: &Swarm, look: &Look, cx: &mut Context<Self>) -> Option<Div> {
         let (ui, ink) = (&look.ui, look.ink);
-        // A part is closed and sent with the whole of it.
-        if swarm.live() || swarm.part().is_some() {
+        // A part is closed and sent with the whole of it; one that wrote is closed over its report.
+        if swarm.live() || swarm.part().is_some() || swarm.builds() {
             return None;
         }
         let place = self.bar.clone();
@@ -1516,9 +1529,22 @@ impl SwarmView {
                 .text_color(ink.red)
                 .child(why.clone())
         });
+        // Closing one that wrote fails here too: it has no bar that says so.
+        let unclosed = self.facts.unclosed.as_ref();
+        let unclosed = unclosed.filter(|_| swarm.builds() && !swarm.closed());
+        let unended = unended.or_else(|| {
+            let why = div()
+                .debug_selector(|| "swarm-unended".into())
+                .pt(ui.px(6.0))
+                .text_size(ui.px(SMALL))
+                .line_height(ui.px(18.0))
+                .text_color(ink.red);
+            unclosed.map(|unclosed| why.child(unclosed.clone()))
+        });
         // What Stop asks has the row to itself.
-        let asking = self.asking == Some(Ending::Stop);
+        let asking = self.asking == Some(Ending::Stop) || swarm.builds() && self.asking.is_some();
         let switch = (!asking).then(|| self.switch(swarm, look, cx));
+        let titled = !swarm.builds() || swarm.live();
         // A split one has no board of its own: first its groups' latest, then the leads'.
         let (title, count) = match (swarm.grouped(), &swarm.meeting) {
             (false, _) => ("Board", Some(swarm.messages.len())),
@@ -1540,7 +1566,7 @@ impl SwarmView {
                     .gap(ui.px(8.0))
                     .mt(ui.px(8.0))
                     .min_h(ui.px(31.0))
-                    .when(!narrow && !asking, |row| {
+                    .when(!narrow && !asking && titled, |row| {
                         row.child(
                             div()
                                 .text_size(ui.px(13.0))
@@ -1559,7 +1585,9 @@ impl SwarmView {
                         .child(div().flex_1())
                     })
                     .children(switch.flatten())
-                    .when(narrow && !asking, |row| row.child(div().flex_1()))
+                    .when((narrow || !titled) && !asking, |row| {
+                        row.child(div().flex_1())
+                    })
                     .children(self.act(swarm, look, cx)),
             )
             .children(unended)
@@ -1576,6 +1604,9 @@ impl SwarmView {
             .px(ui.px(20.0))
             .when(at == 0, |line| line.pt(ui.px(8.0)));
         match swarm.messages.get(at) {
+            Some(message) if swarm.builds() && swarm_build::noted(message) => line
+                .child(self.note_line(message, &look))
+                .into_any_element(),
             Some(message) => line
                 .children(self.round_line(&swarm, message, &look))
                 .child(self.message(message, at, &look, cx))
@@ -1779,9 +1810,17 @@ impl SwarmView {
                 .text_size(ui.px(SAID))
                 .line_height(relative(SAID_LINE))
                 .text_color(ink.dim)
-                .child("Each answers on its own first. Their answers show up here as they come.")
+                .child(match swarm.builds() {
+                    true => "Nothing said yet.",
+                    false => {
+                        "Each answers on its own first. Their answers show up here as they come."
+                    }
+                })
         });
-        let thinking = swarm.thinking();
+        let thinking = match swarm.builds() {
+            true => Vec::new(),
+            false => swarm.thinking(),
+        };
         let lines: Vec<Div> = match thinking.len() {
             0 => Vec::new(),
             count if count > MOST_THINKING => vec![
@@ -2166,6 +2205,9 @@ impl Render for SwarmView {
         let shown = self.page();
         // The table or the paper, in the room it has.
         let stage = |this: &mut Self, wide: f32, tall: f32, cx: &mut Context<Self>| {
+            if swarm.builds() {
+                return this.build(&swarm, &look, cx);
+            }
             let head = this.head(&swarm, &look, cx);
             if shown == Page::Paper {
                 let few = swarm.members.len() <= 6 && !swarm.grouped();
@@ -2197,7 +2239,7 @@ impl Render for SwarmView {
                 .child(div().absolute().top_0().left_0().right_0().child(head))
         };
         // What it takes from the stage, which is drawn that much smaller.
-        let barless = swarm.live() || swarm.part().is_some();
+        let barless = swarm.live() || swarm.part().is_some() || swarm.builds();
         let barred = |wide: f32| match (barless, wide < BAR_ROW) {
             (true, _) => 0.0,
             (_, false) => BAR_ROWS.0,
@@ -2210,6 +2252,7 @@ impl Render for SwarmView {
             let left = (tall - 78.0 - barred(wide)).max(0.0);
             let content = match shown {
                 Page::Board => self.board(&swarm, false, &look, cx),
+                Page::Paper if swarm.builds() => self.report(&swarm, &look, cx).size_full(),
                 _ => stage(self, wide, left, cx),
             };
             return page.child(
@@ -2253,7 +2296,15 @@ impl Render for SwarmView {
                         .h_full()
                         .border_l_1()
                         .border_color(ink.text.opacity(0.08))
-                        .child(self.board(&swarm, true, &look, cx)),
+                        .child(match swarm.builds() && shown == Page::Paper {
+                            true => div()
+                                .size_full()
+                                .flex()
+                                .flex_col()
+                                .child(self.over_board(&swarm, &look, cx))
+                                .child(self.report(&swarm, &look, cx)),
+                            false => self.board(&swarm, true, &look, cx),
+                        }),
                 ),
         )
     }

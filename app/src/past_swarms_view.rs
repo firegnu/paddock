@@ -320,7 +320,12 @@ impl PastSwarmsView {
         let selected = index == self.index;
         let lit = hsla(self.theme.bg(|t| t.agent_selected), 1.0);
         let (dim, dimmer) = (self.fg(|t| t.agents_dim), self.fg(|t| t.agents_dimmer));
-        let (end, tone) = swarm.end();
+        let built = swarm.built();
+        let builds = built.is_some();
+        let (end, tone) = built.unwrap_or_else(|| {
+            let (end, tone) = swarm.end();
+            (end.to_owned(), tone)
+        });
         let ink = match tone {
             Tone::Plain => dim,
             Tone::Work => self.fg(|t| t.agents_blue),
@@ -341,6 +346,13 @@ impl PastSwarmsView {
         }
         if let Some(groups) = swarm.groups {
             facts.insert(2, format!("{groups} groups"));
+        }
+        // How far one that wrote got, where its end does not say it.
+        if builds && !matches!(tone, Tone::Work | Tone::Good) && swarm.parts > 0 {
+            facts.insert(
+                2,
+                format!("{} of {} parts done", swarm.collected, swarm.parts),
+            );
         }
         let kinds = swarm.kinds().into_iter().map(|kind| -> AnyElement {
             match kind_icon::of(kind) {
@@ -404,13 +416,16 @@ impl PastSwarmsView {
             .child(
                 line()
                     .flex_shrink_0()
-                    .w(ui.px(END))
+                    .map(|line| match builds {
+                        true => line.min_w(ui.px(END)),
+                        false => line.w(ui.px(END)),
+                    })
                     .text_right()
                     .text_color(ink)
                     .when(matches!(tone, Tone::Good | Tone::Work), |end| {
                         end.font_weight(FontWeight::SEMIBOLD)
                     })
-                    .child(end.to_owned()),
+                    .child(end),
             )
             .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
                 cx.emit(PastSwarmsEvent::Open(id.clone()))

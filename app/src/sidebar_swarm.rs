@@ -78,6 +78,9 @@ impl Sidebar {
                 rows.any(|row| row.swarm.id == *id && !row.swarm.live() && !row.closing)
             };
             self.swarm_asked.take_if(|id| !over(id));
+            let builds = swarms.iter().filter(|row| row.swarm.builds());
+            let writers = builds.flat_map(|row| row.swarm.members.iter());
+            self.listing.panel.writers = writers.map(|member| member.agent.clone()).collect();
             self.swarms = swarms;
             self.listing.panel.gathered = gathered;
             cx.notify();
@@ -151,6 +154,7 @@ impl Sidebar {
         let asked = self.swarm_asked.as_ref() == Some(&id);
         // Ranch closes none that goes on.
         let closes = !swarm.live() && !asked && !row.closing;
+        let timed = !(swarm.phase.is_empty() || swarm.builds() && swarm.elapsed <= 0.0);
         let hover = SharedString::from(selector.clone());
         let second = if asked {
             Second::Whole(swarm.closes(), fg(|t| t.agents_text), "swarm-row-asks")
@@ -225,8 +229,8 @@ impl Sidebar {
                                                     time.opacity(0.0)
                                                 })
                                             })
-                                            // Ranch has not told yet.
-                                            .when(!swarm.phase.is_empty(), |time| {
+                                            // Ranch has not told yet, or nobody writes yet.
+                                            .when(timed, |time| {
                                                 time.child(format!("{}m", swarm.took()))
                                             }),
                                     )
@@ -365,12 +369,17 @@ impl Sidebar {
     fn swarm_heads(&self, row: &SwarmRow, ui: &UiFont, cx: &mut Context<Self>) -> Div {
         let swarm = &row.swarm;
         let mut members: Vec<_> = swarm.members.iter().collect();
+        // Of one that writes, others take the place of those who left (P5-274b).
+        if swarm.builds() && swarm.live() {
+            members.retain(|member| member.leader() || member.here());
+        }
+        let all = members.len();
         let more = members.len() > HEADS;
         if more {
             members.sort_by_key(|member| member.state == "waiting");
             members.truncate(HEADS - 1);
         }
-        let left = swarm.members.len() - members.len();
+        let left = all - members.len();
         let (text, dimmer) = (
             hsla(self.theme.fg(|t| t.agents_text), 1.0),
             hsla(self.theme.fg(|t| t.agents_dimmer), 1.0),

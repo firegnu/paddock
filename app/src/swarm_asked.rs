@@ -48,6 +48,8 @@ pub struct AskedView {
     theme: Rc<Theme>,
     entries: BTreeMap<usize, Entry>,
     now: f64,
+    /// They are asked by the lead of one that writes, and nothing waits for the answers (P5-274b).
+    builds: bool,
     /// The question whose box the page's keyboard is in, kept while it is out of the page.
     held: Option<usize>,
     /// The box that went last, for the page to take the keyboard from it.
@@ -62,6 +64,7 @@ impl AskedView {
             theme,
             entries: BTreeMap::new(),
             now: 0.0,
+            builds: false,
             held: None,
             gone: None,
         }
@@ -81,7 +84,7 @@ impl AskedView {
     /// How its questions stand. One that takes no answer any more goes, unless something is typed
     /// for it.
     pub fn tell(&mut self, swarm: &Swarm, now: f64, cx: &mut Context<Self>) {
-        self.now = now;
+        (self.now, self.builds) = (now, swarm.builds());
         let open: Vec<usize> = swarm.open_questions().iter().map(|one| one.n).collect();
         for question in swarm.questions.iter().flatten() {
             let (n, open) = (question.n, open.contains(&question.n));
@@ -254,10 +257,10 @@ impl AskedView {
         let n = question.n;
         let takes = entry.takes();
         let waits = takes && question.waits();
-        let yours = waits && question.to.is_none();
-        let (title, note) = entry.says();
-        let left = waits.then(|| {
-            let left = (question.expires_at - self.now).max(0.0);
+        let yours = waits && question.to.is_none() && !self.builds;
+        let (title, note) = entry.says(self.builds);
+        let left = question.expires_at.filter(|_| waits).map(|at| {
+            let left = (at - self.now).max(0.0);
             let left = left as u64;
             format!("goes on without it in {}:{:02}", left / 60, left % 60)
         });
@@ -385,7 +388,7 @@ impl Entry {
     }
 
     /// What its card says over the question, and under it.
-    fn says(&self) -> (String, Option<String>) {
+    fn says(&self, builds: bool) -> (String, Option<String>) {
         let question = &self.question;
         if !self.takes() {
             let by = question.answered_by.as_deref().filter(|_| !self.taken);
@@ -397,6 +400,12 @@ impl Entry {
                 None => "Too late to answer".into(),
             };
             return (title, Some("What you typed here was not sent.".into()));
+        }
+        if builds {
+            let whom = question.to.as_deref();
+            let whom = whom.map_or(String::new(), |name| format!(" {name}"));
+            let note = "The others go on meanwhile. You can answer too.";
+            return (format!("The lead asks{whom}"), Some(note.into()));
         }
         match (&question.to, question.waits()) {
             (None, true) => ("The head lead asks".into(), None),

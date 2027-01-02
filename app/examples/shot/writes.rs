@@ -1,0 +1,465 @@
+//! A swarm that writes its task in the pictures (P5-274b): the made-up one of the mockup
+//! `docs/设计稿/P5-274b-圆桌上看分工`, as `ranch swarm` gives it, at each of its moments. What is
+//! decided on its page turns it to what comes next.
+use super::{ID, LEAD, head, kind};
+use anyhow::{Context as _, Result};
+use serde_json::{Value, json};
+use std::{fs, path::Path};
+
+const TOPIC: &str = "Browser 串页：换一个 agent 还是同样的网页";
+const BRANCH: &str = "p5-263";
+
+/// Its moments, in order; `Again` is the plan after another was not wanted, and `Gone` is closed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Stage {
+    Reading,
+    Plan,
+    Again,
+    Writing,
+    Checking,
+    Limit,
+    /// As `Limit` was, allowed.
+    More,
+    Stuck,
+    /// codex has a file that codex-2 needs, which stopped until then.
+    Waiting,
+    /// codex ended, and nobody is on its part.
+    Left,
+    /// One stopped by an error.
+    Broken,
+    Question,
+    Finishing,
+    Done,
+    Expired,
+    Stopped,
+    Gone,
+    /// The program behind it quit.
+    Lost,
+    /// Ten parts, under way.
+    Ten,
+}
+
+/// A part: its title, who does it, those before it, what it is, and the files it likely changes.
+type Part = (
+    &'static str,
+    &'static str,
+    &'static [usize],
+    &'static str,
+    &'static str,
+);
+
+const PARTS: [Part; 10] = [
+    (
+        "每个 agent 各存各的网页",
+        "claude",
+        &[],
+        "按机器、agent 名和实例分开存。给第 2 件留一个按 agent 取网页的方法。",
+        "app/src/browser.rs",
+    ),
+    (
+        "切换 agent 时换过去，后台打开的只提示",
+        "codex",
+        &[1],
+        "切到谁就显示谁的网页；别的 agent 在后台打开网页时只提示一句。",
+        "app/src/browser_view.rs, app/src/sidebar.rs",
+    ),
+    (
+        "测试用的假网页",
+        "pi",
+        &[],
+        "不联网也能测切换和清理。",
+        "app/tests/fake_page.rs",
+    ),
+    (
+        "退出重开以后还在",
+        "claude",
+        &[1],
+        "重开 paddock，各人的网页还在原来那页。",
+        "app/src/layout_state.rs",
+    ),
+    (
+        "窄窗口里提示看不全",
+        "codex-2",
+        &[2],
+        "写第 2 件时发现的：右侧栏窄了提示会被截断。",
+        "app/src/browser_narrow.rs",
+    ),
+    (
+        "远端机器上的网页",
+        "agy",
+        &[1],
+        "远端的 agent 也各有各的网页。",
+        "app/src/browser_remote.rs",
+    ),
+    (
+        "agent 结束后清掉它的网页",
+        "codex",
+        &[1],
+        "",
+        "app/src/browser.rs",
+    ),
+    ("快捷键和菜单", "canter", &[2], "", "app/src/menu.rs"),
+    ("右侧栏的文字", "pi", &[2], "", "app/src/browser_text.rs"),
+    ("说明文档", "pi", &[4], "", "docs/DESIGN.md"),
+];
+
+const WHY: &str = "先定好怎么存，切换和重开都等它。假网页谁也不等，可以同时写。";
+const AGAIN: &str = "照你说的并成三件：切换和提示归一家，重开以后再说。";
+const ONE_MORE: &str =
+    "又发现一件：agent 结束以后要清掉它的网页。大家手上都有活，想多开一个人同时写。";
+const ASKS: &str = "普通终端要不要也各有各的网页？任务里没写。";
+
+const DONE: &str = "## 做成了什么
+每个 agent 各有各的网页，来回切各看各的；后台打开的只提示，不抢过来。
+
+## 怎么验证的
+全套测试在 `p5-263` 上跑过一遍，都过。
+
+## 没做的和拿主意的
+普通终端先合用一个网页。";
+
+/// How far it is at a stage: the phase, the minutes gone by, and what each part is at: `w`aiting,
+/// `k` at work, `h`eld up by who has part 2, `s`ubmitted, `c`ollected, `n` its writer needs the
+/// user, `e` stopped by an error, `u` nobody's, `d`ropped, `x` not finished.
+fn far(stage: Stage) -> (&'static str, f64, &'static str) {
+    match stage {
+        Stage::Reading => ("planning", 0.0, ""),
+        Stage::Plan => ("planning", 0.0, "wwww"),
+        Stage::Again => ("planning", 0.0, "www"),
+        Stage::Writing => ("building", 3.0, "kwkw"),
+        Stage::Checking => ("building", 24.0, "ckskk"),
+        // Nobody is free, as it says.
+        Stage::Limit | Stage::More => ("building", 26.0, "ckkkk"),
+        Stage::Stuck => ("building", 31.0, "cnckk"),
+        Stage::Waiting => ("building", 29.0, "ckckh"),
+        Stage::Left => ("building", 33.0, "cucck"),
+        Stage::Broken => ("building", 33.0, "ceckk"),
+        Stage::Question => ("building", 38.0, "ckcck"),
+        Stage::Finishing => ("finishing", 44.0, "ccccc"),
+        Stage::Done => ("ended", 47.0, "ccccc"),
+        Stage::Expired => ("ended", 60.0, "cxdcx"),
+        Stage::Stopped => ("ended", 24.0, "cxcxx"),
+        Stage::Gone => ("closed", 60.0, "cxdcx"),
+        Stage::Lost => ("building", 31.0, "ckckk"),
+        Stage::Ten => ("building", 36.0, "ckcckkwwkw"),
+    }
+}
+
+/// What is on the board by then: who, how many minutes in, and what. The program's own are as ranch
+/// words them.
+fn said(stage: Stage) -> Vec<(&'static str, f64, &'static str)> {
+    let agreed = (
+        "用户",
+        0.0,
+        "用户同意第 1 次请求，先定好怎么存，切换和重开都等它。分法已通过，开始计时",
+    );
+    let all = [
+        agreed,
+        (LEAD, 1.0, "第 1、3 件现在开始。第 2、4 件等第 1 件收进来。"),
+        (
+            "claude",
+            2.0,
+            "存的名字按机器、agent 名、实例三样。@codex 你切换时照这个取。",
+        ),
+        (
+            LEAD,
+            14.0,
+            "第 1 件收进来了。退回过一次：漏了 agent 结束时清掉。",
+        ),
+        (
+            "codex",
+            19.0,
+            "@组长 右侧栏窄了提示会被截断，不在我这件里，要不要顺手改？",
+        ),
+        (
+            LEAD,
+            20.0,
+            "加人 codex-2，加活 第 5 件 窄窗口里提示看不全（codex-2），第 2 件里发现的，分出去不耽误切换",
+        ),
+        ("用户", 27.0, "第 5 件别只改宽度，字也短一点"),
+        (LEAD, 36.0, "先按普通终端合用一个网页写，等主控回话。"),
+        (LEAD, 43.0, "都收进来了，在结果分支上跑一遍全套测试。"),
+    ];
+    let (_, gone, _) = far(stage);
+    let some = match stage {
+        Stage::Reading | Stage::Plan => 0,
+        Stage::Again => {
+            return vec![(
+                "用户",
+                0.0,
+                "用户不同意第 1 次请求，并成三件就够。请重新 split",
+            )];
+        }
+        _ => all.iter().filter(|(_, at, _)| *at < gone).count(),
+    };
+    let mut said = all[..some].to_vec();
+    match stage {
+        Stage::More => said.push((
+            "用户",
+            26.0,
+            "用户同意第 2 次请求，想多开一个人同时写。上限现为 5 人、60 分钟",
+        )),
+        Stage::Waiting => said.push((
+            "codex-2",
+            28.0,
+            "@codex 提示那句在 browser_view.rs，你占着，等你那件收下我再改。",
+        )),
+        Stage::Left => said.push(("用户", 33.0, "单独停止 codex")),
+        _ => {}
+    }
+    said
+}
+
+/// The swarm at `stage`, without its messages.
+fn swarm(stage: Stage, cwd: &Path, now: f64) -> Value {
+    let (phase, minutes, at) = far(stage);
+    let live = !matches!(phase, "ended" | "closed");
+    let planned = matches!(stage, Stage::Plan | Stage::Again);
+    let parts: Vec<Value> = (at.chars().zip(PARTS).enumerate())
+        .map(|(i, (at, (title, member, after, detail, files)))| {
+            let n = i + 1;
+            let state = match at {
+                'k' | 'n' | 'h' => "working",
+                's' => "submitted",
+                'c' => "collected",
+                'e' => "stuck",
+                'd' => "dropped",
+                'x' => "stopped",
+                _ => "waiting",
+            };
+            let begun = !matches!(at, 'w' | 'u' | 'd');
+            let files: Vec<&str> = files.split(", ").collect();
+            let problem = match at {
+                'e' => "出错停下了：API Error: 529 overloaded",
+                'u' => "codex 停了，第 2 件没人做",
+                _ => "",
+            };
+            let changing = matches!(at, 'k' | 'n').then(|| files.clone());
+            json!({"n": n, "title": title, "detail": detail,
+                "member": (at != 'u').then_some(member), "after": after, "files_hint": files,
+                "files": changing.unwrap_or_default(),
+                "added_at": (n >= 5).then_some(now - 240.0), "state": state,
+                "problem": (!problem.is_empty()).then_some(problem), "waiting_for": if at == 'h' { vec![PARTS[1].1] } else { vec![] },
+                "returns": usize::from(n == 1 && at == 'c'),
+                "branch": begun.then(|| format!("{BRANCH}.{n}")), "report": null})
+        })
+        .collect();
+    let mut ids: Vec<&str> = Vec::new();
+    for (_, member, ..) in &PARTS[..at.len()] {
+        if !ids.contains(member) {
+            ids.push(member);
+        }
+    }
+    let member = |id: &str| {
+        let mut own = (at.chars().zip(PARTS).enumerate()).filter(|(_, (_, part))| part.1 == id);
+        let hand = own.find(|(_, (at, _))| matches!(at, 'k' | 'h' | 's' | 'n' | 'e' | 'u'));
+        let state = match hand {
+            _ if planned => "waiting",
+            _ if !live => "gone",
+            Some((_, ('k', _))) => "thinking",
+            Some((_, ('n', _))) => "needs_you",
+            Some((_, ('e', _))) => "stuck",
+            Some((_, ('u', _))) => "gone",
+            _ => "waiting",
+        };
+        let hand = hand.filter(|(_, (at, _))| live && *at != 'u');
+        let (model, effort) = match kind(id) {
+            "claude" => (Some("opus[1m]"), Some("high")),
+            "codex" => (Some("gpt-6-astra"), Some("high")),
+            _ => (None, None),
+        };
+        json!({"id": id, "role": "member", "agent": format!("swarm/{ID}/{id}"),
+            "instance": if planned { "" } else { "i" }, "kind": kind(id), "model": model,
+            "effort": effort, "state": state, "turns_left": null,
+            "part": hand.map(|(i, _)| i + 1), "worktree": null,
+            "problem": (state == "needs_you").then_some("卡在确认框上")})
+    };
+    let mut members: Vec<Value> = ids.iter().map(|id| member(id)).collect();
+    let here = members.iter().filter(|one| one["state"] != "gone").count();
+    let leads = match stage {
+        _ if !live => "gone",
+        Stage::Reading | Stage::Checking | Stage::Finishing | Stage::Left => "thinking",
+        _ => "waiting",
+    };
+    members.push(
+        json!({"id": LEAD, "role": "leader", "agent": format!("swarm/{ID}/leader"),
+        "instance": "i", "kind": "claude", "state": leads, "turns_left": null, "part": null,
+        "problem": null}),
+    );
+    let ask = match stage {
+        Stage::Plan => json!({"n": 1, "kind": "plan", "text": WHY}),
+        Stage::Again => json!({"n": 2, "kind": "plan", "text": AGAIN}),
+        Stage::Limit => {
+            json!({"n": 2, "kind": "limit", "text": ONE_MORE, "agents": 5, "minutes": 60})
+        }
+        _ => Value::Null,
+    };
+    let most = match stage {
+        Stage::More => 5,
+        Stage::Ten => 6,
+        _ => 4,
+    };
+    let reason = match stage {
+        Stage::Done => Some("done"),
+        Stage::Expired | Stage::Gone => Some("timeout"),
+        Stage::Stopped => Some("stopped"),
+        _ => None,
+    };
+    let questions = match stage {
+        Stage::Question => json!([{"n": 1, "to": "paddock/main", "text": ASKS,
+            "asked_at": now - 90.0, "expires_at": null, "state": "waiting", "answer": null,
+            "answered_by": null}]),
+        _ => json!([]),
+    };
+    let changed: &[&str] = match stage {
+        Stage::Done => &["docs/DESIGN.md"],
+        _ => &[],
+    };
+    let postman = match stage {
+        Stage::Lost => "lost",
+        _ if live => "running",
+        _ => "exited",
+    };
+    json!({"ok": true, "id": ID, "mode": "build", "topic": TOPIC, "task": "P1-2", "cwd": cwd,
+        "repo": cwd, "branch": BRANCH, "phase": phase, "end_reason": reason, "postman": postman,
+        "started_at": now - minutes * 60.0 - 120.0, "ended_at": (!live).then_some(now),
+        "elapsed": minutes * 60.0, "minutes": 60, "turns": null, "agents": most,
+        "agents_now": if planned { 0 } else { here }, "ask": ask, "parts": parts,
+        "members": members, "repo_changes": changed, "questions": questions, "draft": null,
+        "conclusion": (stage == Stage::Done).then_some(DONE)})
+}
+
+/// Writes `stage` into `dir`: its `head` and its messages.
+fn write_stage(stage: Stage, dir: &Path, cwd: &Path, now: f64) -> Result<Value> {
+    fs::create_dir_all(dir)?;
+    let swarm = swarm(stage, cwd, now);
+    fs::write(dir.join("head"), head(&swarm))?;
+    let (_, minutes, _) = far(stage);
+    for (i, (from, at, text)) in said(stage).into_iter().enumerate() {
+        let role = match from {
+            LEAD => "leader",
+            "用户" => "user",
+            _ => "member",
+        };
+        let message = json!({"n": i + 1, "from": from, "role": role,
+            "at": now - (minutes - at) * 60.0, "text": text});
+        fs::write(dir.join(format!("m-{}", i + 1)), message.to_string())?;
+    }
+    Ok(swarm)
+}
+
+/// Writes one at `stage` into `dir`, and what each decision turns it to.
+pub fn write(stage: Stage, dir: &Path, cwd: &Path, now: f64) -> Result<()> {
+    let swarm = write_stage(stage, dir, cwd, now)?;
+    let writes = dir.join("writes");
+    for (name, next) in [
+        ("reading", Stage::Reading),
+        ("again", Stage::Again),
+        ("writing", Stage::Writing),
+        ("more", Stage::More),
+        ("checking", Stage::Checking),
+        ("left", Stage::Left),
+        ("stopped", Stage::Stopped),
+        ("gone", Stage::Gone),
+    ] {
+        write_stage(next, &writes.join(name), cwd, now)?;
+    }
+    let (yes, no) = match stage {
+        Stage::Limit => ("more", "checking"),
+        _ => ("writing", "reading"),
+    };
+    fs::write(writes.join("yes"), yes)?;
+    fs::write(writes.join("no"), no)?;
+    fs::write(dir.join("open"), "")?;
+    fs::create_dir_all(dir.join("status"))?;
+    let mut listed = Vec::new();
+    for member in swarm["members"].as_array().context("no members")? {
+        let name = member["agent"].as_str().unwrap_or_default();
+        // Those gone are not there, nor those that were not opened.
+        if member["state"] == "gone" && swarm["phase"] != "ended" || member["instance"] == "" {
+            continue;
+        }
+        let of = kind(member["id"].as_str().unwrap_or_default());
+        let (state, ago, tool) = match member["state"].as_str() {
+            Some("thinking") => match of {
+                "claude" => ("working", 480.0, "Edit layout_state.rs"),
+                "codex" => ("working", 300.0, "cargo test browser"),
+                _ => ("working", 120.0, "Write fake_page.rs"),
+            },
+            Some("needs_you") => ("blocked", 40.0, "cargo test"),
+            _ => ("idle", 60.0, ""),
+        };
+        let mut agent = json!({"ok": true, "name": name, "kind": of, "instance": "i", "cwd": cwd,
+            "state": state, "started": now - 1800.0, "turn_started": now - ago,
+            "state_started": now - ago, "last_output": now, "labels": {"swarm": ID}});
+        if state == "working" {
+            agent["last_tool"] = json!(tool);
+        }
+        let file = dir.join("status").join(name.replace('/', "_"));
+        fs::write(file, agent.to_string())?;
+        listed.push(agent.to_string());
+    }
+    fs::write(dir.join("listed"), listed.join(","))?;
+    Ok(())
+}
+
+/// Lines of `ranch swarm ls` for several that wrote, over in different ways, the newest first.
+pub fn past(cwd: &Path, now: f64) -> Vec<Value> {
+    let line = |n: usize, topic: &str, phase: &str, reason: Option<&str>, done: (usize, usize)| {
+        let began = now - 5400.0 * n as f64;
+        json!({"id": format!("261230-{}", 9 - n), "mode": "build", "topic": topic, "cwd": cwd,
+            "repo": cwd, "branch": "p1-3", "task": null, "phase": phase, "end_reason": reason,
+            "postman": if reason.is_some() { "exited" } else { "running" }, "started_at": began,
+            "ended_at": reason.map(|_| began + 2800.0),
+            "members": ["claude", "codex", "pi", LEAD], "has_conclusion": reason == Some("done"),
+            "parts": done.1, "collected": done.0, "ask": null, "agents": 4, "agents_now": 0,
+            "minutes": 60})
+    };
+    vec![
+        line(1, "侧栏的行高跟着字号走", "building", None, (2, 5)),
+        line(2, "设置里的搜索", "closed", Some("done"), (4, 4)),
+        line(3, TOPIC, "closed", Some("timeout"), (2, 4)),
+        line(4, "把旧的样式表拆开", "closed", Some("halted"), (1, 6)),
+    ]
+}
+
+/// What the run's `ranch` does for one that writes, ahead of what it does for others.
+pub const WRITES: &str = r##"
+writes="$dir/writes"
+if [ -d "$writes" ]; then
+    turn() { /bin/rm -f "$dir"/m-*; /bin/cp "$writes/$1"/* "$dir/"; }
+    ok() { echo '{"ok":true}'; exit; }
+    case "$1" in
+    show)
+        # The lead has made another plan some seconds after the first was not wanted.
+        if [ -f "$writes/since" ] && [ $(($(/bin/date +%s) - $(/bin/cat "$writes/since"))) -ge 4 ]; then
+            /bin/rm "$writes/since"
+            turn again
+        fi ;;
+    approve) turn "$(/bin/cat "$writes/yes")"; ok ;;
+    reject)
+        turn "$(/bin/cat "$writes/no")"
+        [ "$(/bin/cat "$writes/no")" = reading ] && /bin/date +%s > "$writes/since"
+        ok ;;
+    limit)
+        shift 2
+        while [ $# -gt 1 ]; do
+            case "$1" in
+            --agents) /usr/bin/sed -i '' 's/"agents":[0-9]*,"agents_now"/"agents":'"$2"',"agents_now"/' "$dir/head" "$writes"/*/head ;;
+            --minutes) /usr/bin/sed -i '' 's/"minutes":[0-9]*,"turns"/"minutes":'"$2"',"turns"/' "$dir/head" "$writes"/*/head ;;
+            esac
+            shift 2
+        done
+        ok ;;
+    stop)
+        case "$2" in */*) turn left ;; *) turn stopped ;; esac
+        /bin/sleep 1
+        ok ;;
+    close)
+        turn gone
+        /bin/rm "$dir/open"
+        echo '{"ok":true,"closed":[],"failed":[],"kept":{"worktrees":[{"member":"codex","path":"~/worktrees/p5-263.codex","message":"有没提交的改动"}],"branches":[{"n":2,"name":"p5-263.2"},{"n":5,"name":"p5-263.5"}]}}'
+        exit ;;
+    esac
+fi
+"##;
