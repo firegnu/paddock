@@ -125,6 +125,7 @@ impl Scene {
             "writes-checking" => Scene::Writes(writes::Stage::Checking),
             "writes-limit" => Scene::Writes(writes::Stage::Limit),
             "writes-stuck" => Scene::Writes(writes::Stage::Stuck),
+            "writes-waiting" => Scene::Writes(writes::Stage::Waiting),
             "writes-left" => Scene::Writes(writes::Stage::Left),
             "writes-broken" => Scene::Writes(writes::Stage::Broken),
             "writes-question" => Scene::Writes(writes::Stage::Question),

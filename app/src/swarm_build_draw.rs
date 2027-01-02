@@ -332,7 +332,8 @@ impl SwarmView {
                 (after, None)
             }
             false => {
-                let writes = job.state == "working" && !waits;
+                let begun = job.state == "working" && !swarm.held(job);
+                let writes = begun && !waits;
                 let says = div()
                     .flex()
                     .items_center()
@@ -343,7 +344,7 @@ impl SwarmView {
                         says.child(horse(format!("swarm-writes-{n}"), ink.blue, ink.ground, ui))
                     })
                     .child(words);
-                let member = swarm.on(job).filter(|_| job.state == "working");
+                let member = swarm.on(job).filter(|_| begun);
                 let since = member.and_then(|member| self.facts.doings.get(&member.agent)?.since);
                 let time = since.map(|since| {
                     let gone = (self.facts.now - since).max(0.0) / 60.0;

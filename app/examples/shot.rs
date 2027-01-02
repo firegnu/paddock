@@ -53,7 +53,7 @@ const HELP: &str = "shot --out FILE.png [--layer none|overview|menubar|kanban|in
 [--asks command|long|wide|question|questions|nothing] [--limits plenty|low|used-up|old|unknown|missing] [--mouse X,Y] \
 [--chat idle|working|asking|approval|unsupported|typing|merged|long] \
 [--swarm new|old|refused|first|talk|stuck|starting|review|done|unclosed|draft|nothing|asked|redraft|answered|unanswered|expired|unaskable|lost|unknown|opening|unread|past|past-only|tasks|build|build-old|models|groups-opening|groups-untold|groups|groups-failed|groups-headless|groups-head-stuck|groups-meeting|groups-asks-you|groups-asks-main|groups-missed|groups-again|groups-stood|groups-done|groups-followed|groups-answered|groups-30|\
-writes-reading|writes-plan|writes|writes-checking|writes-limit|writes-stuck|writes-left|writes-broken|writes-question|writes-finishing|writes-done|writes-expired|writes-lost|writes-ten|writes-past|HOW-MANY] \
+writes-reading|writes-plan|writes|writes-checking|writes-limit|writes-stuck|writes-waiting|writes-left|writes-broken|writes-question|writes-finishing|writes-done|writes-expired|writes-lost|writes-ten|writes-past|HOW-MANY] \
 [--quiet HOURS] [--hour 17:30] [--at SECONDS] [--private new|tasks] \
 [--size WIDTHxHEIGHT] [--ui-size PX] [--sidebar WIDTH] [--right WIDTH] [--workspaces] [--icons FOLDER] [--do 'STEP']...
 --workspaces adds more repositories and agents, in workspaces and in none.

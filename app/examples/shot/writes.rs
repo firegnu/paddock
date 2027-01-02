@@ -21,6 +21,8 @@ pub enum Stage {
     /// As `Limit` was, allowed.
     More,
     Stuck,
+    /// codex has a file that codex-2 needs, which stopped until then.
+    Waiting,
     /// codex ended, and nobody is on its part.
     Left,
     /// One stopped by an error.
@@ -117,8 +119,8 @@ const DONE: &str = "## 做成了什么
 普通终端先合用一个网页。";
 
 /// How far it is at a stage: the phase, the minutes gone by, and what each part is at: `w`aiting,
-/// `k` at work, `s`ubmitted, `c`ollected, `n` its writer needs the user, `e` stopped by an error,
-/// `u` nobody's, `d`ropped, `x` not finished.
+/// `k` at work, `h`eld up by who has part 2, `s`ubmitted, `c`ollected, `n` its writer needs the
+/// user, `e` stopped by an error, `u` nobody's, `d`ropped, `x` not finished.
 fn far(stage: Stage) -> (&'static str, f64, &'static str) {
     match stage {
         Stage::Reading => ("planning", 0.0, ""),
@@ -126,8 +128,10 @@ fn far(stage: Stage) -> (&'static str, f64, &'static str) {
         Stage::Again => ("planning", 0.0, "www"),
         Stage::Writing => ("building", 3.0, "kwkw"),
         Stage::Checking => ("building", 24.0, "ckskk"),
-        Stage::Limit | Stage::More => ("building", 26.0, "ckckk"),
+        // Nobody is free, as it says.
+        Stage::Limit | Stage::More => ("building", 26.0, "ckkkk"),
         Stage::Stuck => ("building", 31.0, "cnckk"),
+        Stage::Waiting => ("building", 29.0, "ckckh"),
         Stage::Left => ("building", 33.0, "cucck"),
         Stage::Broken => ("building", 33.0, "ceckk"),
         Stage::Question => ("building", 38.0, "ckcck"),
@@ -195,6 +199,11 @@ fn said(stage: Stage) -> Vec<(&'static str, f64, &'static str)> {
             26.0,
             "用户同意第 2 次请求，想多开一个人同时写。上限现为 5 人、60 分钟",
         )),
+        Stage::Waiting => said.push((
+            "codex-2",
+            28.0,
+            "@codex 提示那句在 browser_view.rs，你占着，等你那件收下我再改。",
+        )),
         Stage::Left => said.push(("用户", 33.0, "单独停止 codex")),
         _ => {}
     }
@@ -210,7 +219,7 @@ fn swarm(stage: Stage, cwd: &Path, now: f64) -> Value {
         .map(|(i, (at, (title, member, after, detail, files)))| {
             let n = i + 1;
             let state = match at {
-                'k' | 'n' => "working",
+                'k' | 'n' | 'h' => "working",
                 's' => "submitted",
                 'c' => "collected",
                 'e' => "stuck",
@@ -230,7 +239,7 @@ fn swarm(stage: Stage, cwd: &Path, now: f64) -> Value {
                 "member": (at != 'u').then_some(member), "after": after, "files_hint": files,
                 "files": changing.unwrap_or_default(),
                 "added_at": (n >= 5).then_some(now - 240.0), "state": state,
-                "problem": (!problem.is_empty()).then_some(problem), "waiting_for": [],
+                "problem": (!problem.is_empty()).then_some(problem), "waiting_for": if at == 'h' { vec![PARTS[1].1] } else { vec![] },
                 "returns": usize::from(n == 1 && at == 'c'),
                 "branch": begun.then(|| format!("{BRANCH}.{n}")), "report": null})
         })
@@ -243,7 +252,7 @@ fn swarm(stage: Stage, cwd: &Path, now: f64) -> Value {
     }
     let member = |id: &str| {
         let mut own = (at.chars().zip(PARTS).enumerate()).filter(|(_, (_, part))| part.1 == id);
-        let hand = own.find(|(_, (at, _))| matches!(at, 'k' | 's' | 'n' | 'e' | 'u'));
+        let hand = own.find(|(_, (at, _))| matches!(at, 'k' | 'h' | 's' | 'n' | 'e' | 'u'));
         let state = match hand {
             _ if planned => "waiting",
             _ if !live => "gone",

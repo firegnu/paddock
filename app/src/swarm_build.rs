@@ -75,7 +75,7 @@ pub struct Job {
     pub state: String,
     #[serde(deserialize_with = "soft")]
     pub problem: String,
-    /// The members it waits for a word of.
+    /// The members it waits for: for a word, or to be done with a file.
     pub waiting_for: Vec<String>,
     /// How many times the lead sent it back.
     pub returns: usize,
@@ -87,6 +87,12 @@ pub struct Job {
 }
 
 impl Job {
+    /// Whom it waits for: `codex, pi`.
+    fn whom(&self) -> String {
+        let whom: Vec<_> = self.waiting_for.iter().map(|id| name(id)).collect();
+        whom.join(", ")
+    }
+
     pub fn later(&self) -> bool {
         !self.added_at.is_null()
     }
@@ -256,6 +262,14 @@ impl Swarm {
         (member.job == Some(job.n)).then_some(member)
     }
 
+    /// Whether who has `job` in hand stopped until another is done with a file or answers. Some
+    /// write on meanwhile.
+    pub fn held(&self, job: &Job) -> bool {
+        let member = job.member.as_deref().and_then(|id| self.member(id));
+        let still = member.is_some_and(|member| member.state != "thinking");
+        job.state == "working" && !job.waiting_for.is_empty() && still
+    }
+
     /// What is not in of those that were begun: where each is kept.
     pub fn unfinished(&self) -> Vec<&str> {
         let left = self.jobs.iter();
@@ -339,16 +353,22 @@ impl Swarm {
             [one] => return plain(format!("Part {} needs someone.", one.n)),
             all => return plain(format!("{} parts need someone.", all.len())),
         }
-        let writing = self.jobs.iter().filter(|job| job.state == "working");
-        let mut who: Vec<_> = writing.filter_map(|job| job.member.as_deref()).collect();
-        who.sort();
-        who.dedup();
+        let count = |held: bool| {
+            let begun = self.jobs.iter().filter(|job| job.state == "working");
+            let those = begun.filter(|job| self.held(job) == held);
+            let mut who: Vec<_> = those.filter_map(|job| job.member.as_deref()).collect();
+            who.sort();
+            who.dedup();
+            who.len()
+        };
         let checks = self.jobs.iter().any(|job| job.state == "submitted");
-        plain(match who.len() {
-            0 if checks => "The lead is checking.".into(),
-            0 => "Nobody is writing yet.".into(),
-            1 => "1 agent is writing.".into(),
-            count => format!("{count} agents are writing."),
+        plain(match (count(false), count(true)) {
+            (0, _) if checks => "The lead is checking.".into(),
+            (0, 0) => "Nobody is writing yet.".into(),
+            (0, 1) => "1 agent is waiting.".into(),
+            (0, held) => format!("{held} agents are waiting."),
+            (1, _) => "1 agent is writing.".into(),
+            (writing, _) => format!("{writing} agents are writing."),
         })
     }
 
@@ -415,13 +435,15 @@ impl Swarm {
                     return (format!("After {}", before.join(", ")), Tone::Plain);
                 }
                 if !job.waiting_for.is_empty() {
-                    let whom: Vec<_> = job.waiting_for.iter().map(|id| name(id)).collect();
-                    return (format!("Waiting for {}", whom.join(", ")), Tone::Plain);
+                    return (format!("Waiting for {}", job.whom()), Tone::Plain);
                 }
                 match job.member {
                     Some(_) => ("Next", Tone::Plain),
                     None => ("Nobody on it", Tone::Bad),
                 }
+            }
+            "working" if self.held(job) => {
+                return (format!("Waiting for {}", job.whom()), Tone::Plain);
             }
             "working" => ("Writing", Tone::Work),
             "submitted" => ("Lead is checking", Tone::Work),
@@ -474,6 +496,7 @@ impl Swarm {
             }
             _ if stuck => ("stuck".into(), Tone::Bad),
             Some(job) if job.state == "submitted" => plain(&format!("waiting on {}", job.n)),
+            Some(job) if self.held(job) => plain(&format!("waiting for {}", job.whom())),
             Some(job) => plain(&format!("on {}", job.n)),
             None if member.unborn() => plain("not open yet"),
             None => plain("free"),
@@ -688,6 +711,44 @@ mod tests {
         assert_eq!(words(6), ("Stuck".into(), Tone::Bad));
         assert_eq!(words(7), ("polishing".into(), Tone::Plain));
         assert_eq!(says(&now).1, "Part 5 needs someone.");
+    }
+
+    #[test]
+    fn one_who_waits_for_a_file_does_not_look_as_if_it_wrote() {
+        let parts: [(usize, &str, Option<&str>, &[usize]); 2] = [
+            (1, "working", Some("claude"), &[]),
+            (2, "working", Some("codex"), &[]),
+        ];
+        // What claude and codex are at, and for whom their parts wait.
+        let now = |states: [&str; 2], waits: [&[&str]; 2]| {
+            let mut now = swarm("building", &parts, json!({}));
+            for (i, (state, waits)) in states.into_iter().zip(waits).enumerate() {
+                now.members[i].state = state.into();
+                now.jobs[i].waiting_for = waits.iter().map(|id| id.to_string()).collect();
+            }
+            now
+        };
+        let codex = |now: &Swarm| (now.stands(&now.jobs[1]), now.at(&now.members[1]).0);
+
+        // claude has the file codex needs, which stopped until then.
+        let one = now(["thinking", "waiting"], [&[], &["claude"]]);
+        let waits = ("Waiting for claude".into(), Tone::Plain);
+        assert_eq!(codex(&one), (waits, "waiting for claude".into()));
+        assert_eq!(says(&one).1, "1 agent is writing.");
+
+        // It writes something else of its part meanwhile.
+        let both = now(["thinking", "thinking"], [&[], &["claude"]]);
+        let writes = ("Writing".into(), Tone::Work);
+        assert_eq!(codex(&both), (writes, "on 2".into()));
+        assert_eq!(says(&both).1, "2 agents are writing.");
+
+        // Each has what the other needs.
+        let none = now(["waiting", "waiting"], [&["codex"], &["claude"]]);
+        assert_eq!(says(&none).1, "2 agents are waiting.");
+
+        // What the user has to do comes first.
+        let asks = now(["thinking", "needs_you"], [&[], &["claude"]]);
+        assert_eq!(codex(&asks).0, ("Needs you".into(), Tone::Wait));
     }
 
     #[test]
