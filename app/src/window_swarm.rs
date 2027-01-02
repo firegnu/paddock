@@ -798,6 +798,17 @@ impl PaddockWindow {
                 let Ok(listed) = listed else { return };
                 let open = listed.into_iter().filter(|swarm| swarm.phase != "closed");
                 this.swarms.open = open.map(|swarm| swarm.id).collect();
+                // One that wrote is not read once it is over: closed elsewhere, it is once more.
+                let now = cx.background_executor().now();
+                let Swarms { rooms, open, .. } = &mut this.swarms;
+                let gone = rooms.iter_mut().filter(|(id, _)| !open.contains(*id));
+                for (_, room) in gone {
+                    let ended = |swarm: &Rc<Swarm>| swarm.builds() && !swarm.closed();
+                    let settled = room.due.is_none() && room.trouble.is_none();
+                    if settled && room.swarm.as_ref().is_some_and(ended) {
+                        room.due = Some(now);
+                    }
+                }
                 this.follow_swarms(window, cx);
             });
         })
@@ -866,7 +877,14 @@ impl PaddockWindow {
         }
         swarm.take(next);
         (room.trouble, room.failed) = (None, 0);
-        if swarm.closed() {
+        // One that wrote is done with once it is over and who opened it was told, or cannot be
+        // (P5-286); unless it was to be read again while it was being read.
+        let now = cx.background_executor().now();
+        let over = match swarm.builds() {
+            true => !swarm.live() && !swarm.telling() && room.due.is_none_or(|due| due > now),
+            false => swarm.closed(),
+        };
+        if over {
             room.due = None;
         }
         if swarm.follow_ups() > before {
@@ -1225,7 +1243,9 @@ impl PaddockWindow {
                         (Ok(kept), Some(swarm)) => {
                             let swarm = Rc::make_mut(swarm);
                             (swarm.phase, swarm.kept) = ("closed".into(), Some(kept));
-                            room.sent = None;
+                            if !swarm.builds() {
+                                room.sent = None;
+                            }
                         }
                         (Ok(_), None) => {}
                         (Err(refusal), swarm) => {
@@ -5788,6 +5808,209 @@ case "$1" in ls|show) ;; *) echo '{"ok":true}' ;; esac
         );
         click(cx, "swarm-page-board");
         assert!(there(cx, "swarm-board"));
+    }
+
+    /// [`ID`]'s swarm wrote all it was to, or with `in_all` all but its last part, in the
+    /// repository's worktree, begun by `by` and with `notice` of what became of telling it.
+    fn wrote(by: &str, notice: Value, in_all: bool, with: Value) {
+        writes("building", json!({}));
+        let text = std::fs::read_to_string(home("after-0")).unwrap();
+        let swarm: Value = serde_json::from_str(&text).unwrap();
+        let mut parts = swarm["parts"].clone();
+        for (i, part) in parts.as_array_mut().unwrap().iter_mut().enumerate() {
+            part["state"] = json!(if i < 2 || in_all {
+                "collected"
+            } else {
+                "stopped"
+            });
+        }
+        let mut over = json!({"end_reason": "done", "postman": "exited", "opened_by": by,
+            "notice": notice, "parts": parts, "cwd": home("side/deep")});
+        for (key, value) in with.as_object().into_iter().flatten() {
+            over[key] = value.clone();
+        }
+        let phase = over["phase"].as_str().unwrap_or("ended").to_owned();
+        writes(&phase, over);
+    }
+
+    /// Its page, opened from its row: with the report, not the board.
+    fn open_report(cx: &mut VisualTestContext) {
+        until(cx, "a row", |cx| there(cx, "swarm-row-261231-1"));
+        click(cx, "swarm-row-261231-1");
+        until(cx, "a report", |cx| there(cx, "swarm-out"));
+    }
+
+    fn shows() -> usize {
+        written("asked").matches("show").count()
+    }
+
+    #[gpui::test]
+    fn one_that_wrote_says_who_goes_on_until_they_were_told(cx: &mut gpui::TestAppContext) {
+        if !at_writer("one_that_wrote_says_who_goes_on_until_they_were_told") {
+            return;
+        }
+        // How often it is read is written down too.
+        let counts = WRITER.replacen("shift\n", "shift\necho \"$1\" >> \"$HOME/asked\"\n", 1);
+        std::fs::write(home("ranch"), counts).unwrap();
+        some_agents();
+        let at = now();
+        let notice = |state: &str| json!({"state": state, "at": null});
+        let told = json!({"state": "sent", "at": at});
+        wrote("demo/main", told.clone(), true, json!({}));
+        let (root, cx) = open(cx);
+        open_report(cx);
+        until(cx, "a bar", |cx| there(cx, "swarm-end"));
+        assert!(there(cx, "swarm-close") && there(cx, "swarm-send-to"));
+        let goes_on = |rest: &str, cx: &VisualTestContext| {
+            let words = stands(&root, cx);
+            let began = words.starts_with("demo/main ") && words.contains(" Told at ");
+            assert!(began && words.ends_with(rest), "{words}");
+        };
+        goes_on(".", cx);
+        assert!(stands(&root, cx).starts_with("demo/main reviews it next. Told at "));
+
+        // Each other way it can be, a word paddock does not know and none at all.
+        let again = |cx: &mut VisualTestContext| {
+            root.update_in(cx, |root, window, cx| root.read_again(ID, window, cx));
+            settle(cx, 2);
+        };
+        let quit = "demo/main wasn’t told. It’s no longer running. Send this to another agent.";
+        let opened = "demo/main opened this swarm.";
+        for (notice, words) in [
+            (
+                notice("waiting"),
+                "Waiting to tell demo/main. It’s busy. It reviews this next.",
+            ),
+            (
+                notice("unconfirmed"),
+                "demo/main may not have been told. ranch can’t tell if it arrived. Check its pane.",
+            ),
+            (notice("gone"), quit),
+            (
+                notice("lost"),
+                "demo/main wasn’t told. Send this to it yourself.",
+            ),
+            (notice("carried"), opened),
+            (Value::Null, opened),
+        ] {
+            wrote("demo/main", notice, true, json!({}));
+            again(cx);
+            until(cx, words, |cx| stands(&root, cx) == words);
+        }
+        wrote("用户", notice("none"), true, json!({}));
+        again(cx);
+        let nobody = "Nobody has been told. Send it to an agent to review.";
+        until(cx, nobody, |cx| stands(&root, cx) == nobody);
+        wrote("用户", Value::Null, true, json!({}));
+        again(cx);
+        until(cx, "the user", |cx| {
+            stands(&root, cx) == "You opened this swarm."
+        });
+
+        // It waits, and is read on; told, the page says so and it is not read any more.
+        wrote("demo/main", notice("waiting"), false, json!({}));
+        again(cx);
+        let waits = "Waiting to tell demo/main. It’s busy. It reviews this next. 1 part isn’t in.";
+        until(cx, "waiting", |cx| stands(&root, cx) == waits);
+        let before = shows();
+        settle(cx, 5);
+        assert!(shows() >= before + 3, "{} after {before}", shows());
+        wrote("demo/main", told.clone(), false, json!({}));
+        until(cx, "told", |cx| {
+            stands(&root, cx).starts_with("demo/main takes it from here. Told at ")
+        });
+        goes_on(". 1 part isn’t in.", cx);
+        settle(cx, 2);
+        let before = shows();
+        settle(cx, 9);
+        assert_eq!(shows(), before);
+
+        // Closed from somewhere else, it still comes to know; and closed it waits as before.
+        let closed = json!({"phase": "closed"});
+        wrote("demo/main", notice("waiting"), true, closed.clone());
+        until(cx, "closed", |cx| !there(cx, "swarm-close"));
+        assert!(stands(&root, cx).starts_with("Waiting to tell demo/main."));
+        wrote("demo/main", told, true, closed);
+        until(cx, "told", |cx| stands(&root, cx).contains(" Told at "));
+        settle(cx, 2);
+        let before = shows();
+        settle(cx, 25);
+        assert_eq!(shows(), before);
+    }
+
+    #[gpui::test]
+    fn what_was_written_goes_to_who_opened_it_to_be_reviewed(cx: &mut gpui::TestAppContext) {
+        if !at_writer("what_was_written_goes_to_who_opened_it_to_be_reviewed") {
+            return;
+        }
+        some_agents();
+        let sent = |state: &str| json!({"state": state, "at": 1000.0});
+        let report = "## Done\n`$(touch oops)` \"it\"\n";
+        let with = json!({"conclusion": report});
+        // Not the controller of its repository, which is demo/main.
+        wrote("other/main", sent("sent"), true, with.clone());
+        let (root, cx) = open(cx);
+        open_report(cx);
+        until(cx, "over", |cx| there(cx, "swarm-send-to"));
+        let message = |to: &str, report: &str, last: &str| {
+            format!(
+                "{to}|From swarm {ID}, task P9-4, on branch p9-4:\n\n{report}\n\nTo read all of \
+                 it, run: ranch swarm show {ID}\n\n{last}|"
+            )
+        };
+        let sends = |cx: &mut VisualTestContext, to: &str| {
+            until(cx, "sent", |cx| {
+                stands(&root, cx).starts_with(&format!("Sent to {to} "))
+            });
+            faded(cx);
+            let words = written("sent");
+            std::fs::remove_file(home("sent")).unwrap();
+            words
+        };
+        click(cx, "swarm-send-to");
+        until(cx, "picked", |cx| there(cx, "swarm-to-on-other/main"));
+        settle(cx, 1);
+        assert!(!there(cx, "swarm-to-on-demo/main"));
+        click(cx, "swarm-send-go");
+        let review = "Please review it as usual.";
+        assert_eq!(
+            sends(cx, "other/main"),
+            message("other/main", report, review)
+        );
+        assert!(!home("oops").exists());
+
+        // To another it is only to be read, unless there is a note.
+        click(cx, "swarm-send-to");
+        until(cx, "picked", |cx| there(cx, "swarm-to-on-other/main"));
+        click(cx, "swarm-to-demo/main");
+        click(cx, "swarm-send-go");
+        assert_eq!(sends(cx, "demo/main"), message("demo/main", report, READ));
+        click(cx, "swarm-send-to");
+        until(cx, "picked", |cx| there(cx, "swarm-to-on-other/main"));
+        cx.simulate_input("先看第 2 件");
+        click(cx, "swarm-send-go");
+        assert_eq!(
+            sends(cx, "other/main"),
+            message("other/main", report, "先看第 2 件")
+        );
+
+        // Who opened it is gone, and its lead wrote nothing: as the panel picks for any other.
+        wrote("quit/main", sent("gone"), true, json!({}));
+        root.update_in(cx, |root, window, cx| root.read_again(ID, window, cx));
+        settle(cx, 2);
+        click(cx, "swarm-send-to");
+        until(cx, "picked", |cx| there(cx, "swarm-to-on-demo/main"));
+        click(cx, "swarm-send-go");
+        let none = "The lead wrote no report.";
+        assert_eq!(sends(cx, "demo/main"), message("demo/main", none, READ));
+        assert!(!written("did").contains("close"), "nothing is closed");
+
+        // An agent that is no controller opened it.
+        wrote("demo/dev", sent("lost"), true, with);
+        root.update_in(cx, |root, window, cx| root.read_again(ID, window, cx));
+        settle(cx, 2);
+        click(cx, "swarm-send-to");
+        until(cx, "picked", |cx| there(cx, "swarm-to-on-demo/dev"));
     }
 
     #[gpui::test]

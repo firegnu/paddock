@@ -10,7 +10,7 @@
 //! blocks, so call them off the UI thread.
 use crate::{
     corral::Agent,
-    swarm_build::{self, Ask, Job, Kept},
+    swarm_build::{self, Ask, Job, Kept, Notice},
     swarm_groups::{self, Group, Question, Waits},
     swarm_roster::{Choice, Handed, Row},
 };
@@ -245,6 +245,13 @@ pub struct Swarm {
     pub end_reason: Option<String>,
     /// `running`, `lost` or `exited`.
     pub postman: String,
+    /// Who started it: an agent by its name in corral, or [`USER`].
+    #[serde(deserialize_with = "swarm_build::soft")]
+    pub opened_by: String,
+    /// What became of telling them that it is over; none before that, nor with a ranch that does
+    /// not say (before R101).
+    #[serde(deserialize_with = "swarm_build::soft")]
+    pub notice: Option<Notice>,
     /// In Unix seconds.
     pub started_at: f64,
     pub ended_at: Option<f64>,

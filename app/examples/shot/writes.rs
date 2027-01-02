@@ -32,6 +32,15 @@ pub enum Stage {
     Question,
     Finishing,
     Done,
+    /// As `Done`, and who opened it is told twenty seconds later (P5-286); has ended since; or is the
+    /// user.
+    Telling,
+    Untold,
+    Yours,
+    /// As `Done`, closed.
+    Closed,
+    /// Done but for one part.
+    Missing,
     Expired,
     Stopped,
     Gone,
@@ -178,7 +187,9 @@ fn far(stage: Stage) -> (&'static str, f64, &'static str) {
         Stage::Broken => ("building", 33.0, "ceckk"),
         Stage::Question => ("building", 38.0, "ckcck"),
         Stage::Finishing => ("finishing", 44.0, "ccccc"),
-        Stage::Done => ("ended", 47.0, "ccccc"),
+        Stage::Done | Stage::Telling | Stage::Untold | Stage::Yours => ("ended", 47.0, "ccccc"),
+        Stage::Closed => ("closed", 47.0, "ccccc"),
+        Stage::Missing => ("ended", 47.0, "ccccx"),
         Stage::Expired => ("ended", 60.0, "cxdcx"),
         Stage::Stopped => ("ended", 24.0, "cxcxx"),
         Stage::Gone => ("closed", 60.0, "cxdcx"),
@@ -442,6 +453,20 @@ fn said(stage: Stage) -> Vec<(&'static str, f64, &'static str)> {
     said
 }
 
+/// Whether its lead handed in what came of it.
+fn finished(stage: Stage) -> bool {
+    matches!(
+        stage,
+        Stage::Done
+            | Stage::Telling
+            | Stage::Untold
+            | Stage::Yours
+            | Stage::Closed
+            | Stage::Missing
+            | Stage::Old
+    )
+}
+
 /// The swarm at `stage`, without its messages.
 fn swarm(stage: Stage, cwd: &Path, now: f64) -> Value {
     let (phase, minutes, at) = far(stage);
@@ -536,7 +561,7 @@ fn swarm(stage: Stage, cwd: &Path, now: f64) -> Value {
         _ => 4,
     };
     let reason = match stage {
-        Stage::Done | Stage::Old => Some("done"),
+        _ if finished(stage) => Some("done"),
         Stage::Expired | Stage::Gone => Some("timeout"),
         Stage::Stopped => Some("stopped"),
         _ => None,
@@ -548,7 +573,8 @@ fn swarm(stage: Stage, cwd: &Path, now: f64) -> Value {
         _ => json!([]),
     };
     let changed: &[&str] = match stage {
-        Stage::Done => &["docs/DESIGN.md"],
+        Stage::Old => &[],
+        _ if finished(stage) => &["docs/DESIGN.md"],
         _ => &[],
     };
     let postman = match stage {
@@ -562,7 +588,18 @@ fn swarm(stage: Stage, cwd: &Path, now: f64) -> Value {
         "elapsed": minutes * 60.0, "minutes": 60, "turns": null, "agents": most,
         "agents_now": if planned { 0 } else { here }, "ask": ask, "parts": parts,
         "members": members, "repo_changes": changed, "questions": questions, "draft": null,
-        "conclusion": (matches!(stage, Stage::Done | Stage::Old)).then_some(DONE)});
+        "conclusion": finished(stage).then_some(DONE)});
+    let told = |state: &str, at: Option<f64>| json!({"state": state, "at": at});
+    let (by, notice) = match stage {
+        _ if live => ("paddock/main", Value::Null),
+        Stage::Old => ("paddock/main", Value::Null),
+        Stage::Telling => ("paddock/main", told("waiting", None)),
+        Stage::Untold => ("paddock/night", told("gone", Some(now))),
+        Stage::Yours => ("用户", told("none", None)),
+        _ => ("paddock/main", told("sent", Some(now))),
+    };
+    let mut swarm = swarm;
+    (swarm["opened_by"], swarm["notice"]) = (json!(by), notice);
     match stage {
         Stage::Busy => busy(swarm, now),
         Stage::PlanTen => plan_ten(busy(swarm, now)),
@@ -603,7 +640,14 @@ pub fn write(stage: Stage, dir: &Path, cwd: &Path, now: f64) -> Result<()> {
         ("checking", Stage::Checking),
         ("left", Stage::Left),
         ("stopped", Stage::Stopped),
-        ("gone", Stage::Gone),
+        ("told", Stage::Done),
+        (
+            "gone",
+            match finished(stage) {
+                true => Stage::Closed,
+                false => Stage::Gone,
+            },
+        ),
     ] {
         write_stage(next, &writes.join(name), cwd, now)?;
     }
@@ -611,6 +655,9 @@ pub fn write(stage: Stage, dir: &Path, cwd: &Path, now: f64) -> Result<()> {
         Stage::Limit => ("more", "checking"),
         _ => ("writing", "reading"),
     };
+    if stage == Stage::Telling {
+        fs::write(writes.join("telling"), "")?;
+    }
     fs::write(writes.join("yes"), yes)?;
     fs::write(writes.join("no"), no)?;
     fs::write(dir.join("open"), "")?;
@@ -678,6 +725,13 @@ if [ -d "$writes" ]; then
         if [ -f "$writes/since" ] && [ $(($(/bin/date +%s) - $(/bin/cat "$writes/since"))) -ge 4 ]; then
             /bin/rm "$writes/since"
             turn again
+        fi
+        if [ -f "$writes/telling" ]; then
+            [ -s "$writes/telling" ] || /bin/date +%s > "$writes/telling"
+            if [ $(($(/bin/date +%s) - $(/bin/cat "$writes/telling"))) -ge 20 ]; then
+                /bin/rm "$writes/telling"
+                turn told
+            fi
         fi ;;
     approve) turn "$(/bin/cat "$writes/yes")"; ok ;;
     reject)

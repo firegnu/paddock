@@ -1264,9 +1264,6 @@ impl SwarmView {
     /// Stop while it goes on; asked about once more in its place.
     fn act(&self, swarm: &Swarm, look: &Look, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let (ui, ink) = (&look.ui, look.ink);
-        if swarm.builds() && !swarm.live() {
-            return self.act_over(swarm, look, cx);
-        }
         // The leads' meeting alone cannot be stopped.
         if !swarm.live() || swarm.part() == Some(swarm_groups::TOP) {
             return Vec::new();
@@ -1313,8 +1310,8 @@ impl SwarmView {
     /// `Send to…` with something to send.
     fn bar(&self, swarm: &Swarm, look: &Look, cx: &mut Context<Self>) -> Option<Div> {
         let (ui, ink) = (&look.ui, look.ink);
-        // A part is closed and sent with the whole of it; one that wrote is closed over its report.
-        if swarm.live() || swarm.part().is_some() || swarm.builds() {
+        // A part is closed and sent with the whole of it.
+        if swarm.live() || swarm.part().is_some() {
             return None;
         }
         let place = self.bar.clone();
@@ -1343,7 +1340,11 @@ impl SwarmView {
             let words = words().debug_selector(|| "swarm-ending".into());
             row.child(words.text_color(ink.dim).child("Closing…"))
         } else if self.asking == Some(Ending::Close) && !closed {
-            let asked = self.asked(Ending::Close, ("Close them", "Cancel"), look, cx);
+            let yes = match swarm.builds() {
+                true => "Close it",
+                false => "Close them",
+            };
+            let asked = self.asked(Ending::Close, (yes, "Cancel"), look, cx);
             row.child(words().child(swarm.closes()))
                 .child(buttons().children(asked))
         } else {
@@ -1382,12 +1383,14 @@ impl SwarmView {
                     cx.listener(|this, _: &ClickEvent, _, cx| this.ask(Some(Ending::Close), cx)),
                 )
             });
-            let send = swarm.paper().map(|_| {
-                let words = match swarm.concluded() {
+            let builds = swarm.builds();
+            let send = (builds || swarm.paper().is_some()).then(|| {
+                let words = match builds || swarm.concluded() {
                     true => "Send to…",
                     false => "Send draft to…",
                 };
-                let send = match sent {
+                // One that wrote is sent by ranch itself, unless that came to nothing.
+                let send = match sent || builds && !swarm.untold() {
                     true => button("swarm-send-to", words, ui, ink),
                     false => chief("swarm-send-to", words, ui, ink),
                 };
@@ -1401,6 +1404,8 @@ impl SwarmView {
                 .flex_shrink_0()
                 .px(ui.px(SIDE))
                 .pb(ui.px(BAR_UNDER))
+                // Its rows scroll right down to here.
+                .when(swarm.builds(), |bar| bar.pt(ui.px(8.0)))
                 .child(row),
         )
     }
@@ -1533,20 +1538,8 @@ impl SwarmView {
                 .text_color(ink.red)
                 .child(why.clone())
         });
-        // Closing one that wrote fails here too: it has no bar that says so.
-        let unclosed = self.facts.unclosed.as_ref();
-        let unclosed = unclosed.filter(|_| swarm.builds() && !swarm.closed());
-        let unended = unended.or_else(|| {
-            let why = div()
-                .debug_selector(|| "swarm-unended".into())
-                .pt(ui.px(6.0))
-                .text_size(ui.px(SMALL))
-                .line_height(ui.px(18.0))
-                .text_color(ink.red);
-            unclosed.map(|unclosed| why.child(unclosed.clone()))
-        });
         // What Stop asks has the row to itself.
-        let asking = self.asking == Some(Ending::Stop) || swarm.builds() && self.asking.is_some();
+        let asking = self.asking == Some(Ending::Stop);
         let switch = (!asking).then(|| self.switch(swarm, look, cx));
         let titled = !swarm.builds() || swarm.live();
         // A split one has no board of its own: first its groups' latest, then the leads'.
@@ -2260,7 +2253,7 @@ impl Render for SwarmView {
                 .child(div().absolute().top_0().left_0().right_0().child(head))
         };
         // What it takes from the stage, which is drawn that much smaller.
-        let barless = swarm.live() || swarm.part().is_some() || swarm.builds();
+        let barless = swarm.live() || swarm.part().is_some();
         let barred = |wide: f32| match (barless, wide < BAR_ROW) {
             (true, _) => 0.0,
             (_, false) => BAR_ROWS.0,
