@@ -86,3 +86,33 @@
 - 不按名字批量杀进程（`pkill -f paddock` 这类）；停自己起的进程用记下的 PID。不碰 `corral ls` 里现有的 agent，不碰用户正在跑的 paddock，不抢前台。
 - 不合并到 main，不推送，只在自己的分支上提交。图不进仓库。
 - 碰到要拿主意的事，停下来，在回复里写清问题、可选办法和你的建议，结束这一轮，等主控回复。不在自己窗口里问用户。
+
+## 完成记录
+
+### 做了什么
+- 7 条都做了。新增 `app/src/task_plan.rs`（读写「拆法」那一节）和 `app/src/task_plan_view.rs`（Swarm 标签）；弹框和卡片在 `kanban_view.rs`，查拆法在 `swarm.rs`，`build_max` 在 `swarm_roster.rs`。
+- `CLAUDE.md` 的 `执行：` 一条加了第四种写法，`docs/DESIGN.md` §13 加一条，§3 和两处相关说明跟着改。
+- `shot` 多了 `--swarm plan` 和 `--swarm plan-old`。
+
+### 验证了什么
+- `cargo test --all-targets` 全过，`cargo clippy --all-targets -- -D warnings`、`cargo fmt --check`、`git diff --check` 都干净。现有测试一个没改。
+- 新测试 7 个，都用假 `ranch`：`task_plan.rs` 3 个（读写不变、读不懂和不认识的字段、删中间一份改号），`window_swarm.rs` 4 个从弹框走到文件（不改就存一字不差、改一处、改成 Agent；读不懂和不认识的字段；撞文件存不了、点一下能存；旧版 ranch）。弹框的 4 个是和实现一起写的，没有先单独跑出失败；其中一个查出真毛病：拆法读不懂时换走再换回 Swarm，Esc 关不掉弹框，已修。
+- 用 `shot --do` 走过：点卡片那一行打开；把第 2 份从 codex 换成 claude；撞文件时 Save 是灰的，点 `Let 3 wait for 2` 后能存；加第 4 份、写标题、加文件；⌘↩ 存，卡片变成 4 agents、多一个提交，再打开内容都在。还走了等谁、选模型、展开 Details、开工后点 `Open the swarm`、旧版 ranch 下点灰掉的 Swarm（选不了）、1000×640 小窗口（各份自己滚动）。走查时改了两处：撞文件的提示会闪一下；组长那行的 `Default model` 被截断。
+
+### 图（不进仓库）
+- 改前：`/private/tmp/claude-501/s/801827219791/scratchpad/before/` 的 `board.png`、`dialog.png`、`dialog-light.png`。
+- 改后：`/private/tmp/claude-501/s/801827219791/scratchpad/after/` 的 `split.png`（刚拆好）、`clash.png`（撞文件）、`started.png`（开工以后）、`card.png`（卡片）、`old.png` 和 `old-plain.png`（旧版 ranch）、`light-split.png` 和 `light-card.png`（浅色）。
+- 在系统临时目录里，重启会没，要看请先拷走。
+
+### 拿主意的地方
+- 弹框宽从 640 变 720，不选 Swarm 的 Git 任务也一样：四个选项 640 放不下，样稿也是 720。
+- 最上面只写为什么这样拆，不写样稿里的“谁拆的”：文件里没有这一项。
+- 开工后卡片上没有 `Swarm · 3 agents` 这一行（任务只要求没开工的有），所以在悬停按钮里加了 `See how it’s split`，不然没有地方能打开只读的弹框。
+- 开工以后整个弹框都只能看，不只是拆法。
+- ranch 一时跑不起来时，没存的原因写在弹框里，可以再点 Save。
+- `执行：` 写错时的提示还是“isn't 主控 or 派出”，没提 swarm：现有测试定死了这句话，没动。要改请主控定。
+
+### 没做的事
+- 写的时候怎么看留给 P5-274b。现在 `Open the swarm` 打开的还是圆桌页面；真的分工场 `show` 里 `turns` 可能是 `null`，现在的读法会读不出来，要在 274b 里改。卡片上分工场也还写着 `Discussing`。
+- 没用真 `ranch` 从弹框里存过，也没开真的分工场；动手前用装着的 ranch 对过 `--check` 的格式。
+- 留给用户试：中文输入法打标题和文件名（回车选字不应当成确认）、真的 ranch 下的模型列表和检查快不快。

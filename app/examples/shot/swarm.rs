@@ -56,6 +56,10 @@ pub enum Scene {
     /// `Stuck` on a task of the board's, its table not open, with one on each of three others: going
     /// on, closed with a conclusion and closed without (P5-266).
     Tasks,
+    /// Tasks several write together (P5-274): P1-1 begun, its swarm going on, P1-3 split, P1-4 split
+    /// so that two parts clash; and the same with a ranch that knows nothing of it.
+    Plan,
+    PlanOld,
     /// `Talk` among several of a kind, with models chosen for some, one of them misspelt (P5-275).
     Models,
     /// `Talk` with this many at the table beside the leader.
@@ -93,6 +97,8 @@ impl Scene {
             "past" => Scene::Past,
             "past-only" => Scene::PastOnly,
             "tasks" => Scene::Tasks,
+            "plan" => Scene::Plan,
+            "plan-old" => Scene::PlanOld,
             "groups-opening" => Scene::Groups(groups::Stage::Opening, 15),
             "groups-untold" => Scene::Groups(groups::Stage::Untold, 15),
             "groups" => Scene::Groups(groups::Stage::Talk, 15),
@@ -136,9 +142,47 @@ impl Scene {
                 | Scene::Past
                 | Scene::PastOnly
                 | Scene::Tasks
+                | Scene::Plan
+                | Scene::PlanOld
                 | Scene::Groups(groups::Stage::Untold, _)
         )
     }
+}
+
+/// Its tasks of [`Scene::Plan`], as they are in the mockup: id, and the sentence and the parts.
+const PLANS: [(&str, &str, &str); 3] = [
+    ("P1-1", WHY, SPLIT),
+    ("P1-3", WHY, SPLIT),
+    ("P1-4", "", CLASH),
+];
+const WHY: &str = "存网页和切换各归一家，互不碰对方的文件；说明等两边定了再写。";
+const SPLIT: &str = r#"{"minutes": 60, "leader": {"model": "opus[1m]", "effort": "high"}, "parts": [
+  {"title": "每个 agent 各存各的网页", "detail": "给切换入口提供按 agent 查找的方法，不改现有的存盘格式。",
+   "kind": "claude", "model": "opus[1m]", "effort": "high", "files": ["app/src/browser.rs", "app/src/browser_store.rs"]},
+  {"title": "切换 agent 时换过去", "kind": "codex", "effort": "high",
+   "files": ["app/src/browser_view.rs", "app/src/sidebar.rs"]},
+  {"title": "补说明和样例", "kind": "agy", "files": ["docs/browser.md"], "after": [1, 2]}
+]}"#;
+const CLASH: &str = r#"{"minutes": 60, "parts": [
+  {"title": "每个 agent 各存各的网页", "kind": "claude", "files": ["app/src/browser.rs"]},
+  {"title": "切换 agent 时换过去", "kind": "codex", "effort": "high",
+   "files": ["app/src/browser_view.rs", "app/src/sidebar.rs"]},
+  {"title": "地址栏写明是谁的网页", "kind": "codex", "files": ["app/src/browser_view.rs"]}
+]}"#;
+
+/// What the task `id` has in its head and after its body, when several are to write it.
+pub fn plan(scene: Option<Scene>, id: &str) -> Option<(&'static str, String)> {
+    let split = matches!(scene, Some(Scene::Plan | Scene::PlanOld));
+    let (_, why, parts) = PLANS.into_iter().find(|(task, ..)| split && *task == id)?;
+    let why = if why.is_empty() {
+        String::new()
+    } else {
+        format!("{why}\n\n")
+    };
+    Some((
+        "执行：swarm\n",
+        format!("\n## 拆法\n{why}```json\n{parts}\n```\n"),
+    ))
 }
 
 /// Who said it, how many seconds in, and what.
@@ -360,7 +404,12 @@ fn swarm(scene: Scene, cwd: &Path) -> (Value, usize) {
     }
     let four = ["claude", "codex", "agy", "canter"];
     let (phase, said, thinking, elapsed): (&str, usize, &[&str], f64) = match scene {
-        Scene::New | Scene::Old | Scene::Refused | Scene::Opening => ("first_round", 0, &four, 6.0),
+        Scene::New
+        | Scene::Old
+        | Scene::Refused
+        | Scene::Opening
+        | Scene::Plan
+        | Scene::PlanOld => ("first_round", 0, &four, 6.0),
         Scene::First => ("first_round", 2, &["agy", "canter"], 66.0),
         Scene::Starting => ("first_round", 0, &["claude", "agy", "canter"], 80.0),
         Scene::Talk | Scene::Models | Scene::Many(_) | Scene::Unread => {
@@ -379,7 +428,10 @@ fn swarm(scene: Scene, cwd: &Path) -> (Value, usize) {
         _ => unreachable!(),
     };
     let mut ids: Vec<String> = four.map(str::to_owned).to_vec();
-    if matches!(scene, Scene::New | Scene::Old | Scene::Refused) {
+    if matches!(
+        scene,
+        Scene::New | Scene::Old | Scene::Refused | Scene::Plan | Scene::PlanOld
+    ) {
         ids.truncate(3);
     }
     if scene == Scene::Models {
@@ -660,11 +712,11 @@ const ON_TASKS: [On; 3] = [
     ),
 ];
 
-/// Writes [`ON_TASKS`] into `home/swarm` as [`write_past`] does its own.
-fn write_on_tasks(home: &Path, cwd: &Path, now: f64) -> Result<()> {
+/// Writes `on` into `home/swarm` as [`write_past`] does its own; `mode` is what ranch calls it.
+fn write_on_tasks(on: &[On], mode: Option<&str>, home: &Path, cwd: &Path, now: f64) -> Result<()> {
     let dir = home.join("swarm");
     let mut lines = Vec::new();
-    for (id, task, scene, phase, reason, started, ended) in ON_TASKS {
+    for &(id, task, scene, phase, reason, started, ended) in on {
         let (mut swarm, said) = swarm(scene, cwd);
         let (started, ended) = (now - started, ended.map(|ago| now - ago));
         for (key, value) in [
@@ -686,7 +738,7 @@ fn write_on_tasks(home: &Path, cwd: &Path, now: f64) -> Result<()> {
             json!({"id": id, "topic": TOPIC, "cwd": cwd, "task": task, "phase": phase,
                 "end_reason": reason, "postman": swarm["postman"], "started_at": started,
                 "ended_at": ended, "members": ["claude", "codex", "agy", "canter", LEAD],
-                "has_conclusion": done})
+                "has_conclusion": done, "mode": mode})
             .to_string(),
         );
         let own = dir.join(id);
@@ -852,13 +904,19 @@ pub fn write(scene: Scene, home: &Path, cwd: &Path, now: f64) -> Result<()> {
         fs::write(dir.join("ls-open"), line.to_string())?;
         write_past(home, cwd, now)?;
     }
+    if matches!(scene, Scene::Plan | Scene::PlanOld) {
+        write_on_tasks(&ON_TASKS[..1], Some("build"), home, cwd, now)?;
+    }
+    if scene == Scene::PlanOld {
+        fs::write(dir.join("no-build"), "")?;
+    }
     if scene == Scene::Tasks {
         let line = json!({"id": ID, "topic": TOPIC, "cwd": cwd, "task": "P1-2",
             "phase": "discussing", "end_reason": null, "postman": "running",
             "started_at": now - elapsed, "ended_at": null,
             "members": ["claude", "codex", "agy", "canter", LEAD], "has_conclusion": false});
         fs::write(dir.join("ls-open"), line.to_string())?;
-        write_on_tasks(home, cwd, now)?;
+        write_on_tasks(&ON_TASKS, None, home, cwd, now)?;
     }
     if scene.there()
         || matches!(
@@ -916,7 +974,7 @@ if [ "$1" != swarm ]; then
     exit 1
 fi
 shift
-case "$1" in ls|show|kinds|plan) ;; *) printf '%s\0' "$(($# + 1))" swarm "$@" >> "$HOME/ranch-calls" ;; esac
+case "$1" in ls|show|kinds|plan|build) ;; *) printf '%s\0' "$(($# + 1))" swarm "$@" >> "$HOME/ranch-calls" ;; esac
 show() {
     [ -d "$dir/$2" ] && dir="$dir/$2"
     /bin/cat "$dir/head"
@@ -936,7 +994,9 @@ kinds)
         exit 2
     fi
     all='"off","minimal","low","medium","high","xhigh","max"'
-    printf '{"ok":true,"min":2,"max":10,"grouped_max":30,"advisor":true,"kinds":[%s,%s,%s,%s,%s,%s]}\n' \
+    most='"build_max":10,'
+    [ -f "$dir/no-build" ] && most=
+    printf '{"ok":true,'"$most"'"min":2,"max":10,"grouped_max":30,"advisor":true,"kinds":[%s,%s,%s,%s,%s,%s]}\n' \
         '{"kind":"claude","efforts":["low","medium","high","xhigh","max"],"model_list":false}' \
         '{"kind":"codex","efforts":["low","medium","high","xhigh","max","ultra","persistent"],"model_list":false}' \
         '{"kind":"agy","efforts":null,"model_list":true}' \
@@ -952,6 +1012,27 @@ models)
         echo '{"ok":false,"error":"failed","message":"omp 没有登录，先运行 omp login"}'
         exit 1 ;;
     esac ;;
+build)
+    # Two parts with a file in common, neither waiting for the other, are all it looks for.
+    /usr/bin/awk -v RS='"title"' '
+        function list(key,  at, rest) {
+            at = index($0, "\"" key "\": [")
+            if (!at) return ""
+            rest = substr($0, at + length(key) + 5)
+            return substr(rest, 1, index(rest, "]") - 1)
+        }
+        NR > 1 { files[NR - 1] = list("files"); after[NR - 1] = "," list("after") ","; gsub(/[ \n]/, "", after[NR - 1]) }
+        END {
+            for (b = 2; b < NR; b++) for (a = 1; a < b; a++) {
+                if (index(after[b], "," a ",") || index(after[a], "," b ",")) continue
+                n = split(files[a], own, /, */)
+                for (i = 1; i <= n; i++) if (index(files[b], own[i])) {
+                    printf "{\"ok\":false,\"error\":\"usage\",\"message\":\"%s 和 %s 都要改 %s\",\"clash\":{\"parts\":[%s,%s],\"files\":[%s]}}\n", a, b, substr(own[i], 2, length(own[i]) - 2), a, b, own[i]
+                    exit 2
+                }
+            }
+            printf "{\"ok\":true,\"parts\":%s,\"agents\":%s}\n", NR - 1, NR
+        }' ;;
 ls)
     if [ -f "$dir/refused" ]; then
         echo '{"ok":false,"error":"io","message":"读不到往期的记录：~/.local/state/ranch/swarm 打不开（Permission denied）。先看看这个目录归谁，再试一次"}'

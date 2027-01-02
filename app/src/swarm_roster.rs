@@ -140,6 +140,9 @@ pub struct Kinds {
     pub max: usize,
     #[serde(default)]
     pub grouped_max: Option<usize>,
+    /// The most that can write a task together; none with a ranch that cannot run that yet (P5-274).
+    #[serde(default)]
+    pub build_max: Option<usize>,
     /// Whether the head lead can ask a controller, named with `--advisor` (P5-279b).
     #[serde(default)]
     pub advisor: bool,
@@ -242,6 +245,18 @@ impl Offer {
     /// Whether ranch is to be told whom the head lead of so many can ask.
     pub fn takes_advisor(&self, count: usize) -> bool {
         self.splits(count) && matches!(&self.kinds, Some(Ok(kinds)) if kinds.advisor)
+    }
+
+    /// How many at most can write a task together: 0 with a ranch that cannot run that, and none
+    /// until ranch answered.
+    pub fn builds(&self) -> Option<usize> {
+        let said = self.kinds.as_ref()?;
+        Some(
+            said.as_ref()
+                .ok()
+                .and_then(|kinds| kinds.build_max)
+                .unwrap_or(0),
+        )
     }
 
     /// The kinds of which another line can be added to `rows`: with an older ranch, those not in

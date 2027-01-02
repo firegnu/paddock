@@ -268,6 +268,8 @@ pub struct Swarm {
     pub questions: Option<Vec<Question>>,
     /// What holds the meeting up: `question`, or the group sent back to it, `g2`.
     pub waiting_for: Option<String>,
+    /// As in [`Listed`].
+    pub mode: Option<String>,
     /// How many of a split one's agents corral lists, as the window counted them.
     #[serde(skip)]
     pub listed: usize,
@@ -866,6 +868,7 @@ impl Swarm {
             has_conclusion: self.concluded(),
             round: self.round,
             round_started_at: self.round_started_at,
+            mode: self.mode.clone(),
             ..Listed::default()
         }
         .talk()?;
@@ -898,6 +901,8 @@ pub struct Talk {
     pub live: bool,
     /// What its time is counted from: when its round was started, or ended once it has.
     pub since: f64,
+    /// Those on it write it together, rather than discuss it (P5-274).
+    pub build: bool,
 }
 
 /// `ls`' line for a swarm, as far as paddock goes by it.
@@ -924,6 +929,8 @@ pub struct Listed {
     /// As in [`Swarm`].
     pub round: Option<usize>,
     pub round_started_at: Option<f64>,
+    /// `build` for one that writes a task together (P5-274); none for a discussion.
+    pub mode: Option<String>,
 }
 
 impl Listed {
@@ -995,6 +1002,7 @@ impl Listed {
             tone,
             live,
             since: ended.or(self.round_started_at).unwrap_or(self.started_at),
+            build: self.mode.as_deref() == Some("build"),
         })
     }
 
@@ -1204,6 +1212,15 @@ pub struct Refusal {
     pub exit: Option<i32>,
     /// `close`: the agents, by their names in corral, that could not be ended.
     pub failed: Vec<String>,
+    /// `build --check`: two parts that change the same files with neither waiting for the other.
+    pub clash: Option<Clash>,
+}
+
+/// The numbers of two parts, from 1, and the files both would change.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct Clash {
+    pub parts: (usize, usize),
+    pub files: Vec<String>,
 }
 
 impl Refusal {
@@ -1242,14 +1259,30 @@ pub(crate) fn call<T: DeserializeOwned>(
     timeout: Duration,
     cancel: &AtomicBool,
 ) -> Result<T, Refusal> {
+    call_with(program, args, Vec::new(), timeout, cancel)
+}
+
+/// As [`call`], with `input` for ranch to read.
+fn call_with<T: DeserializeOwned>(
+    program: &str,
+    args: &[&str],
+    input: Vec<u8>,
+    timeout: Duration,
+    cancel: &AtomicBool,
+) -> Result<T, Refusal> {
     let all: Vec<&str> = [&["swarm"], args].concat();
     // Started from an agent, paddock has its name; what the person says here is the person's.
     let theirs = ["CORRAL_NAME", "CORRAL_INSTANCE"].map(OsString::from);
-    let output = crate::command::run_without_env(program, &all, None, &theirs, timeout, cancel)
-        .map_err(|error| Refusal {
-            message: format!("ranch did not run: {error:#}"),
-            ..Refusal::default()
-        })?;
+    let output = match input.is_empty() {
+        true => crate::command::run_without_env(program, &all, None, &theirs, timeout, cancel),
+        false => {
+            crate::command::run_with_input(program, &all, None, &theirs, input, timeout, cancel)
+        }
+    };
+    let output = output.map_err(|error| Refusal {
+        message: format!("ranch did not run: {error:#}"),
+        ..Refusal::default()
+    })?;
     let exit = output.status.code();
     let unreadable = |why: String| Refusal {
         message: match why.trim() {
@@ -1279,7 +1312,15 @@ pub(crate) fn call<T: DeserializeOwned>(
             .flatten()
             .filter_map(|agent| agent.as_str().map(str::to_owned))
             .collect(),
+        clash: (value.get("clash").cloned()).and_then(|clash| serde_json::from_value(clash).ok()),
     })
+}
+
+/// Asks ranch whether it would take `plan`, how a task is split among those who write it together
+/// (P5-274, ranch R92): nothing is opened.
+pub fn check_build(program: &str, plan: &str, cancel: &AtomicBool) -> Result<(), Refusal> {
+    let input = plan.as_bytes().to_vec();
+    call_with(program, &["build", "--check", "-"], input, TIMEOUT, cancel).map(|_: Value| ())
 }
 
 /// Every swarm there is, those closed too, the newest first.
