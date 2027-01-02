@@ -1,0 +1,69 @@
+<!doctype html><!-- Kind marks are app/assets/kinds. --><html lang="zh"><meta charset="utf-8"><title>圆桌留言换个样子</title>
+<style>
+*{box-sizing:border-box}:root{color-scheme:dark}
+body{margin:0;background:#15132a;color:#cbc8dc;font:13px/1.5 Geist,-apple-system,"PingFang SC",sans-serif;-webkit-font-smoothing:antialiased}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer;text-align:left}button:focus-visible,.m:focus-visible{outline:2px solid #84a3f7;outline-offset:2px}
+.top{max-width:1180px;margin:0 auto;padding:22px 20px 0}h1{font-size:20px;margin:0 0 4px;color:#f4eee5}.top p{margin:0 0 14px;font-size:14px;max-width:900px}
+.sw{display:flex;gap:6px;align-items:center;margin-bottom:10px}.sw button{padding:5px 12px;border-radius:8px;background:#232040;color:#aaa7c0}.sw button.on{background:#39365a;color:#f4eee5}
+.wrap{--page:#2c2a3e;--up:#38364e;--line:#ffffff17;--bright:#f4eee5;--dim:#aaa7c0;--faint:#8b88a4;--acc:#84a3f7;--ok:#8dddb5;--codex:#84a3f7;--claude:#f87271;--you:#f4eee5;--lead:#84a3f7;max-width:1180px;margin:0 auto;padding:0 20px 40px}
+.wrap.new{--lead:#c8aefb}
+.card{background:var(--page);border:1px solid var(--line);border-radius:12px}
+.tl{position:relative;padding:28px 0 8px;margin-bottom:22px}.lane{position:relative;height:44px;display:flex;align-items:center}.who{width:126px;padding-left:14px;display:flex;gap:8px;align-items:center;color:var(--bright);font-weight:550}
+.tk{position:relative;flex:1;height:100%;margin-right:16px}.tk:before{content:"";position:absolute;inset:50% 0 auto;border-top:1px dashed var(--line)}
+.bar{position:absolute;top:10px;height:24px;border-radius:6px;padding:0 8px;line-height:24px;font-size:12px;color:var(--bright);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bar.done{background:#4b5f63}.bar.on{background:#5a68a5}.bar.chk{top:14px;height:15px;line-height:15px;padding:0;text-align:center;background:color-mix(in srgb,var(--lead) 62%,var(--page));color:#1e1c34;font-weight:650;border-radius:4px;font-size:10.5px}
+.ax{position:absolute;top:7px;transform:translateX(-50%);font-size:11px;color:var(--faint)}.gl{position:absolute;top:26px;bottom:36px;width:1px;background:var(--line)}
+svg.ar{position:absolute;inset:0;width:100%;height:100%;overflow:visible;pointer-events:none}.ar g{pointer-events:auto;cursor:pointer;opacity:.8}.ar.has g{opacity:.18}.ar.has g.hi{opacity:1}
+.lg{display:flex;gap:16px;padding:6px 14px 0;font-size:11.5px;color:var(--dim)}.lg i{display:inline-block;width:16px;height:8px;border-radius:3px;margin-right:6px}
+.cols{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px}.col h2{font-size:15px;color:var(--bright);margin:0 0 2px}.col>p{margin:0 0 10px;min-height:42px;color:var(--dim)}
+.bd{padding:10px 12px 14px}
+.ev{display:flex;gap:8px;color:var(--dim);font-size:12px;padding:5px 8px}.ev time{color:var(--faint);width:34px;flex:none}.ev .ck{color:var(--ok)}
+img.ic{display:block;border-radius:22%}.you{display:grid;place-items:center;border-radius:50%;background:#f4eee5;color:#1e1c34;font-weight:700}
+.m{cursor:pointer;overflow-wrap:anywhere}.m time{color:var(--faint);font-size:11.5px;font-weight:400;margin-left:auto;white-space:nowrap}.hd{display:flex;align-items:center;gap:6px;color:var(--bright);font-weight:600;flex-wrap:nowrap}.hd .to{color:var(--dim);font-weight:500}
+.tx{margin:3px 0 0;line-height:1.6;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:4;overflow:hidden}.op .tx{display:block}.at{color:var(--acc);font-weight:600}.mo{color:var(--acc);font-size:12px;margin-top:2px}
+/* 甲 */
+.a .m{display:grid;grid-template-columns:28px minmax(0,1fr);gap:10px;padding:9px 8px;border-radius:10px;margin:2px 0}.a .m:hover{background:#ffffff08}.a .m.hi{background:color-mix(in srgb,var(--c) 17%,var(--page))}.a .ev{padding-left:46px}
+/* 乙 */
+.b .m{display:grid;grid-template-columns:22px minmax(0,1fr);gap:8px;margin:12px 0}.b .bub{background:var(--up);border-radius:4px 14px 14px 14px;padding:8px 12px;margin-top:4px}.b .tx{margin:0}.b .m:hover .bub{background:#413f59}.b .m.hi .bub{background:color-mix(in srgb,var(--c) 30%,var(--page))}
+.b .m.me{display:block;margin-left:60px}.b .me .hd{justify-content:flex-end}.b .me .hd time{margin-left:0;order:-1}.b .me .bub{border-radius:14px 4px 14px 14px;background:#4b568c;color:#f4eee5}.b .me:hover .bub{background:#54609a}.b .m.me.hi .bub{background:#6272b8}
+.b .ev{justify-content:center}.b .ev time{width:auto}
+/* 丙 */
+.c .m{padding:12px 8px;border-top:1px solid var(--line)}.c .m.hi{background:color-mix(in srgb,var(--c) 15%,var(--page));border-radius:10px;border-color:transparent}.c .m:hover:not(.hi){background:#ffffff08}.c .hd{font-size:12.5px}.c .tag{display:flex;gap:5px;align-items:center}
+.pick{color:#1e1c34;background:#8dddb5;border-radius:99px;padding:1px 9px;font-size:12px;font-weight:650;margin-left:6px;vertical-align:2px}
+@media(max-width:980px){.cols{grid-template-columns:1fr}}
+</style>
+<div class="top"><h1>留言换个样子：不要左边那条线</h1><p>用的是打砖块那一场的真留言，颜色照你现在的主题。点任意一条留言或箭头，看两边一起亮起来的样子。</p>
+<div class="sw"><span>组长的颜色</span><button data-c="">现在：和 codex 一样蓝</button><button data-c="new">改成紫色</button></div></div>
+<div class="wrap new" id="w"></div>
+<script>
+const P=[['codex','1 规则：反弹、关卡、命和分数',0,325,1],['codex','2 规则：四种道具',326,519,1],['claude','3 页面骨架、声音和本地存储',0,170,1],['claude','4 画面、操作和接通规则',326,620,0],['claude-2','6 多做两关',521,620,0]],
+CH=[[163,172,''],[310,325,'1'],[505,519,'2']],L=['组长','用户','codex','claude','claude-2'],
+M=[{n:2,f:'codex',to:['claude','组长'],t:25,k:'19:46',x:'第 1 件接口按约定。砖块与挡板 x,y 是左上角，球为圆心。break/hit 事件 x,y 取砖中心，paddle/wall 取碰撞时的球心，clear/won 取最后一块砖中心，lose/over 取最后一球位置。hard 首击 hits 变 1，solid 用 Infinity。EFFECT_SECONDS 暂定 wide 12、slow 8。'},
+{e:1,k:'19:48',x:'Lead took in 3 from claude'},{e:1,k:'19:51',x:'Lead took in 1 from codex'},
+{n:3,f:'codex',to:['claude','组长'],t:342,k:'19:51',x:'第 2 件预计 drops 的 x,y 是左上角，w=24、h=24，catch 的 x,y 是接到时的道具中心。wide 12 秒，挡板 80→120，slow 8 秒降到 70%。'},
+{n:5,f:'用户',to:[],t:493,k:'19:54',x:'再加一个人，多做两关，摆法花一点'},
+{n:8,f:'组长',to:['用户'],t:514,k:'19:54',x:'已加一个人 claude-2，做第 6、7 关，摆法做成看得出的图案。等道具那件收下就开工。最后的走查也改成等新两关一起看。'},
+{e:1,k:'19:54',x:'Lead took in 2 from codex'}];
+let hi=3,col='new';const op=new Set();
+const nm=i=>i=='组长'?'Lead':i=='用户'?'You':i,cv=i=>i=='组长'?'var(--lead)':i=='用户'?'var(--you)':`var(--${i.replace(/-\d/,'')})`;
+const ic=(i,s)=>i=='用户'?`<span class="you" style="width:${s*.82}px;height:${s*.82}px;margin:${s*.09}px;font-size:${s*.42}px">Y</span>`:`<img class="ic" width="${s}" height="${s}" alt="" style="background:${cv(i)};padding:${s*.14}px" src="../../../app/assets/kinds/${i=='组长'?'claude':i.replace(/-\d/,'')}.svg">`;
+const arrow=c=>`<svg width="26" height="10" viewBox="0 0 26 10" aria-label="to" style="color:${c};flex:none"><circle cx="4" cy="5" r="2.8" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M7 5H19" stroke="currentColor" stroke-width="1.6"/><path d="M18 1l7 4-7 4z" fill="currentColor"/></svg>`;
+const to=m=>m.to.map(nm).join(', '),tx=m=>`<div class="tx">${m.to.map(x=>`<span class="at">@${x}</span> `).join('')}${m.x}</div>${m.x.length>100?`<button class="mo" data-o="${m.n}">${op.has(m.n)?'Show less':'Show more'}</button>`:''}`;
+const at=m=>`class="m ${hi==m.n?'hi':''} ${op.has(m.n)?'op':''} ${m.f=='用户'?'me':''}" tabindex="0" data-m="${m.n}" style="--c:${cv(m.f)}"`,tm=m=>`<time>${m.k}</time>`;
+const F={a:m=>`<div ${at(m)}>${ic(m.f,28)}<div><div class="hd">${nm(m.f)}${m.to.length?arrow(cv(m.f))+`<span class="to">${to(m)}</span>`:''}${tm(m)}</div>${tx(m)}</div></div>`,
+b:m=>`<div ${at(m)}>${m.f=='用户'?'':ic(m.f,22)}<div><div class="hd">${nm(m.f)}${m.to.length?`<span class="to">to ${to(m)}</span>`:''}${tm(m)}</div><div class="bub">${tx(m)}</div></div></div>`,
+c:m=>`<div ${at(m)}><div class="hd"><span class="tag">${ic(m.f,15)}${nm(m.f)}</span>${m.to.length?arrow(cv(m.f))+m.to.map(x=>`<span class="tag">${ic(x,15)}${nm(x)}</span>`).join(''):''}${tm(m)}</div>${tx(m)}</div>`};
+const ev=m=>`<div class="ev"><time>${m.k}</time><span class="ck">✓</span>${m.x}</div>`;
+function draw(){const w=document.getElementById('w');w.className='wrap '+col;const X=720,pc=t=>t/X*100;
+const lanes=L.map(i=>`<div class="lane"><div class="who">${ic(i,17)}${nm(i)}</div><div class="tk">${P.filter(p=>p[0]==i).map(p=>`<div class="bar ${p[4]?'done':'on'}" style="left:${pc(p[2])}%;width:calc(${pc(p[3]-p[2])}% - 2px)">${p[1]}</div>`).join('')}${i=='组长'?CH.map(c=>`<div class="bar chk" style="left:${pc(c[0])}%;width:${pc(c[1]-c[0])}%">${c[2]}</div>`).join(''):''}</div></div>`).join('');
+w.innerHTML=`<div class="card tl" id="tl">${lanes}<svg class="ar ${hi?'has':''}" id="ar"></svg><div class="lg"><span><i style="background:#5a68a5"></i>Writing</span><span><i style="background:#4b5f63"></i>Done</span><span><i style="background:color-mix(in srgb,var(--lead) 62%,var(--page))"></i>Lead checking</span></div></div>
+<div class="cols">${[['a','甲　头像在左<span class="pick">用户选了这个</span>','大图标看出是谁，名字后面那支小箭头和时间线上的一模一样。选中时整块淡淡染上他的颜色。'],['b','乙　聊天气泡','像聊天软件：他们在左，你在右。热闹，但每条都有底色，占的地方多一些。'],['c','丙　只有一行抬头','没有底色，靠细横线隔开。最省地方，也最素，扫一眼不容易分清是谁。']].map(([k,h,p])=>`<section class="col"><h2>${h}</h2><p>${p}</p><div class="card bd ${k}">${M.map(m=>m.e?ev(m):F[k](m)).join('')}</div></section>`).join('')}</div>`;
+const tl=document.getElementById('tl'),W=tl.clientWidth-126-16,x=t=>126+t/X*W,y=i=>28+L.indexOf(i)*44+22;
+for(let t=120;t<X;t+=120)tl.insertAdjacentHTML('afterbegin',`<span class="gl" style="left:${x(t)}px"></span><span class="ax" style="left:${x(t)}px">${t/60} min</span>`);
+tl.insertAdjacentHTML('beforeend',`<span style="position:absolute;left:${x(620)}px;top:22px;bottom:36px;width:1.5px;background:var(--acc);opacity:.75"></span>`);
+document.getElementById('ar').innerHTML=M.filter(m=>m.n).map(m=>{const c=cv(m.f),X0=x(m.t),s=hi==m.n?2.6:1.7;const one=b=>{const d=Math.sign(y(b)-y(m.f)),a=y(m.f)+d*13,e=y(b)-d*13;return`<path d="M${X0} ${a+d*4}V${e-d*6}" stroke="${c}" stroke-width="${s}"/><path d="M${X0-4.5} ${e-d*7}h9l-4.5 ${d*7}z" fill="${c}"/><circle cx="${X0}" cy="${a}" r="3.4" fill="#2c2a3e" stroke="${c}" stroke-width="1.7"/><path d="M${X0} ${a}V${e}" stroke="transparent" stroke-width="14"/>`};
+return`<g data-m="${m.n}" class="${hi==m.n?'hi':''}">${m.to.length?m.to.map(one).join(''):`<circle cx="${X0}" cy="${y(m.f)+13}" r="3.4" fill="#2c2a3e" stroke="${c}" stroke-width="1.7"/><circle cx="${X0}" cy="${y(m.f)+13}" r="9" fill="transparent"/>`}</g>`}).join('');
+document.querySelectorAll('[data-c]').forEach(b=>b.classList.toggle('on',b.dataset.c==col))}
+document.addEventListener('click',e=>{const o=e.target.closest('[data-o]'),m=e.target.closest('[data-m]'),c=e.target.closest('[data-c]');if(o){const n=+o.dataset.o;op.has(n)?op.delete(n):op.add(n)}else if(m){const n=+m.dataset.m;hi=hi==n?0:n}else if(c)col=c.dataset.c;else hi=0;draw()});
+document.addEventListener('keydown',e=>{const m=e.target.closest('.m');if(m&&e.key=='Enter'&&e.target==m)m.click()});addEventListener('resize',draw);draw();
+</script></html>
