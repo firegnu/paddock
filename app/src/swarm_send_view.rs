@@ -28,7 +28,8 @@ use std::{cell::Cell, collections::HashMap, path::Path, path::PathBuf, rc::Rc};
 
 /// What goes last without a note, so that nobody sets to work on it.
 pub const WAIT: &str = "Just read it for now. I’ll tell you what to do next.";
-/// The same to who opened one that wrote, whose work goes on (P5-286).
+/// The same of one that wrote, to who opened it or the controller of its repository: the work goes
+/// on (P5-286).
 const REVIEW: &str = "Please review it as usual.";
 /// What goes of one that wrote whose lead did not say what came of it.
 const NO_REPORT: &str = "The lead wrote no report.";
@@ -131,20 +132,10 @@ impl Paper {
         format!("To read {all}, run: ranch swarm show {}", self.id)
     }
 
-    /// All that goes to `to`: the lead, the whole paper as it is, how to read the discussion, and
-    /// [`Self::last`].
-    pub fn message(&self, note: &str, to: &str) -> String {
-        let (lead, more, last) = (self.lead(), self.more(), self.last(note, to));
+    /// All that goes: the lead, the whole paper as it is, how to read the discussion, and `last`.
+    fn message(&self, last: &str) -> String {
+        let (lead, more) = (self.lead(), self.more());
         format!("{lead}\n\n{}\n\n{more}\n\n{last}", self.text)
-    }
-
-    /// What goes last to `to`: `note` as it was typed, unless there is nothing in it.
-    fn last<'a>(&self, note: &'a str, to: &str) -> &'a str {
-        match note.trim().is_empty() {
-            true if self.opened_by(to) => REVIEW,
-            true => WAIT,
-            false => note,
-        }
     }
 
     /// How the paper begins, its headings left out.
@@ -258,6 +249,9 @@ pub struct SendSwarmView {
     list: ScrollHandle,
     /// To whom it is on its way.
     sending: Option<String>,
+    /// To whom it went last, and whether to be reviewed: what is shown of it stays so, whatever is
+    /// found out after.
+    went: Option<(String, bool)>,
     refused: Option<String>,
     done: bool,
     _watching: [Subscription; 2],
@@ -326,6 +320,7 @@ impl SendSwarmView {
             typed: ScrollHandle::new(),
             list: ScrollHandle::new(),
             sending: None,
+            went: None,
             refused: None,
             done: false,
             _watching: [typing, listed],
@@ -398,7 +393,7 @@ impl SendSwarmView {
     pub fn went(&mut self, how: &How, cx: &mut Context<Self>) {
         self.sending = None;
         match how {
-            How::Not(why) => self.refused = Some(why.clone()),
+            How::Not(why) => (self.refused, self.went) = (Some(why.clone()), None),
             How::Taken | How::Unsure => self.done = true,
         }
         cx.notify();
@@ -464,6 +459,43 @@ impl SendSwarmView {
         self.refused.clone().or_else(left)
     }
 
+    /// Whether `to` is asked to review it, without a note: of one that wrote, who opened it and the
+    /// controllers of its repository, as far as they are found.
+    fn reviews(&self, to: &str) -> bool {
+        match &self.went {
+            Some((went, reviews)) if went == to => *reviews,
+            _ => {
+                let own = || self.own.iter().any(|name| name == to);
+                self.paper.opened_by(to) || self.paper.wrote.is_some() && own()
+            }
+        }
+    }
+
+    /// What goes last to `to`, and is shown to: the note as it was typed, unless there is nothing
+    /// in it.
+    fn asks<'a>(&self, to: &str, cx: &'a App) -> &'a str {
+        let note = self.note(cx);
+        match note.trim().is_empty() {
+            true if self.reviews(to) => REVIEW,
+            true => WAIT,
+            false => note,
+        }
+    }
+
+    /// [`Self::asks`] of the one picked, and whether its repository's controllers were found.
+    #[cfg(test)]
+    pub fn shown(&self, cx: &App) -> (String, bool) {
+        let to = self.chosen.as_deref().unwrap_or_default();
+        (self.asks(to, cx).to_owned(), !self.own.is_empty())
+    }
+
+    /// As a click on `to` and one on Send, at once.
+    #[cfg(test)]
+    pub fn send_now(&mut self, to: &str, cx: &mut Context<Self>) {
+        self.choose(to.to_owned(), cx);
+        self.send(cx);
+    }
+
     fn choose(&mut self, name: String, cx: &mut Context<Self>) {
         (self.chosen, self.refused) = (Some(name), None);
         cx.notify();
@@ -490,7 +522,8 @@ impl SendSwarmView {
             return;
         };
         let to = targets[at].0.name.clone();
-        let words = self.paper.message(self.note(cx), &to);
+        let words = self.paper.message(self.asks(&to, cx));
+        self.went = Some((to.clone(), self.reviews(&to)));
         (self.sending, self.refused) = (Some(to.clone()), None);
         cx.emit(SendSwarmEvent::Send { to, words });
         cx.notify();
@@ -632,7 +665,7 @@ impl SendSwarmView {
             .child(line(3).child(self.paper.lead()))
             .child(line(2).text_color(ink.dim).child(self.paper.glimpse()))
             .child(line(2).child(self.paper.more()))
-            .child(line(4).child(self.paper.last(self.note(cx), to).to_owned()))
+            .child(line(4).child(self.asks(to, cx).to_owned()))
     }
 }
 
@@ -699,7 +732,7 @@ impl Render for SendSwarmView {
         });
         let to = picked.map_or("", |at| &targets[at].0.name);
         let hint = match self.note(cx).trim().is_empty() {
-            true if self.paper.opened_by(to) => "With no note, it’s asked to review it.",
+            true if self.reviews(to) => "With no note, it’s asked to review it.",
             true => "With no note, it’s asked to wait for you.",
             false => "Your note goes last.",
         };
@@ -830,13 +863,13 @@ mod tests {
         let more = "To read the whole discussion, run: ranch swarm show 261231-1";
         let done = paper(Some(whole), Some("old")).unwrap();
         assert_eq!(
-            done.message(" \n", "demo/main"),
+            done.message(WAIT),
             format!(
                 "From swarm 261231-1 in /demo/repo, “Which pane?”:\n\n{whole}\n\n{more}\n\n{WAIT}"
             )
         );
         assert_eq!(
-            done.message("-n do it\n  so ", "demo/main"),
+            done.message("-n do it\n  so "),
             format!(
                 "From swarm 261231-1 in /demo/repo, “Which pane?”:\n\n{whole}\n\n{more}\n\n-n do it\n  so "
             )
@@ -845,7 +878,7 @@ mod tests {
         for conclusion in [None, Some("  \n")] {
             let draft = paper(conclusion, Some("By pane?")).unwrap();
             assert_eq!(
-                draft.message("Go on", "demo/main"),
+                draft.message("Go on"),
                 format!(
                     "From swarm 261231-1 in /demo/repo, “Which pane?”. This is a draft, it was \
                      never finished:\n\nBy pane?\n\n{more}\n\nGo on"
@@ -859,7 +892,7 @@ mod tests {
             conclusion: Some("So.".into()),
             ..Swarm::default()
         };
-        let nowhere = Paper::of(&nowhere).unwrap().message("", "demo/main");
+        let nowhere = Paper::of(&nowhere).unwrap().message(WAIT);
         assert!(nowhere.starts_with("From swarm a-1, “Why?”:\n\nSo."));
         assert_eq!(paper(None, None), None);
         assert_eq!(paper(Some(""), Some(" ")), None);

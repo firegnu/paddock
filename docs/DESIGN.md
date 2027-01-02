@@ -1442,5 +1442,5 @@ paddock 与 Saddle 在代码上完全分开：用到的 Saddle 代码迁入 padd
 - **几家一起写完以后，看得出下文，也能自己送一次（P5-286）**：塔防那一场写完时，用户：“等一下，这个塔防写完就是写完了。主控得不到任何通知之类的？”“我的意思是，kanban任务使用swarm做完之后，不想头脑风暴那样有一个send之类的？”。ranch 本来就会通知开场的主控，只是页面上看不出来。样稿 `docs/设计稿/P5-286-写完以后看得出下文/done.html` 的甲（放在下面）。只改 `mode` 是 `build` 的场结束以后；头脑风暴和写到一半的圆桌不变。
   - 圆桌下面和头脑风暴一样有一条（P5-268）：左边一行下文，右边 `Close swarm` 和 `Send to…`。报告上面不再有 `Close swarm`，也不再写“还要照常审查、合并”。
   - 下文读 `show` 的 `notice` 和 `opened_by`（ranch R101），话在 `swarm_build.rs` 的 `goes_on`：通知到了写谁接着审、几点通知的；还在等、没确认收到、不在了、没通知到、没有 agent 可通知，各有一句；没有 `notice` 或不认识的值，只写谁开的场，不猜。有没收的份时带一句几份没收，并改说“接手”，不说“审”。用户自己送过，就写送给谁、几点。关了场，后面加 `The swarm is closed.`。
-  - `Send to…` 默认选开场的 agent，不要求它是主控；它不在了、或是用户开的场，照 P5-268 的办法选。送的话：`From swarm <场号>, task <编号>, on branch <分支>:`、报告全文（没有就写 `The lead wrote no report.`）、怎么查完整记录、用户的话。没写话时，开场的 agent 收到 `Please review it as usual.`，别人照旧是 `Just read it for now. …`。不在了、没通知到、没有 agent 可通知时按钮才醒目。paddock 不自动重送。
+  - `Send to…` 默认选开场的 agent，不要求它是主控；它不在了、或是用户开的场，照 P5-268 的办法选。送的话：`From swarm <场号>, task <编号>, on branch <分支>:`、报告全文（没有就写 `The lead wrote no report.`）、怎么查完整记录、用户的话。没写话时，开场的 agent 和这一场所在仓库的主控收到 `Please review it as usual.`，不管 `notice` 是什么；别人照旧是 `Just read it for now. …`（用户看图后定）。谁是仓库的主控在后台查，没查到以前照当时知道的送，面板上写的和送出去的总是同一句。不在了、没通知到、没有 agent 可通知时按钮才醒目。paddock 不自动重送。
   - 读取：还在等通知时照平常的间隔接着读，有了结果就不再读。之后在别处被解散，靠本来就在读的 `ranch swarm ls` 看出来，再读一次。

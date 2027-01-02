@@ -5979,12 +5979,26 @@ case "$1" in ls|show) ;; *) echo '{"ok":true}' ;; esac
         );
         assert!(!home("oops").exists());
 
-        // To another it is only to be read, unless there is a note.
-        click(cx, "swarm-send-to");
-        until(cx, "picked", |cx| there(cx, "swarm-to-on-other/main"));
-        click(cx, "swarm-to-demo/main");
-        click(cx, "swarm-send-go");
-        assert_eq!(sends(cx, "demo/main"), message("demo/main", report, READ));
+        // The controller of its repository reviews it too; to another it is only to be read,
+        // unless there is a note.
+        let shown = |cx: &VisualTestContext| {
+            root.read_with(cx, |root, cx| {
+                root.swarms.send.as_ref().unwrap().read(cx).shown(cx)
+            })
+        };
+        for (to, row, last) in [
+            ("demo/main", "swarm-to-demo/main", review),
+            ("demo/dev", "swarm-to-demo/dev", READ),
+        ] {
+            click(cx, "swarm-send-to");
+            until(cx, "found", |cx| shown(cx).1);
+            click(cx, row);
+            // Nothing but spaces is no note.
+            cx.simulate_input("  ");
+            assert_eq!(shown(cx).0, last, "{to}");
+            click(cx, "swarm-send-go");
+            assert_eq!(sends(cx, to), message(to, report, last));
+        }
         click(cx, "swarm-send-to");
         until(cx, "picked", |cx| there(cx, "swarm-to-on-other/main"));
         cx.simulate_input("先看第 2 件");
@@ -6002,7 +6016,40 @@ case "$1" in ls|show) ;; *) echo '{"ok":true}' ;; esac
         until(cx, "picked", |cx| there(cx, "swarm-to-on-demo/main"));
         click(cx, "swarm-send-go");
         let none = "The lead wrote no report.";
+        assert_eq!(sends(cx, "demo/main"), message("demo/main", none, review));
+        click(cx, "swarm-send-to");
+        until(cx, "found", |cx| shown(cx).1);
+        click(cx, "swarm-to-other/main");
+        assert_eq!(shown(cx).0, READ);
+        click(cx, "swarm-send-go");
+        assert_eq!(sends(cx, "other/main"), message("other/main", none, READ));
+
+        // Sent before it is found whose controller that is, what is shown stays what went. Not
+        // taken, it goes again by what is known then.
+        let at_once = |cx: &mut VisualTestContext| {
+            root.update_in(cx, |root, window, cx| {
+                root.send_swarm(ID, window, cx);
+                let panel = root.swarms.send.clone().unwrap();
+                panel.update(cx, |panel, cx| {
+                    assert!(!panel.shown(cx).1);
+                    panel.send_now("demo/main", cx);
+                    assert_eq!(panel.shown(cx), (READ.to_owned(), false));
+                });
+            });
+        };
+        at_once(cx);
         assert_eq!(sends(cx, "demo/main"), message("demo/main", none, READ));
+        until(cx, "found", |cx| shown(cx).1);
+        assert_eq!(shown(cx).0, READ);
+        let no = json!({"ok": false, "error": "not_idle", "message": "agent is working"});
+        write("no-send", &no);
+        at_once(cx);
+        until(cx, "refused", |cx| there(cx, "swarm-unsent"));
+        until(cx, "found", |cx| shown(cx).1);
+        assert_eq!(shown(cx).0, review);
+        std::fs::remove_file(home("no-send")).unwrap();
+        click(cx, "swarm-send-go");
+        assert_eq!(sends(cx, "demo/main"), message("demo/main", none, review));
         assert!(!written("did").contains("close"), "nothing is closed");
 
         // An agent that is no controller opened it.
