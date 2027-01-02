@@ -5717,7 +5717,7 @@ case "$1" in ls|show) ;; *) echo '{"ok":true}' ;; esac
     /// Selects the words of a message from its left end to well into them.
     fn select(cx: &mut VisualTestContext, what: &'static str) -> String {
         let words = at(cx, what);
-        let from = point(words.left() + px(16.0), words.top() + px(40.0));
+        let from = point(words.left() + px(50.0), words.top() + px(40.0));
         let to = point(from.x + px(120.0), from.y);
         cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
         cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::default());
