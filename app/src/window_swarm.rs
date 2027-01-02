@@ -605,6 +605,7 @@ impl PaddockWindow {
                 SwarmEvent::Ask(text) => this.ask_swarm(&of, text.clone(), window, cx),
                 SwarmEvent::Answer(n, text) => this.answer_swarm(&of, *n, text.clone(), window, cx),
                 SwarmEvent::Decide(decision) => this.decide_swarm(&of, decision, window, cx),
+                SwarmEvent::Kinds => this.ask_kinds(&of, window, cx),
                 SwarmEvent::Stop => this.stop_swarm(&of, window, cx),
                 SwarmEvent::Close => this.close_swarm(&of, window, cx),
                 SwarmEvent::Send => this.send_swarm(&of, window, cx),
@@ -620,6 +621,7 @@ impl PaddockWindow {
                         SwarmEvent::Ask(_)
                         | SwarmEvent::Answer(..)
                         | SwarmEvent::Decide(_)
+                        | SwarmEvent::Kinds
                         | SwarmEvent::Close
                         | SwarmEvent::Send
                         | SwarmEvent::In(..) => {}
@@ -1136,6 +1138,23 @@ impl PaddockWindow {
                 }
                 this.parts(0).0.read(cx).refresh();
                 this.read_again(&id, window, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Which kinds there are, for the page of `id`, whose plan is to have others write.
+    fn ask_kinds(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let id = id.to_owned();
+        let asked = cx.background_spawn(async {
+            crate::swarm_roster::kinds(swarm::PROGRAM, &AtomicBool::new(false))
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let said = asked.await.map_err(|refusal| refusal.message);
+            let _ = this.update(cx, |this, cx| {
+                if let Some(view) = this.swarms.views.get(&id) {
+                    view.update(cx, |view, cx| view.offered(said, cx));
+                }
             });
         })
         .detach();
@@ -5428,6 +5447,11 @@ shift
 case "$1" in
 ls) cat "$HOME/swarms" ;;
 show) cat "$HOME/after-0" ;;
+kinds)
+    echo asked >> "$HOME/kinds-asked"
+    if [ -f "$HOME/no-kinds" ]; then cat "$HOME/no-kinds"; exit 1; fi
+    cat "$HOME/kinds"
+    exit ;;
 *) echo "$*" >> "$HOME/did" ;;
 esac
 case "$1" in
@@ -5537,6 +5561,118 @@ case "$1" in ls|show) ;; *) echo '{"ok":true}' ;; esac
         until(cx, "fewer", |_| !written("did").is_empty());
         settle(cx, 2);
         assert_eq!(did(), [format!("limit {ID} --agents 1")]);
+    }
+
+    /// A ranch that has these kinds to write.
+    fn writers_offered() {
+        let kind = |kind: &str| json!({"kind": kind, "efforts": null});
+        let kinds = ["claude", "codex", "agy", "pi"].map(kind);
+        write(
+            "kinds",
+            &json!({"ok": true, "min": 2, "max": 10, "build": {}, "kinds": kinds}),
+        );
+    }
+
+    /// Another kind for what `of` names.
+    fn change(cx: &mut VisualTestContext, of: &'static str, to: &'static str) {
+        click(cx, of);
+        until(cx, "the kinds", |cx| there(cx, to));
+        click(cx, to);
+        assert!(!there(cx, "swarm-pick-menu"));
+    }
+
+    #[gpui::test]
+    fn who_writes_is_changed_by_the_names_in_one_answer(cx: &mut gpui::TestAppContext) {
+        if !at_writer("who_writes_is_changed_by_the_names_in_one_answer") {
+            return;
+        }
+        writes("planning", plan(1));
+        let failed = json!({"ok": false, "error": "io", "message": "busy"});
+        write("no-kinds", &failed);
+        let (_, cx) = open(cx);
+        table(cx);
+        assert_eq!(written("kinds-asked"), "", "not before it is needed");
+
+        // Ranch cannot say who there is: the plan can be started all the same.
+        click(cx, "swarm-writer-claude");
+        until(cx, "why not", |cx| there(cx, "swarm-pick-failed"));
+        cx.simulate_keystrokes("escape");
+        assert!(!there(cx, "swarm-pick-menu") && there(cx, "swarm-start"));
+
+        // All claude writes, then one of them alone, which goes before that.
+        std::fs::remove_file(home("no-kinds")).unwrap();
+        writers_offered();
+        change(cx, "swarm-writer-claude", "swarm-pick-pi");
+        change(cx, "swarm-by-3", "swarm-pick-agy");
+        assert!(!there(cx, "swarm-part-more"), "its row stays as it was");
+        assert!(there(cx, "swarm-picked-claude") && there(cx, "swarm-picked-3"));
+        assert!(!there(cx, "swarm-start") && !there(cx, "swarm-split"));
+        // What it was is no change.
+        change(cx, "swarm-by-2", "swarm-pick-agy");
+        assert!(there(cx, "swarm-picked-2"));
+        change(cx, "swarm-by-2", "swarm-pick-codex");
+        assert!(!there(cx, "swarm-picked-2"));
+        assert_eq!(
+            written("kinds-asked").lines().count(),
+            2,
+            "once it answered"
+        );
+        assert_eq!(did(), [""; 0], "nothing goes by itself");
+
+        // Not taken, they are all still there.
+        std::fs::write(home("n"), "7").unwrap();
+        click(cx, "swarm-split-words");
+        cx.simulate_input("Tests too");
+        click(cx, "swarm-picks-send");
+        until(cx, "refused", |cx| there(cx, "swarm-undecided"));
+        assert!(there(cx, "swarm-picked-claude") && there(cx, "swarm-picked-3"));
+        std::fs::write(home("n"), "1").unwrap();
+        let _ = did();
+        click(cx, "swarm-picks-send");
+        until(cx, "sent", |cx| !there(cx, "swarm-picks-send"));
+        let words = "换写的人：claude 换成 pi 这一家，手上的第 1 件一起换；\
+            第 3 件原来是 claude 写，换成 agy 这一家。\
+            只换一件的，交给场上已有的同一家还是新开一个，由组长定。其余不变。Tests too";
+        assert_eq!(did(), [format!("reject {ID} 1 {words}")]);
+    }
+
+    #[gpui::test]
+    fn who_was_picked_for_one_plan_is_not_for_the_next(cx: &mut gpui::TestAppContext) {
+        if !at_writer("who_was_picked_for_one_plan_is_not_for_the_next") {
+            return;
+        }
+        writes("planning", plan(1));
+        writers_offered();
+        let (_, cx) = open(cx);
+        table(cx);
+        change(cx, "swarm-by-3", "swarm-pick-agy");
+        click(cx, "swarm-split-words");
+        cx.simulate_input("Tests too");
+        assert!(there(cx, "swarm-picked-3") && !there(cx, "swarm-start"));
+        click(cx, "swarm-by-2");
+        writes("planning", plan(2));
+        until(cx, "the new plan", |cx| there(cx, "swarm-plan-2"));
+        assert!(!there(cx, "swarm-picked-3") && !there(cx, "swarm-pick-menu"));
+        assert!(there(cx, "swarm-start") && there(cx, "swarm-split"));
+        settle(cx, 2);
+        assert_eq!(did(), [""; 0]);
+
+        // Undone, and what was said with them.
+        change(cx, "swarm-writer-codex", "swarm-pick-pi");
+        click(cx, "swarm-picks-undo");
+        assert!(there(cx, "swarm-start") && !there(cx, "swarm-picked-codex"));
+        click(cx, "swarm-split");
+        click(cx, "swarm-split-send");
+        settle(cx, 1);
+        assert_eq!(did(), [""; 0], "nothing is left to send");
+        click(cx, "swarm-split-cancel");
+
+        // Started by somebody else, there is nobody to pick any more.
+        change(cx, "swarm-by-3", "swarm-pick-agy");
+        writes("building", json!({}));
+        until(cx, "started", |cx| !there(cx, "swarm-plan-2"));
+        assert!(!there(cx, "swarm-writer-codex") && !there(cx, "swarm-by-3"));
+        assert!(!there(cx, "swarm-picks-send"));
     }
 
     #[gpui::test]

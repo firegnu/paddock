@@ -14,6 +14,8 @@ const BRANCH: &str = "p5-263";
 pub enum Stage {
     Reading,
     Plan,
+    /// The plan of `Busy`, ten who write sixteen parts (P5-285).
+    PlanTen,
     Again,
     Writing,
     Checking,
@@ -164,6 +166,7 @@ fn far(stage: Stage) -> (&'static str, f64, &'static str) {
     match stage {
         Stage::Reading => ("planning", 0.0, ""),
         Stage::Plan => ("planning", 0.0, "wwww"),
+        Stage::PlanTen => ("planning", 0.0, ""),
         Stage::Again => ("planning", 0.0, "www"),
         Stage::Writing => ("building", 3.0, "kwkw"),
         Stage::Checking => ("building", 24.0, "ckskk"),
@@ -316,6 +319,26 @@ fn busy(mut swarm: Value, now: f64) -> Value {
     swarm
 }
 
+/// [`busy`] before anybody began.
+fn plan_ten(mut swarm: Value) -> Value {
+    for part in swarm["parts"].as_array_mut().into_iter().flatten() {
+        (part["state"], part["added_at"]) = (json!("waiting"), Value::Null);
+        (part["waiting_for"], part["runs"]) = (json!([]), json!([]));
+        (part["branch"], part["after"]) = (Value::Null, json!([]));
+        if part["n"].as_u64() > Some(10) {
+            part["after"] = json!([1, 2]);
+        }
+    }
+    for member in swarm["members"].as_array_mut().into_iter().flatten() {
+        if member["role"] == "member" {
+            (member["state"], member["part"]) = (json!("waiting"), Value::Null);
+            member["instance"] = json!("");
+        }
+    }
+    swarm["agents_now"] = json!(0);
+    swarm
+}
+
 /// What is on the board by then: who, how many minutes in, and what. The program's own are as ranch
 /// words them.
 fn said(stage: Stage) -> Vec<(&'static str, f64, &'static str)> {
@@ -381,7 +404,7 @@ fn said(stage: Stage) -> Vec<(&'static str, f64, &'static str)> {
         return said;
     }
     let some = match stage {
-        Stage::Reading | Stage::Plan => 0,
+        Stage::Reading | Stage::Plan | Stage::PlanTen => 0,
         Stage::Again => {
             return vec![(
                 "用户",
@@ -423,7 +446,7 @@ fn said(stage: Stage) -> Vec<(&'static str, f64, &'static str)> {
 fn swarm(stage: Stage, cwd: &Path, now: f64) -> Value {
     let (phase, minutes, at) = far(stage);
     let live = !matches!(phase, "ended" | "closed");
-    let planned = matches!(stage, Stage::Plan | Stage::Again);
+    let planned = matches!(stage, Stage::Plan | Stage::PlanTen | Stage::Again);
     let parts: Vec<Value> = (at.chars().zip(PARTS).enumerate())
         .map(|(i, (at, (title, member, after, detail, files)))| {
             let n = i + 1;
@@ -500,7 +523,7 @@ fn swarm(stage: Stage, cwd: &Path, now: f64) -> Value {
         "problem": null}),
     );
     let ask = match stage {
-        Stage::Plan => json!({"n": 1, "kind": "plan", "text": WHY}),
+        Stage::Plan | Stage::PlanTen => json!({"n": 1, "kind": "plan", "text": WHY}),
         Stage::Again => json!({"n": 2, "kind": "plan", "text": AGAIN}),
         Stage::Limit => {
             json!({"n": 2, "kind": "limit", "text": ONE_MORE, "agents": 5, "minutes": 60})
@@ -542,6 +565,7 @@ fn swarm(stage: Stage, cwd: &Path, now: f64) -> Value {
         "conclusion": (matches!(stage, Stage::Done | Stage::Old)).then_some(DONE)});
     match stage {
         Stage::Busy => busy(swarm, now),
+        Stage::PlanTen => plan_ten(busy(swarm, now)),
         Stage::Swapped => swapped(swarm),
         _ => swarm,
     }

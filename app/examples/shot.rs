@@ -53,7 +53,7 @@ const HELP: &str = "shot --out FILE.png [--layer none|overview|menubar|kanban|in
 [--asks command|long|wide|question|questions|nothing] [--limits plenty|low|used-up|old|unknown|missing] [--mouse X,Y] \
 [--chat idle|working|asking|approval|unsupported|typing|merged|long] \
 [--swarm new|old|refused|first|talk|stuck|starting|review|done|unclosed|draft|nothing|asked|redraft|answered|unanswered|expired|unaskable|lost|unknown|opening|unread|past|past-only|tasks|build|build-old|models|groups-opening|groups-untold|groups|groups-failed|groups-headless|groups-head-stuck|groups-meeting|groups-asks-you|groups-asks-main|groups-missed|groups-again|groups-stood|groups-done|groups-followed|groups-answered|groups-30|\
-writes-reading|writes-plan|writes|writes-checking|writes-limit|writes-stuck|writes-waiting|writes-left|writes-broken|writes-question|writes-finishing|writes-done|writes-expired|writes-lost|writes-ten|writes-swapped|writes-busy|writes-old|writes-past|HOW-MANY] \
+writes-reading|writes-plan|writes-plan-ten|writes|writes-checking|writes-limit|writes-stuck|writes-waiting|writes-left|writes-broken|writes-question|writes-finishing|writes-done|writes-expired|writes-lost|writes-ten|writes-swapped|writes-busy|writes-old|writes-past|HOW-MANY] \
 [--quiet HOURS] [--hour 17:30] [--at SECONDS] [--private new|tasks] \
 [--size WIDTHxHEIGHT] [--ui-size PX] [--sidebar WIDTH] [--right WIDTH] [--workspaces] [--icons FOLDER] [--do 'STEP']...
 --workspaces adds more repositories and agents, in workspaces and in none.
@@ -81,7 +81,8 @@ groups-missed one it did not wait for any longer; groups-again a group sent back
 to nothing in groups-stood. groups-done takes a follow-up, whose conclusion comes after 8 seconds.
 --swarm writes-plan and the others that begin so are one that writes P1-2 at its moments: its plan
 can be started, made anew (another comes after 4 seconds) and its limits changed, one of its agents
-ended, and it stopped and closed. writes-busy is ten at sixteen parts; writes-old is
+ended, and it stopped and closed. writes-busy is ten at sixteen parts,
+and writes-plan-ten their plan; writes-old is
 writes-done from a ranch that wrote down nobody's times. writes-past has such ones in Past Swarms… alone.
 --swarm starting has one agent waiting at startup. With --layer inbox the table stays in the background.
 --quiet leaves no agents: --layer overview is then a picture, of --hour, --at so long after it began.

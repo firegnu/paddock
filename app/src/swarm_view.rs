@@ -18,6 +18,8 @@ use crate::{
     swarm::{self, Doing, Mark, Message, Refusal, Scope, Sheet, Swarm, Tone},
     swarm_build::{self, Decision},
     swarm_groups::{self, TOP, Waits},
+    swarm_pick::{Picks, Whose},
+    swarm_roster::Kinds,
     swarm_send_view::{How, Sent},
     swarm_time::Line,
     text_input::{self, Changed, TextInput},
@@ -30,7 +32,7 @@ use gpui::{
     MouseUpEvent, Pixels, ScrollHandle, Size, Subscription, Window, prelude::*, px,
 };
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     collections::{BTreeMap, HashMap, HashSet},
     rc::Rc,
     time::Duration,
@@ -139,6 +141,8 @@ pub enum SwarmEvent {
     Answer(usize, String),
     /// What the user decided about one that writes (P5-274b).
     Decide(Decision),
+    /// Find out which kinds there are to write (P5-285).
+    Kinds,
     Stop,
     Close,
     /// Choose an agent to send what it came to.
@@ -960,6 +964,8 @@ impl SwarmView {
         } else if let Some(names) = self.names.as_mut().filter(|names| !names.shut) {
             names.shut = true;
             cx.notify();
+        } else if self.desk.picking.is_some() {
+            self.hang_kinds(None, cx);
         } else if self.asking.is_some() {
             self.ask(None, cx);
         } else if self.desk.stopping.is_some() {

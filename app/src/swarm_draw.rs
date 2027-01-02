@@ -26,6 +26,8 @@ use std::time::Duration;
 mod build;
 #[path = "swarm_overview.rs"]
 mod overview;
+#[path = "swarm_pick_draw.rs"]
+mod pick;
 #[path = "swarm_time_draw.rs"]
 mod time;
 
@@ -2221,10 +2223,11 @@ impl Render for SwarmView {
         }
         let narrow = self.narrow(cx);
         let shown = self.page();
+        let viewport = window.viewport_size();
         // The table or the paper, in the room it has.
         let stage = |this: &mut Self, wide: f32, tall: f32, cx: &mut Context<Self>| {
             if swarm.builds() {
-                return this.build(&swarm, wide, &look, cx);
+                return this.build(&swarm, wide, viewport, &look, cx);
             }
             let head = this.head(&swarm, &look, cx);
             if shown == Page::Paper {
