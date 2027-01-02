@@ -52,7 +52,7 @@ use std::{
 const HELP: &str = "shot --out FILE.png [--layer none|overview|menubar|kanban|inbox|settings|look] [--look FOLDER] [--light] [--theme NAME] [--pane AGENT] \
 [--asks command|long|wide|question|questions|nothing] [--limits plenty|low|used-up|old|unknown|missing] [--mouse X,Y] \
 [--chat idle|working|asking|approval|unsupported|typing|merged|long] \
-[--swarm new|old|refused|first|talk|stuck|starting|review|done|unclosed|draft|nothing|asked|redraft|answered|unanswered|expired|unaskable|lost|unknown|opening|unread|past|past-only|tasks|plan|plan-old|models|groups-opening|groups-untold|groups|groups-failed|groups-headless|groups-head-stuck|groups-meeting|groups-asks-you|groups-asks-main|groups-missed|groups-again|groups-stood|groups-done|groups-followed|groups-answered|groups-30|HOW-MANY] \
+[--swarm new|old|refused|first|talk|stuck|starting|review|done|unclosed|draft|nothing|asked|redraft|answered|unanswered|expired|unaskable|lost|unknown|opening|unread|past|past-only|tasks|build|build-old|models|groups-opening|groups-untold|groups|groups-failed|groups-headless|groups-head-stuck|groups-meeting|groups-asks-you|groups-asks-main|groups-missed|groups-again|groups-stood|groups-done|groups-followed|groups-answered|groups-30|HOW-MANY] \
 [--quiet HOURS] [--hour 17:30] [--at SECONDS] [--private new|tasks] \
 [--size WIDTHxHEIGHT] [--ui-size PX] [--sidebar WIDTH] [--right WIDTH] [--workspaces] [--icons FOLDER] [--do 'STEP']...
 --workspaces adds more repositories and agents, in workspaces and in none.
@@ -64,8 +64,8 @@ pictures with them stay out of the repository.
 --swarm past has one open in the sidebar after others that are closed, for Past Swarms…; past-only has
 the closed ones alone, and new has none.
 --swarm tasks has swarms on the board's tasks, each standing another way, for --layer kanban.
---swarm plan has tasks several write together, for --layer kanban: P1-1 begun, P1-3 split, P1-4 with
-two parts that clash; plan-old is that with a ranch that cannot run one.
+--swarm build has tasks for a swarm to write, P1-3 and P1-4, for --layer kanban, P1-4 with how it was
+split in it still; build-old is that with a ranch that cannot run one.
 --swarm asked has a follow-up just asked, redraft its draft, answered its conclusion; unanswered was
 stopped and expired ran out of time. done takes one and goes through these in some seconds;
 unaskable refuses it.
@@ -690,7 +690,7 @@ impl Stage {
         } else {
             fs::create_dir_all(repo.join("docs/任务"))?;
             for (id, title, more) in TASKS {
-                let (doer, split) = swarm::plan(ask.swarm, id).unwrap_or_default();
+                let (doer, split) = swarm::for_swarm(ask.swarm, id);
                 let text = format!(
                     "# 任务：{title}\n\n依据：样例\n{doer}{more}\n## 要做的\n- 样例\n{split}"
                 );

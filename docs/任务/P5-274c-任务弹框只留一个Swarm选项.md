@@ -44,3 +44,45 @@
 
 ## 做完
 在本文件末尾追加「## 完成记录」（在你的分支里提交）：做了什么、验证了什么、拿主意的地方、没做的事、踩过的坑，各几句话。命令都在前台跑完，全部做完后，回复最后一行写 DONE。
+
+## 完成记录
+
+### 做了什么
+- 6 条都做了。选 `Swarm` 只写一行 `执行：swarm`，选项下面写那句说明；Swarm 标签、存之前查拆法、开工以后只能看的弹框、`See how it’s split` 都拿掉了。
+- 能不能选只看 `kinds` 有没有 `build`；没有就灰掉，悬停写原因。卡片只写 `Swarm`，点它打开弹框。「拆法」一节当普通正文。
+- 删了 `task_plan.rs`、`task_plan_view.rs`；`swarm.rs` 回到 P5-274 以前（`check_build`、`Clash`、`mode` 都没人用了）。`AGENTS.md` 和 `docs/DESIGN.md`（§3、§13）跟着改。
+- `shot` 的 `--swarm plan`、`plan-old` 换成 `build`、`build-old`。
+
+### 验证了什么
+- 先写了 4 个测试，在旧代码上跑过，都因为旧行为失败，再改到通过：
+  - `a_task_for_a_swarm_is_one_line_more`：只多一行，卡片点得开，不跑 `kinds`、`ls` 以外的 ranch 命令。
+  - `how_a_task_was_split_before_stays_in_it`：带「拆法」、末尾没有换行的文件换成 Agent 存、再换回来存，一字不差。
+  - `a_ranch_that_cannot_build_leaves_swarm_as_it_is`：只有 `build_max` 的 ranch 选不了；已经是 swarm 的改标题再存不会丢。
+  - `a_task_for_a_swarm_needs_no_more_than_its_line`：没有「拆法」或读不懂都不算格式问题；开工以后卡片不写。
+- `cargo test --all-targets` 1566 条通过（另有 1 条本来就跳过），`cargo clippy --all-targets -- -D warnings`、`cargo fmt --check`、`git diff --check` 都干净。全套跑完后又给第 4 个测试加了卡片那两句断言，只重跑了 `kanban` 的测试和 clippy。
+- 删掉的旧测试 7 个，都是测拆法的，功能没了：
+  - `task_plan.rs`：`only_the_plan_changes_and_nothing_when_it_does_not`、`a_plan_that_cannot_be_read_stays_as_it_is`、`a_part_taken_out_has_the_others_renumbered`。
+  - `window_swarm.rs`：`a_split_task_is_saved_as_it_was_but_for_what_changed`、`a_plan_paddock_cannot_read_is_not_lost`、`parts_that_clash_are_not_saved_until_one_waits`、`an_older_ranch_leaves_a_plan_as_it_is`。
+- 用 `shot --do` 走过：P1-5 点 Edit → 选 Swarm → ⌘↩ 存 → 卡片多一行 `Swarm` → 点它再打开，还选着 Swarm。旧版 ranch 下点灰掉的 Swarm 选不上，悬停有原因。走查时改了一处：选了 Swarm，四个选项的底框被下面那句话撑宽。
+
+### 图（不进仓库）
+在 `/private/tmp/claude-501/s/044531859373/scratchpad/look-274c/`：
+- 改前：`before-dialog.png`、`before-dialog-light.png`、`before-card.png`。
+- 改后：`after-dialog.png`、`after-dialog-light.png`、`after-card.png`、`after-old-split.png`（带「拆法」的老任务）、`after-old-ranch.png`（旧版 ranch，选不了）、`after-old-ranch-was-swarm.png`（旧版 ranch，已经是 swarm 的任务）。
+- 走查：`walk-1-open.png` 到 `walk-4-open-from-card.png`。
+- 改前的卡片图里 P1-1 那行 `Discussing` 是旧样例数据里的一场分工，改后的样例没放，不是这次改掉的。
+
+### 拿主意的地方
+- 已经是 swarm 的任务遇到旧版 ranch：`Swarm` 选着，同时变灰、悬停有原因；换成别的没存之前能点回来，免得点错就回不去。
+- 悬停的原因从 `This ranch can’t split a task yet…` 改成 `This ranch can’t have a swarm write a task yet. Install a newer ranch.`：R92 其实能拆，原来那句不对了。
+- 弹框宽照旧 720：四个选项 640 放不下。
+- 正文没动时，换成 Swarm 或从 Swarm 换走都原样写回；别的任务照以前的规矩，末尾缺换行会补上。
+- 留着 P5-274 顺手修的一处：标题里用输入法按回车选字，不会跳到正文。
+
+### 没做的事
+- 圆桌没动。本机装的 ranch 还没有 `build`，装上 R98 之前 `Swarm` 都是灰的。没用真 `ranch` 试过。
+- `HANDOFF.md` 的「现装」没改，装的时候再改。派活技能里怎么开场不在本仓库，没动。
+- 中文输入法打标题留给用户试。
+
+### 踩过的坑
+- Waits for 的标题很长时，选 Swarm 会让四个选项左移二十来点：那句说明比选项宽一点。没选 Swarm 时不变，没再改。

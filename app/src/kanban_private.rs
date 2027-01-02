@@ -564,7 +564,7 @@ impl Private {
                 dropped,
                 priority: (column == Column::Queued).then_some(task.priority),
                 problems,
-                parts: None,
+                swarm: false,
                 time: since.unwrap_or(0.0) as i64,
             });
         }

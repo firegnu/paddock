@@ -43,7 +43,7 @@ paddock 与 Saddle 在代码上完全分开：用到的 Saddle 代码迁入 padd
   | --- | --- | --- |
   | `corral` 命令（`ls`/`status`/`attach`/`start`/`stop`/`reply`/`send` 等）及其 JSON 输出 | ranch（迁入前随 Saddle 安装） | 照公开格式调用，格式变化时 paddock 跟进。收件箱用 `send` 送用户打的字（§13 P5-87），干活中支持插话的 agent 用 `--steer`（P5-199）。总览页读 `ls`／`status` 的 `started_by`、`questions`、`command`，开着时一分钟读一次 `history`（ranch R61，旧版没有就不画以前的；§13 P5-216）。agent 窗格的聊天读 `transcript`，能不能读只看 `status` 的 `supports.transcript`（ranch R71，没有这个字段就当不支持），`Stop` 用 `keys <名字> esc`（§13 P5-230），模型和强度也从 `transcript` 来（ranch R83，旧版没有就用标签；§13 P5-241）。Voice 只在本机大主控空闲时送转写原文（P5-205b） |
   | `corral integration status`、`corral integration install\|uninstall --agent <种类> [--dry-run \| --yes]`（R6）、`corral install-skills --target <位置> --yes`、`ranch dispatch install-skills [--dry-run \| --target <位置> --yes]` 及其 JSON 输出 | ranch（R4 起，约定在 ranch `docs/CONTRACT.md`） | 只有 Settings › Agents › Integrations 用（§13 P5-94）：打开那一页、点 Refresh、装完后读；装技能、装／卸插件只在用户在确认框里点了之后跑（§13 P5-98）。不认识的 `hooks` 值照原样显示，不认识的技能状态当作没事可做 |
-  | `ranch swarm start\|ls\|show\|tell\|ask\|answer\|stop\|close\|kinds\|models\|plan\|build --check` 及其 JSON 输出（R86、R91、R92、R95、R97、R97b） | ranch（约定在 ranch `docs/CONTRACT.md`） | 圆桌页面用（§13 P5-265、P5-271）：读只用 `ls` 和 `show --after`，其余只在用户点了之后跑；打开开场窗口时问一次 `kinds`，点开某一种的模型选单时才问 `models`（P5-275）；主控交建议时也问一次 `kinds`，只为查名单写得对不对（P5-277）；`kinds` 有 `grouped_max`、选到超过 `max` 个时才问 `plan`，分了组的场另用 `<场号>/g1`、`<场号>/top` 读和说（P5-279），总组长的问题用 `answer` 答，`kinds` 的 `advisor` 是 `true` 时才给 `start` 带 `--advisor`（P5-279b）；任务弹框打开时问一次 `kinds`，有 `build_max` 才能选 Swarm，改着和存之前用 `build --check -` 查拆法，只查、不开场（P5-274）。不认识的取值照原文显示，多出来的字段不理。哪些 agent 是哪一场的，看 `corral status` 的 `swarm` 标签 |
+  | `ranch swarm start\|ls\|show\|tell\|ask\|answer\|stop\|close\|kinds\|models\|plan` 及其 JSON 输出（R86、R91、R95、R97、R97b、R98） | ranch（约定在 ranch `docs/CONTRACT.md`） | 圆桌页面用（§13 P5-265、P5-271）：读只用 `ls` 和 `show --after`，其余只在用户点了之后跑；打开开场窗口时问一次 `kinds`，点开某一种的模型选单时才问 `models`（P5-275）；主控交建议时也问一次 `kinds`，只为查名单写得对不对（P5-277）；`kinds` 有 `grouped_max`、选到超过 `max` 个时才问 `plan`，分了组的场另用 `<场号>/g1`、`<场号>/top` 读和说（P5-279），总组长的问题用 `answer` 答，`kinds` 的 `advisor` 是 `true` 时才给 `start` 带 `--advisor`（P5-279b）；任务弹框打开时问一次 `kinds`，有 `build`（R98）才能选 Swarm，不开场（P5-274）。不认识的取值照原文显示，多出来的字段不理。哪些 agent 是哪一场的，看 `corral status` 的 `swarm` 标签 |
   | `~/.claude/settings.json` 的 `model`、`effortLevel`，`~/.codex/config.toml` 的 `model`、`model_reasoning_effort` | Claude Code、Codex（不是给 paddock 的约定，随时可能变） | 只读这四项，只给 swarm 的开场窗口显示默认是什么（§13 P5-275），每次打开读一次。不写、不存、不传给 ranch；读不到或读不懂就只写 `Default model`、`Default` |
   | 插件协议 | ranch（迁入前在 Saddle） | paddock 做自己的插件系统：进程、命令、生命周期部分沿用这份协议，界面部分 paddock 自定（下文“插件”） |
   | 遥测命令（迁入前是 `saddle telemetry …`）、Drover 的公开命令 | 遥测归 ranch；Drover 在 Saddle（第 8 步再定） | 需要时照公开命令调用 |
@@ -1320,7 +1320,7 @@ paddock 与 Saddle 在代码上完全分开：用到的 Saddle 代码迁入 padd
   - 最弱的字落在选中行的底上仍只有 2.7:1（原来 2.3）：再亮就和上一档分不开。
   - 三条由测试管住（`memphis_words_read_and_stand_apart`）：最弱的字够清楚、四档字拉得开、关键字和代码分得开。
 - **swarm 圆桌（P5-265，样稿 `docs/设计稿/P5-265-swarm页面/swarm.html` 的乙2）**（用户 12-31：“我不想命令行跑，因为我没法把控每一个agent的进度，而且我想实时的看留言板的讨论。”看过样稿：“可以，就定圆桌标签页，写 P5-265 任务文件吧”）：
-  - 讨论由 ranch 跑，paddock 只是看它的窗口：关掉标签页、关掉 paddock 讨论照跑，再打开接着看。没有带 `swarm` 标签的 agent、也没开着圆桌时，一次 `ranch` 都不跑（五处除外，都不轮询：打开 Git 任务的弹框时问一次能不能分工、改拆法时查一查，见 P5-274；用户打开往期列表时读一次 `ls`，见 P5-270；看板露在眼前或切换仓库时读一次 `ls`，见 P5-266；打开开场窗口时问谁能参加，见 P5-275；主控交建议时问同一件事，见 P5-277），画面、存盘、起的命令都和以前一样。只在本机；正看别的机器时照 `New Shell` 的办法。
+  - 讨论由 ranch 跑，paddock 只是看它的窗口：关掉标签页、关掉 paddock 讨论照跑，再打开接着看。没有带 `swarm` 标签的 agent、也没开着圆桌时，一次 `ranch` 都不跑（五处除外，都不轮询：打开 Git 任务的弹框时问一次能不能选 Swarm，见 P5-274；用户打开往期列表时读一次 `ls`，见 P5-270；看板露在眼前或切换仓库时读一次 `ls`，见 P5-266；打开开场窗口时问谁能参加，见 P5-275；主控交建议时问同一件事，见 P5-277），画面、存盘、起的命令都和以前一样。只在本机；正看别的机器时照 `New Shell` 的办法。
   - 入口：左下角菜单、菜单栏 Agent 菜单和 ⌘P 的 `New Swarm…`。开场窗口写题目、排谁参加（先是 claude、codex、agy 各一个，见 P5-275）、选目录（先填当前窗格的）；次数和时间见 P5-267。题目写进临时文件用 `--file` 传，用完就删：直接写在命令行上，`-` 开头的会被 ranch 当成选项。开不起来时 ranch 的原因写在窗口里，填好的都在。
   - 圆桌是窗格里显示的第四种内容（`Shown::Swarm(场号)`），不算空窗格：点 agent、新开 shell、新开 agent 都不占它。同一场只有一张桌子，再点左侧栏那行就回到它。
   - 存盘：标签页里写成空窗格，另有一个可选字段 `swarms` 记哪个标签页的哪个窗格是哪一场，没有时不写。旧版读新文件时那里是空窗格，别的标签页都在；这个字段读不懂或对不上空窗格时，只当没有圆桌。
@@ -1408,10 +1408,8 @@ paddock 与 Saddle 在代码上完全分开：用到的 Saddle 代码迁入 padd
   - 按 `ranch swarm ls` 的 `cwd` 属于哪个仓库加 `task` 对上，同名编号不串。目录已经不在的场（例如 worktree 清掉了）认不出仓库，不写在卡片上，往期里照样有。
   - 读取：跟着的场用圆桌已经读到的；其余只在看板露出来、切换仓库时各读一次 `ls`，最后一场不再跟着时看板正露着也补读一次。读不到时卡片上只是没有这一行。看板没露出来又没有 swarm 时一次都不跑。
   - 圆桌标题栏在场号前写任务编号，点它回 This Mac 的看板，切到那个仓库，展开收起的组，滚到那张卡片；卡片不在了就只亮出看板。
-- **任务里选用 swarm 来写（P5-274，样稿 `docs/设计稿/P5-274-任务里的swarm/swarm.html` 的甲）**：加在任务弹框和看板上的一层，开场还是主控照派活技能做。没选 Swarm 的任务，写出来的文件和卡片跟以前一样；弹框只多一个选项、宽从 640 变 720（四个选项 640 放不下）。私人任务没有 Done by，不变。
-  - 写在任务文件里：开头 `执行：swarm`，正文一节 `## 拆法`，先是为什么这样拆，再一个 json 代码块，就是 `ranch swarm build` 收的那份。代码块里像标题的行不算标题。
-  - 弹框的 Swarm 标签：每份两行，写做什么、谁来做（种类、模型、强度，来源同 P5-275）、改哪些文件、等谁；`detail` 默认收着，点 `Details` 展开。最下面是组长和最多多久（15 到 240 分钟，一次 15；文件里写的别的数照原样）。新加的一份先填 codex、high。选 Swarm 时先开这个标签，Write 里不再露出「拆法」。
-  - 存：没改就原样放回，一字不差；改了只重写那一节。不认识的字段留着，照原样交给 ranch。读不懂的不拿出来，标签里写原因，在 Write 里照原样改。换成别的再存，那一节去掉；弹框没关之前换回来，填过的还在。
-  - 查：填齐了、停 0.2 秒就用 `ranch swarm build --check -` 查一次，没填齐不催。两份撞了文件标黄，点 `Let 3 wait for 2` 让后一份等前一份；只要还撞着提示就不消失。存之前再查一次，不过就不存，写 ranch 的原因，填的还在。
-  - 旧版 ranch（`kinds` 没有 `build_max`）：`Swarm` 灰掉，悬停写原因；已有的拆法只能看，存别的改动时原样留着。
-  - 看板：没开工的卡片标题下多一行 `Swarm · 3 agents`（不算组长），点它打开弹框。读不懂的拆法照格式问题标。开工以后（In progress、To review）卡片按钮里多一个 `See how it’s split`，弹框整个只能看；有这件活的分工场时有 `Open the swarm`。Loop 照旧只送「开始做」。
+- **任务里选用 swarm 来写（P5-274，P5-274c 改）**：加在任务弹框和看板上的一层，开场还是主控照派活技能做。P5-274 原来在弹框里填拆法（样稿 `docs/设计稿/P5-274-任务里的swarm/swarm.html` 的甲），用户 2027-01-02 试过：“这个界面我觉得有点乱。不好理解”；“是不是把这个swarm限制的太死了”。新做法用户同意：“我觉得这个做法是对的。不然所谓的蜂群也就失去意义了。因为之前限制的太死了”。任务里只写要不要用；怎么分由组长到场看代码再定，在圆桌上给用户看（P5-274b）；人数和时间用 ranch 的默认，也在圆桌上调。没选 Swarm 的任务，写出来的文件和卡片跟以前一样；弹框只多一个选项、宽从 640 变 720（四个选项 640 放不下）。私人任务没有 Done by，不变。
+  - 弹框：选 `Swarm` 只写一行 `执行：swarm`，正文一字不动，选项下面写 `The lead splits the work and asks you before anyone writes.`。没有 Swarm 标签，存之前不问 ranch。
+  - 能不能选：打开弹框时问一次 ranch，`kinds` 里有 `build`（R98）才能选；没有、或者一时问不到，就灰掉，悬停写原因。R92 的 `build_max` 不认。已经写了 `执行：swarm` 的任务灰着也照样显示选着 `Swarm`，改别的再存不会丢，换成别的没存之前也能点回来。
+  - 看板：没开工的卡片标题下多一行 `Swarm`，点它打开弹框；开工以后没有这一行，圆桌的入口还是 P5-266 那一行。Loop 照旧只送「开始做」。
+  - 老任务里的「拆法」一节当普通正文：在 Write 里照原样显示，不读、不查、不改、不删；没有这一节也不算格式问题。

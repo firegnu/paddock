@@ -3062,9 +3062,6 @@ impl PaddockWindow {
                     this.kanban.update(cx, |kanban, _| kanban.read_again());
                 }
                 this.close_popup(window, cx);
-                if let TaskDialogEvent::Swarm(id) = event {
-                    this.show_swarm(id, window, cx);
-                }
             },
         )
         .detach();

@@ -8,7 +8,7 @@
 //! only written (`set_draft_priority`); and the task dialog's edit of a queued task file, its head's
 //! own lines and its body, committed the same way (`save_task`) or, in a draft, only written
 //! (`save_draft`).
-use crate::{agents::Status, card, git, task_plan};
+use crate::{agents::Status, card, git};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
@@ -87,8 +87,8 @@ impl Priority {
 }
 
 /// Who does a task: `执行：主控` or `执行：派出` at the head of its file, or, without the line, the
-/// controller decides (DESIGN §13 P5-69); `执行：swarm` for several agents that write it together, split
-/// as its `## 拆法` says (P5-274, [`task_plan`]).
+/// controller decides (DESIGN §13 P5-69); `执行：swarm` for several agents that write it together, their
+/// lead splitting it (P5-274).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Doer {
     #[default]
@@ -138,9 +138,6 @@ pub enum Problem {
     Doer(String),
     /// More than one `执行：` line at the head: the first counts.
     Doers,
-    /// `执行：swarm` without a `## 拆法` section, and with one that cannot be read, and why (P5-274).
-    NoPlan,
-    Plan(String),
     /// `依赖：` names a task with no file in `docs/任务/`.
     Depends(String),
     /// `依赖：` names no task here: on a private one (`kanban_private`, P5-253).
@@ -161,12 +158,6 @@ impl std::fmt::Display for Problem {
                 "\u{201c}执行：{said}\u{201d} isn't 主控, 派出 or swarm, so the controller decides"
             ),
             Problem::Doers => write!(f, "More than one 执行： line; the first one counts"),
-            Problem::NoPlan => write!(
-                f,
-                "\u{201c}执行：swarm\u{201d} needs a {} section",
-                task_plan::HEADING
-            ),
-            Problem::Plan(why) => write!(f, "{} can\u{2019}t be read: {why}", task_plan::HEADING),
             Problem::Depends(id) => write!(f, "依赖： {id} has no task file in {TASKS}"),
             Problem::NoTask(id) => write!(f, "依赖： {id} isn't a task here"),
         }
@@ -187,8 +178,6 @@ pub struct Text {
     problems: Vec<Problem>,
     /// It has a `## 完成记录` section.
     record: bool,
-    /// How many parts it is split into, when several agents write it and that can be read.
-    parts: Option<usize>,
 }
 
 /// The id a task file's name starts with: a first part of capitals and digits (`P5`, `M0`,
@@ -369,13 +358,6 @@ fn read_text(text: &str) -> Text {
                 .filter(|branch| !branch.is_empty());
         }
     }
-    if out.doer == Doer::Swarm {
-        match task_plan::parts_in(&text[head(text).len()..]) {
-            Some(Ok(parts)) => out.parts = Some(parts),
-            Some(Err(why)) => out.problems.push(Problem::Plan(why)),
-            None => out.problems.push(Problem::NoPlan),
-        }
-    }
     out
 }
 
@@ -539,9 +521,6 @@ pub struct Facts {
     /// Lines added and deleted since main, by id, for tasks not yet merged: in its worktree,
     /// committed or not, else on its branch.
     pub lines: HashMap<String, (u64, u64)>,
-    /// How many parts a task is split into, by its file, for those several agents write together
-    /// (P5-274).
-    pub parts: HashMap<String, usize>,
 }
 
 impl Facts {
@@ -683,7 +662,7 @@ pub fn read(program: &str, cwd: &str, cache: &Cache, cancel: &AtomicBool) -> Rea
         cache.lock().ok()?.insert(oid.to_owned(), text.clone());
         Some(text)
     };
-    let (mut tasks, mut parts) = (Vec::new(), HashMap::new());
+    let mut tasks = Vec::new();
     let mut main_records = HashSet::new();
     for (file, oid) in &files {
         let Some(text) = blob(oid) else {
@@ -693,7 +672,6 @@ pub fn read(program: &str, cwd: &str, cache: &Cache, cancel: &AtomicBool) -> Rea
             if text.record {
                 main_records.insert(task.id.clone());
             }
-            parts.extend(text.parts.map(|count| (file.clone(), count)));
             tasks.push(task);
         }
     }
@@ -722,8 +700,6 @@ pub fn read(program: &str, cwd: &str, cache: &Cache, cancel: &AtomicBool) -> Rea
                 return None;
             }
             let text = std::fs::read_to_string(repo.join(path)).ok()?;
-            let count = read_text(&text).parts;
-            parts.extend(count.map(|count| (file.to_owned(), count)));
             Some(draft(file, &text))
         })
         .collect();
@@ -818,7 +794,6 @@ pub fn read(program: &str, cwd: &str, cache: &Cache, cancel: &AtomicBool) -> Rea
         worktrees,
         records: HashSet::new(),
         lines: HashMap::new(),
-        parts,
     };
     // What only the tasks still open need: their completion records and changed lines.
     let open: Vec<Task> = facts
@@ -1288,9 +1263,11 @@ pub fn edited(text: &str, fields: &Fields) -> String {
         );
     }
     out = with_priority(&out, fields.priority);
-    let body = if Doer::Swarm == fields.doer || Doer::Swarm == read_text(text).doer {
-        // Only the plan may have changed (P5-274): the rest stays to the letter.
-        kept_lines(&text[head(text).len()..], &fields.body, eol)
+    let was = &text[head(text).len()..];
+    let swarm = [read_text(text).doer, fields.doer].contains(&Doer::Swarm);
+    let body = if swarm && fields.body == was.replace("\r\n", "\n") {
+        // Made one for a swarm or not one any more, it stays to the letter, its end too (P5-274).
+        was.to_owned()
     } else {
         body_text(&fields.body, eol)
     };
@@ -1305,28 +1282,6 @@ pub fn edited(text: &str, fields: &Fields) -> String {
         }
     }
     head + &body
-}
-
-/// `body` as [`body_text`] writes it, but for the lines at its start and its end that are those of
-/// `was`, which stay as they are there, however they end.
-fn kept_lines(was: &str, body: &str, eol: &str) -> String {
-    let old: Vec<&str> = was.split_inclusive('\n').collect();
-    let new: Vec<&str> = body.split_inclusive('\n').collect();
-    let same = |(old, new): &(&&str, &&str)| old.replace("\r\n", "\n") == **new;
-    let first = old.iter().zip(&new).take_while(same).count();
-    let (rest_old, rest_new) = (&old[first..], &new[first..]);
-    let last = (rest_old.iter().rev())
-        .zip(rest_new.iter().rev())
-        .take_while(same)
-        .count();
-    let changed = &rest_new[..rest_new.len() - last];
-    let kept = &rest_old[rest_old.len() - last..];
-    format!(
-        "{}{}{}",
-        old[..first].concat(),
-        body_text(&changed.concat(), eol),
-        kept.concat()
-    )
 }
 
 /// A task file's head: up to its first section.
@@ -2162,8 +2117,8 @@ pub struct Card {
     pub priority: Option<Priority>,
     /// What in its task file could be read wrong, on a card not yet merged.
     pub problems: Vec<Problem>,
-    /// How many agents write it together, as its task file splits it, on a card not yet merged.
-    pub parts: Option<usize>,
+    /// Several agents are to write it together (P5-274), on a queued card.
+    pub swarm: bool,
     /// When it last moved, for ordering.
     pub(crate) time: i64,
 }
@@ -2377,8 +2332,7 @@ pub fn board(facts: &Facts, agents: &[Seen], now: f64) -> Board {
                 .cloned(),
             priority: (column == Column::Queued).then_some(task.priority),
             problems: problems(task, column),
-            parts: (facts.parts.get(&task.file).copied())
-                .filter(|_| !matches!(column, Column::Merged | Column::Done)),
+            swarm: column == Column::Queued && task.doer == Doer::Swarm,
             time: time.unwrap_or(0),
         });
     }
@@ -2403,7 +2357,7 @@ pub fn board(facts: &Facts, agents: &[Seen], now: f64) -> Board {
             dropped: None,
             priority: Some(task.priority),
             problems: problems(task, Column::Queued),
-            parts: facts.parts.get(&task.file).copied(),
+            swarm: task.doer == Doer::Swarm,
             time: 0,
         });
     }
@@ -3556,6 +3510,44 @@ mod tests {
         // Written as written, the board reads it back.
         let task = draft("P5-2-x.md", &to(text, Doer::Controller));
         assert_eq!((task.doer, task.problems), (Doer::Controller, vec![]));
+    }
+
+    #[test]
+    fn a_task_for_a_swarm_needs_no_more_than_its_line() {
+        // Nothing is said of how it is split; what an older one says of that is its body, read or
+        // not.
+        let split = "## 拆法\n```json\n{\"parts\": [\n```\n";
+        for (body, eol) in [
+            ("", "\n"),
+            ("## a\n- b", "\n"),
+            (split, "\n"),
+            (split, "\r\n"),
+        ] {
+            let text = format!("# 任务：x\n依据：y\n执行：派出\n\n{body}").replace('\n', eol);
+            let to = |text: &str, doer: Doer| {
+                let fields = editable(text).unwrap();
+                edited(text, &Fields { doer, ..fields })
+            };
+            let swarm = to(&text, Doer::Swarm);
+            assert_eq!(swarm, text.replace("派出", "swarm"));
+            let task = draft("P5-2-x.md", &swarm);
+            assert_eq!((task.doer, task.problems), (Doer::Swarm, vec![]));
+            assert_eq!(to(&swarm, Doer::Agent), text);
+        }
+        // Its card says so until it is started.
+        let ours = |id: &str| Task {
+            worktree: Some(format!("/w/{id}")),
+            doer: Doer::Swarm,
+            ..bare(id, None)
+        };
+        let facts = Facts {
+            tasks: ["P1-1", "P1-2"].map(ours).to_vec(),
+            worktrees: vec![("/w/P1-2".into(), Some("p1-2".into()))],
+            ..Default::default()
+        };
+        let board = board(&facts, &[], 1_000.0);
+        assert!(board.cards(Column::Queued)[0].swarm);
+        assert!(!board.cards(Column::InProgress)[0].swarm);
     }
 
     #[test]
