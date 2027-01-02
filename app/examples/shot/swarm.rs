@@ -8,6 +8,8 @@ use std::{fs, path::Path};
 
 #[path = "groups.rs"]
 mod groups;
+#[path = "writes.rs"]
+mod writes;
 
 pub const ID: &str = "261231-1";
 const TOPIC: &str = "右侧栏的网页该跟着谁走";
@@ -65,6 +67,9 @@ pub enum Scene {
     Many(usize),
     /// Split into groups, with this many in all beside their leaders (P5-279).
     Groups(groups::Stage, usize),
+    /// One that writes its task, P1-2 of the board's (P5-274b); and several such that are past.
+    Writes(writes::Stage),
+    WritesPast,
 }
 
 impl Scene {
@@ -114,6 +119,21 @@ impl Scene {
             "groups-stood" => Scene::Groups(groups::Stage::Stood, 15),
             "groups-followed" => Scene::Groups(groups::Stage::Followed, 15),
             "groups-answered" => Scene::Groups(groups::Stage::Answered, 15),
+            "writes-reading" => Scene::Writes(writes::Stage::Reading),
+            "writes-plan" => Scene::Writes(writes::Stage::Plan),
+            "writes" => Scene::Writes(writes::Stage::Writing),
+            "writes-checking" => Scene::Writes(writes::Stage::Checking),
+            "writes-limit" => Scene::Writes(writes::Stage::Limit),
+            "writes-stuck" => Scene::Writes(writes::Stage::Stuck),
+            "writes-left" => Scene::Writes(writes::Stage::Left),
+            "writes-broken" => Scene::Writes(writes::Stage::Broken),
+            "writes-question" => Scene::Writes(writes::Stage::Question),
+            "writes-finishing" => Scene::Writes(writes::Stage::Finishing),
+            "writes-done" => Scene::Writes(writes::Stage::Done),
+            "writes-expired" => Scene::Writes(writes::Stage::Expired),
+            "writes-lost" => Scene::Writes(writes::Stage::Lost),
+            "writes-ten" => Scene::Writes(writes::Stage::Ten),
+            "writes-past" => Scene::WritesPast,
             many => match many.parse() {
                 Ok(count @ 2..=60) => Scene::Many(count),
                 _ => bail!("--swarm takes no {many}"),
@@ -140,6 +160,7 @@ impl Scene {
                 | Scene::Unread
                 | Scene::Past
                 | Scene::PastOnly
+                | Scene::WritesPast
                 | Scene::Tasks
                 | Scene::Build
                 | Scene::BuildOld
@@ -791,6 +812,17 @@ pub fn write(scene: Scene, home: &Path, cwd: &Path, now: f64) -> Result<()> {
     if let Scene::Groups(stage, count) = scene {
         return groups::write(stage, count, &dir, cwd, now);
     }
+    if let Scene::Writes(stage) = scene {
+        return writes::write(stage, &dir, cwd, now);
+    }
+    if scene == Scene::WritesPast {
+        let lines: Vec<String> = (writes::past(cwd, now).iter())
+            .map(Value::to_string)
+            .collect();
+        fs::write(dir.join("ls-past"), lines.join(","))?;
+        fs::write(dir.join("listed"), "")?;
+        return Ok(());
+    }
     if scene == Scene::New {
         groups::write_played(&dir, cwd, now)?;
     }
@@ -947,7 +979,8 @@ pub fn write(scene: Scene, home: &Path, cwd: &Path, now: f64) -> Result<()> {
 
 /// The run's `ranch`: what it is asked to do is noted down for the report, a roster as it reads.
 pub fn ranch() -> String {
-    RANCH.replacen("SPLIT\n", groups::SPLIT, 1)
+    let split = format!("{}{}", groups::SPLIT, writes::WRITES);
+    RANCH.replacen("SPLIT\n", &split, 1)
 }
 
 const RANCH: &str = r##"#!/bin/sh

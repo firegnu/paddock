@@ -56,8 +56,8 @@ pub struct Question {
     pub to: Option<String>,
     /// `waiting`, `answered`, or `expired` once the leads went on without an answer.
     pub state: String,
-    /// In Unix seconds: when they do.
-    pub expires_at: f64,
+    /// In Unix seconds: when they do. None where nothing waits for the answer (P5-274b).
+    pub expires_at: Option<f64>,
     /// `用户`, or the controller.
     pub answered_by: Option<String>,
 }
@@ -318,6 +318,11 @@ impl Swarm {
     /// What of the head lead's can be answered now, the one waited for first: until the final
     /// version is being written, those not answered in time too, and in a follow-up again.
     pub fn open_questions(&self) -> Vec<&Question> {
+        if self.builds() {
+            let all = self.questions.iter().flatten();
+            let takes = self.live() && !self.lost();
+            return all.filter(|one| takes && one.waits()).collect();
+        }
         let meeting = self.meeting.as_ref();
         let takes = self.live()
             && !self.lost()
@@ -330,8 +335,12 @@ impl Swarm {
         open
     }
 
-    /// What its leads wait for; nothing while they talk.
+    /// What its leads wait for; nothing while they talk, and in one that writes, where the others
+    /// go on meanwhile.
     pub fn waits(&self) -> Option<Waits<'_>> {
+        if self.builds() {
+            return None;
+        }
         let open = self.open_questions();
         let mut open = open.into_iter().filter(|question| question.waits());
         // The user's own first.

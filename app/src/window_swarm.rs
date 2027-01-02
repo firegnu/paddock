@@ -13,6 +13,7 @@ use crate::{
     past_swarms_view::{PastSwarmsEvent, PastSwarmsView},
     sidebar::SwarmRow,
     swarm::{self, Limits, Listed, Swarm, Talk, Tone},
+    swarm_build::{self, Decision},
     swarm_send_view::{self, How, Paper, SendSwarmEvent, SendSwarmView, Sent},
     swarm_suggest::{self, State, Suggestions},
     swarm_view::{self, Facts, SwarmEvent, SwarmView, Tab, Trouble},
@@ -207,7 +208,9 @@ impl PaddockWindow {
         let mut notices = Vec::new();
         for (id, room) in &self.swarms.rooms {
             let Some(swarm) = &room.swarm else { continue };
-            if room.trouble.is_some() || swarm.closed() || swarm.reason() == Some("stopped") {
+            let builds = swarm.builds();
+            let stopped = swarm.reason() == Some("stopped") && !builds;
+            if room.trouble.is_some() || swarm.closed() || stopped {
                 continue;
             }
             let notice = |text, needs| Notice {
@@ -223,6 +226,15 @@ impl PaddockWindow {
                     changed |= read.insert(key);
                 } else {
                     notices.extend(swarm.question_notice().map(|text| notice(text, true)));
+                }
+            }
+            // What the lead of one that writes waits for, the same (P5-274b).
+            if let Some(key) = swarm.ask_key().filter(|key| !read.contains(key)) {
+                let view = self.swarms.views.get(id).map(|view| view.read(cx));
+                if shown.contains(id) && view.is_some_and(|view| view.shows_ask(cx)) {
+                    changed |= read.insert(key);
+                } else {
+                    notices.extend(swarm.ask_notice().map(|text| notice(text, true)));
                 }
             }
             if swarm.live() {
@@ -260,17 +272,22 @@ impl PaddockWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let asks = |swarm: &Swarm| swarm.question_key().or_else(|| swarm.ask_key());
         let key = match needs {
-            true => self.swarm(id).and_then(Swarm::question_key),
+            true => self.swarm(id).and_then(asks),
             false => self.swarm(id).map(Swarm::read_key),
         };
+        let builds = self.swarm(id).is_some_and(Swarm::builds);
         if let (Some(read), Some(key)) = (&mut self.swarms.read, key)
             && read.insert(key)
         {
             let _ = swarm::save_read(read);
         }
         self.show_swarm(id, window, cx);
-        if needs && let Some(view) = self.swarms.views.get(id) {
+        if needs
+            && !builds
+            && let Some(view) = self.swarms.views.get(id)
+        {
             view.update(cx, |view, cx| view.answer_first(window, cx));
         }
     }
@@ -587,6 +604,7 @@ impl PaddockWindow {
                 SwarmEvent::Tell(text) => this.tell_swarm(&of, text.clone(), window, cx),
                 SwarmEvent::Ask(text) => this.ask_swarm(&of, text.clone(), window, cx),
                 SwarmEvent::Answer(n, text) => this.answer_swarm(&of, *n, text.clone(), window, cx),
+                SwarmEvent::Decide(decision) => this.decide_swarm(&of, decision, window, cx),
                 SwarmEvent::Stop => this.stop_swarm(&of, window, cx),
                 SwarmEvent::Close => this.close_swarm(&of, window, cx),
                 SwarmEvent::Send => this.send_swarm(&of, window, cx),
@@ -601,6 +619,7 @@ impl PaddockWindow {
                         // These are for the whole alone.
                         SwarmEvent::Ask(_)
                         | SwarmEvent::Answer(..)
+                        | SwarmEvent::Decide(_)
                         | SwarmEvent::Close
                         | SwarmEvent::Send
                         | SwarmEvent::In(..) => {}
@@ -1097,16 +1116,52 @@ impl PaddockWindow {
         .detach();
     }
 
-    /// Stops the discussion.
+    /// What the user decided about one that writes: its plan, its limits or one of its agents.
+    fn decide_swarm(
+        &mut self,
+        id: &str,
+        decision: &Decision,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (id, of, decision) = (id.to_owned(), id.to_owned(), decision.clone());
+        let decided = cx.background_spawn(async move {
+            swarm_build::decide(swarm::PROGRAM, &of, &decision, &AtomicBool::new(false))
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = decided.await.map_err(|refusal| refusal.message);
+            let _ = this.update_in(cx, |this, window, cx| {
+                if let Some(view) = this.swarms.views.get(&id) {
+                    view.update(cx, |view, cx| view.decided(result, cx));
+                }
+                this.parts(0).0.read(cx).refresh();
+                this.read_again(&id, window, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Stops the discussion, or the writing.
     fn stop_swarm(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        // One that writes rings however it ended, but for the user who ends it here.
+        let ends = self.swarm(id).filter(|swarm| swarm.builds());
+        let ends = ends.map(Swarm::read_key);
+        let builds = ends.is_some();
+        self.mark_read(ends.as_deref(), true);
         let (id, of) = (id.to_owned(), id.to_owned());
         let stopped = cx.background_spawn(async move {
-            swarm::stop(swarm::PROGRAM, &of, &AtomicBool::new(false))
+            match builds {
+                true => swarm_build::stop(swarm::PROGRAM, &of, &AtomicBool::new(false)),
+                false => swarm::stop(swarm::PROGRAM, &of, &AtomicBool::new(false)),
+            }
         });
         cx.spawn_in(window, async move |this, cx| {
             let result = stopped.await;
             let result = result.map_err(|refusal| format!("Couldn’t stop it: {refusal}"));
             let _ = this.update_in(cx, |this, window, cx| {
+                if result.is_err() {
+                    this.mark_read(ends.as_deref(), false);
+                }
                 if let Some(view) = this.swarm_page(&id, cx) {
                     view.update(cx, |view, cx| view.stopped(result, cx));
                 }
@@ -1115,6 +1170,19 @@ impl PaddockWindow {
             });
         })
         .detach();
+    }
+
+    /// The notice `key` as one that was read, or as one that was not.
+    fn mark_read(&mut self, key: Option<&str>, read: bool) {
+        let Some(key) = key else { return };
+        let all = self.swarms.read.get_or_insert_with(swarm::load_read);
+        let changed = match read {
+            true => all.insert(key.to_owned()),
+            false => all.remove(key),
+        };
+        if changed {
+            let _ = swarm::save_read(all);
+        }
     }
 
     /// Ends its agents once it is over, from its table or its row, which both say how it goes.
@@ -1135,11 +1203,12 @@ impl PaddockWindow {
                     room.closing = false;
                     match (result, &mut room.swarm) {
                         // It is, before ranch is asked again.
-                        (Ok(()), Some(swarm)) => {
-                            Rc::make_mut(swarm).phase = "closed".into();
+                        (Ok(kept), Some(swarm)) => {
+                            let swarm = Rc::make_mut(swarm);
+                            (swarm.phase, swarm.kept) = ("closed".into(), Some(kept));
                             room.sent = None;
                         }
-                        (Ok(()), None) => {}
+                        (Ok(_), None) => {}
                         (Err(refusal), swarm) => {
                             let left = match swarm {
                                 Some(swarm) => swarm.called(&refusal.failed),
@@ -5350,5 +5419,261 @@ esac
         save_task(&root, cx);
         let now = std::fs::read_to_string(&file).unwrap();
         assert_eq!(now, text.replace("任务：Split", "任务：Another"));
+    }
+
+    /// A ranch with one that writes, which writes all it is told down in `did`, and takes an
+    /// answer only to the ask whose number is in `n`.
+    const WRITER: &str = r#"#!/bin/sh
+shift
+case "$1" in
+ls) cat "$HOME/swarms" ;;
+show) cat "$HOME/after-0" ;;
+*) echo "$*" >> "$HOME/did" ;;
+esac
+case "$1" in
+approve|reject)
+    if [ "$3" != "$(cat "$HOME/n")" ]; then
+        echo '{"ok":false,"error":"denied","message":"编号与当前请求不符，请重新查看"}'
+        exit 4
+    fi ;;
+esac
+case "$1" in ls|show) ;; *) echo '{"ok":true}' ;; esac
+"#;
+
+    /// [`ID`]'s swarm writes the task P9-4 with two writers and three parts, changed by `with`.
+    fn writes(phase: &str, with: Value) {
+        let part = |n: usize, member: &str, state: &str| {
+            json!({"n": n, "title": format!("Part {n}"), "detail": "", "member": member,
+                "after": [], "files_hint": [], "files": [], "added_at": null, "state": state,
+                "problem": null, "waiting_for": [], "returns": 0,
+                "branch": format!("p9-4.{n}"), "report": null})
+        };
+        let member = |id: &str, name: &str, state: &str, part: Option<usize>| {
+            let role = if name == "leader" { "leader" } else { "member" };
+            json!({"id": id, "role": role, "agent": format!("swarm/{ID}/{name}"), "instance": "i",
+                "part": part, "state": state, "turns_left": null, "problem": null})
+        };
+        let mut swarm = json!({"mode": "build", "task": "P9-4", "branch": "p9-4",
+            "cwd": home("repo-side"), "agents": 2, "agents_now": 2, "minutes": 60, "turns": null,
+            "ask": null, "questions": [], "repo_changes": [],
+            "parts": [part(1, "claude", "working"), part(2, "codex", "working"),
+                part(3, "claude", "waiting")],
+            "members": [member("组长", "leader", "waiting", None),
+                member("claude", "claude", "thinking", Some(1)),
+                member("codex", "codex", "thinking", Some(2))]});
+        for (key, value) in with.as_object().into_iter().flatten() {
+            swarm[key] = value.clone();
+        }
+        if let Some(n) = swarm["ask"]["n"].as_u64() {
+            std::fs::write(home("n"), n.to_string()).unwrap();
+        }
+        runs(phase, 0, swarm);
+    }
+
+    fn plan(n: usize) -> Value {
+        json!({"ask": {"n": n, "kind": "plan", "text": "先定怎么存。"}, "elapsed": 0,
+            "agents_now": 0})
+    }
+
+    /// What the window had ranch do since this was asked last.
+    fn did() -> Vec<String> {
+        let did = written("did");
+        let _ = std::fs::remove_file(home("did"));
+        did.lines().map(str::to_owned).collect()
+    }
+
+    fn at_writer(name: &str) -> bool {
+        let here = at_home(name);
+        if here {
+            std::fs::write(home("ranch"), WRITER).unwrap();
+            std::fs::copy(home("agents"), home("ls")).unwrap();
+        }
+        here
+    }
+
+    #[gpui::test]
+    fn a_plan_is_started_or_made_anew_never_another_than_was_seen(cx: &mut gpui::TestAppContext) {
+        if !at_writer("a_plan_is_started_or_made_anew_never_another_than_was_seen") {
+            return;
+        }
+        writes("planning", plan(1));
+        let (_, cx) = open(cx);
+        table(cx);
+        assert!(there(cx, "swarm-plan-1") && there(cx, "swarm-part-3"));
+        // The lead has made another by the time this one is started.
+        std::fs::write(home("n"), "2").unwrap();
+        click(cx, "swarm-start");
+        until(cx, "refused", |cx| there(cx, "swarm-undecided"));
+        assert_eq!(did(), [format!("approve {ID} 1")]);
+        writes("planning", plan(2));
+        until(cx, "the new plan", |cx| there(cx, "swarm-plan-2"));
+        assert!(there(cx, "swarm-undecided"), "it says that it is another");
+        settle(cx, 3);
+        assert_eq!(did(), [""; 0], "nobody agreed to that one");
+
+        // That one is not wanted, in a word.
+        click(cx, "swarm-split");
+        click(cx, "swarm-split-send");
+        cx.simulate_input("Two are enough");
+        click(cx, "swarm-split-send");
+        until(cx, "sent back", |cx| !there(cx, "swarm-split-words"));
+        assert_eq!(did(), [format!("reject {ID} 2 Two are enough")]);
+
+        // The next is, with more time: that goes first.
+        writes("planning", plan(3));
+        until(cx, "the third plan", |cx| there(cx, "swarm-plan-3"));
+        assert!(!there(cx, "swarm-undecided"));
+        click(cx, "swarm-minutes-more");
+        click(cx, "swarm-start");
+        until(cx, "started", |_| written("did").contains("approve"));
+        let limit = format!("limit {ID} --minutes 75");
+        assert_eq!(did(), [limit, format!("approve {ID} 3")]);
+
+        // For fewer agents than it needs it is made anew, and never started.
+        writes("planning", plan(4));
+        until(cx, "the fourth plan", |cx| there(cx, "swarm-plan-4"));
+        click(cx, "swarm-agents-less");
+        click(cx, "swarm-start");
+        until(cx, "fewer", |_| !written("did").is_empty());
+        settle(cx, 2);
+        assert_eq!(did(), [format!("limit {ID} --agents 1")]);
+    }
+
+    #[gpui::test]
+    fn limits_change_when_asked_for_and_at_any_time(cx: &mut gpui::TestAppContext) {
+        if !at_writer("limits_change_when_asked_for_and_at_any_time") {
+            return;
+        }
+        let more = |n: usize| {
+            json!({"ask": {"n": n, "kind": "limit", "text": "又多一件。", "agents": 3,
+                "minutes": 60}})
+        };
+        writes("building", more(4));
+        let (_, cx) = open(cx);
+        table(cx);
+        assert!(there(cx, "swarm-plan-4") && !there(cx, "swarm-start"));
+        click(cx, "swarm-stay");
+        until(cx, "refused", |_| !written("did").is_empty());
+        assert_eq!(did(), [format!("reject {ID} 4 {}", swarm_build::STAY)]);
+        writes("building", more(5));
+        until(cx, "another", |cx| there(cx, "swarm-plan-5"));
+        click(cx, "swarm-allow");
+        until(cx, "allowed", |_| !written("did").is_empty());
+        assert_eq!(did(), [format!("approve {ID} 5")]);
+
+        // Nobody asks: as the user likes. Left without `Done`, nothing was set.
+        writes("building", json!({}));
+        until(cx, "no ask", |cx| !there(cx, "swarm-plan-5"));
+        click(cx, "swarm-limits");
+        click(cx, "swarm-agents-more");
+        click(cx, "swarm-limits");
+        assert!(!there(cx, "swarm-limits-panel"));
+        click(cx, "swarm-limits");
+        click(cx, "swarm-minutes-more");
+        click(cx, "swarm-minutes-more");
+        click(cx, "swarm-limits-done");
+        until(cx, "set", |cx| !there(cx, "swarm-limits-panel"));
+        assert_eq!(did(), [format!("limit {ID} --minutes 90")]);
+
+        // One agent ended, asked about once more.
+        click(cx, "swarm-part-2");
+        click(cx, "swarm-one-stop");
+        assert_eq!(did(), [""; 0]);
+        click(cx, "swarm-one-yes");
+        until(cx, "stopped", |_| !written("did").is_empty());
+        assert_eq!(did(), [format!("stop {ID}/codex")]);
+    }
+
+    #[gpui::test]
+    fn one_that_writes_rings_for_three_things_and_once_for_each(cx: &mut gpui::TestAppContext) {
+        if !at_writer("one_that_writes_rings_for_three_things_and_once_for_each") {
+            return;
+        }
+        let question = json!([{"n": 1, "to": "demo/main", "text": "合用吗？", "asked_at": 1.0,
+            "expires_at": null, "state": "waiting", "answer": null, "answered_by": null}]);
+        let says = |root: &Entity<PaddockWindow>, cx: &VisualTestContext| {
+            let rings = ringing(root, cx).into_iter();
+            rings.map(|item| item.note).collect::<Vec<_>>()
+        };
+        writes("planning", json!({"elapsed": 0}));
+        let (root, cx) = open(cx);
+        cx.deactivate_window();
+        cx.update(|window, _| window.activate_window());
+        until(cx, "a row", |cx| there(cx, "swarm-row-261231-1"));
+        settle(cx, 3);
+        assert_eq!(says(&root, cx), [""; 0]);
+
+        // The plan, until it was seen; each ask is one of its own.
+        writes("planning", plan(1));
+        until(cx, "a ring", |cx| says(&root, cx).len() == 1);
+        assert!(says(&root, cx)[0].contains("先定怎么存。"));
+        table(cx);
+        until(cx, "seen", |cx| says(&root, cx).is_empty());
+        cx.simulate_keystrokes("cmd-w");
+        settle(cx, 3);
+        assert_eq!(says(&root, cx), [""; 0], "once");
+        writes("planning", plan(2));
+        until(cx, "a ring", |cx| says(&root, cx).len() == 1);
+
+        // Nothing on its way rings, nor what its lead asks the controller, nor one stopped by an
+        // error.
+        let failed = json!({"ok": true, "name": format!("swarm/{ID}/codex"), "instance": "i",
+            "kind": "codex", "state": "idle", "state_started": 100.0,
+            "failure": {"category": "server"}, "labels": {"swarm": ID}});
+        write(&format!("status-swarm_{ID}_codex"), &failed);
+        for phase in ["building", "finishing", "building"] {
+            writes(phase, json!({"questions": question}));
+            settle(cx, 8);
+            assert_eq!(says(&root, cx), [""; 0], "{phase}");
+        }
+
+        // An agent that waits for the user does, by itself.
+        let mut waits = failed.clone();
+        (waits["state"], waits["failure"]) = (json!("blocked"), Value::Null);
+        write(&format!("status-swarm_{ID}_codex"), &waits);
+        until(cx, "an agent", |cx| says(&root, cx).len() == 1);
+        waits["state"] = json!("working");
+        write(&format!("status-swarm_{ID}_codex"), &waits);
+        until(cx, "at work", |cx| says(&root, cx).is_empty());
+
+        // And its end, however it came.
+        let over = json!({"end_reason": "timeout", "postman": "exited", "elapsed": 3600});
+        writes("ended", over);
+        until(cx, "the end", |cx| says(&root, cx).len() == 1);
+        assert!(says(&root, cx)[0].starts_with("Ran out of time"));
+        // Without a word of the lead: the report says what is in, the board is a click away.
+        click(cx, "swarm-row-261231-1");
+        until(cx, "a report", |cx| there(cx, "swarm-out"));
+        until(cx, "seen", |cx| says(&root, cx).is_empty());
+        assert!(there(cx, "swarm-unsaid") && !there(cx, "swarm-board"));
+        assert!(
+            there(cx, "swarm-part-1") && !there(cx, "swarm-send"),
+            "no follow-up"
+        );
+        click(cx, "swarm-page-board");
+        assert!(there(cx, "swarm-board"));
+    }
+
+    #[gpui::test]
+    fn a_card_whose_plan_waits_says_that_it_needs_the_user(cx: &mut gpui::TestAppContext) {
+        if !at_writer("a_card_whose_plan_waits_says_that_it_needs_the_user") {
+            return;
+        }
+        let repo = tasks("repo");
+        writes("planning", plan(1));
+        let (root, cx) = open(cx);
+        board(&root, &repo, cx);
+        let needs = |root: &Entity<PaddockWindow>, cx: &VisualTestContext| {
+            root.read_with(cx, |root, cx| root.kanban.read(cx).needs_you("P9-4"))
+        };
+        until(cx, "a line", |cx| {
+            line(&root, "P9-4", cx).is_some_and(|line| line.0 == "Look at the plan")
+        });
+        assert!(needs(&root, cx));
+        writes("building", json!({}));
+        until(cx, "at it", |cx| {
+            line(&root, "P9-4", cx).is_some_and(|line| line.0 == "0 of 3 parts done")
+        });
+        assert!(!needs(&root, cx));
     }
 }

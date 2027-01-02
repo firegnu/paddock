@@ -145,6 +145,10 @@ fn controller(a: &Agent) -> bool {
 pub fn ringing(panel: &Panel, corral_error: Option<&str>, now: f64) -> Vec<Item> {
     let mut items = attention::items(panel, corral_error, now);
     items.retain(|item| {
+        let writes = (item.agent.as_ref()).is_some_and(|name| panel.writers.contains(name));
+        if item.kind == attention::Kind::Error && writes {
+            return false;
+        }
         item.needs()
             || panel
                 .agents

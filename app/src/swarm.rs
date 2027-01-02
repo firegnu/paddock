@@ -10,6 +10,7 @@
 //! blocks, so call them off the UI thread.
 use crate::{
     corral::Agent,
+    swarm_build::{self, Ask, Job, Kept},
     swarm_groups::{self, Group, Question, Waits},
     swarm_roster::{Choice, Handed, Row},
 };
@@ -100,6 +101,9 @@ pub struct Member {
     /// What was chosen for it when it was started; none where it runs as it is set to itself.
     pub model: Option<String>,
     pub effort: Option<String>,
+    /// The number of the part it has in hand, where the swarm writes (P5-274b).
+    #[serde(rename = "part", deserialize_with = "swarm_build::soft")]
+    pub job: Option<usize>,
 }
 
 impl Member {
@@ -126,7 +130,7 @@ impl Member {
             _ if closed => Tone::Plain,
             "thinking" if live => Tone::Work,
             "needs_you" => Tone::Wait,
-            "failed" | "gone" => Tone::Bad,
+            "failed" | "gone" | "stuck" => Tone::Bad,
             _ => Tone::Plain,
         }
     }
@@ -245,7 +249,8 @@ pub struct Swarm {
     /// Seconds gone by in this round, those the Mac slept left out.
     pub elapsed: f64,
     pub minutes: f64,
-    /// How many times each may speak.
+    /// How many times each may speak; of no meaning to one that writes.
+    #[serde(deserialize_with = "swarm_build::soft")]
     pub turns: usize,
     pub members: Vec<Member>,
     pub messages: Vec<Message>,
@@ -268,6 +273,25 @@ pub struct Swarm {
     pub questions: Option<Vec<Question>>,
     /// What holds the meeting up: `question`, or the group sent back to it, `g2`.
     pub waiting_for: Option<String>,
+    /// `build` for one that writes its task (P5-274b), which alone has all of these: the branch
+    /// its result is on, how many may write at once and how many there are, what the lead waits
+    /// for the user to decide, the parts, and what changed meanwhile in the main worktree.
+    pub mode: Option<String>,
+    #[serde(deserialize_with = "swarm_build::soft")]
+    pub branch: String,
+    #[serde(rename = "agents", deserialize_with = "swarm_build::soft")]
+    pub most: usize,
+    #[serde(rename = "agents_now", deserialize_with = "swarm_build::soft")]
+    pub here: usize,
+    #[serde(deserialize_with = "swarm_build::soft")]
+    pub ask: Option<Ask>,
+    #[serde(rename = "parts", deserialize_with = "swarm_build::soft")]
+    pub jobs: Vec<Job>,
+    #[serde(deserialize_with = "swarm_build::soft")]
+    pub repo_changes: Vec<String>,
+    /// What closing it left where it was, which only the answer to that says.
+    #[serde(skip)]
+    pub kept: Option<Kept>,
     /// How many of a split one's agents corral lists, as the window counted them.
     #[serde(skip)]
     pub listed: usize,
@@ -312,6 +336,7 @@ impl Swarm {
         *self = Swarm {
             messages: Vec::new(),
             listed: self.listed,
+            kept: self.kept.take(),
             ..next
         };
         self.messages = messages;
@@ -523,8 +548,9 @@ impl Swarm {
             "thinking" => "Thinking",
             "needs_you" => "Needs you",
             "starting" => "Not open yet",
-            "failed" => "Stopped working",
+            "failed" | "stuck" => "Stopped working",
             "gone" => "Gone",
+            "dismissed" => "Let go",
             other => other,
         }
     }
@@ -547,13 +573,17 @@ impl Swarm {
 
     /// The tone of `member`'s state; plain once the swarm is closed.
     pub fn tone(&self, member: &Member) -> Tone {
-        member.tone(self.live(), self.closed())
+        // Ranch ends them all with one that writes, and one who left it meanwhile has no part any
+        // more: what is wrong then is the part's (P5-274b).
+        let left = !self.live() || !member.leader() && !member.here();
+        member.tone(self.live(), self.closed() || self.builds() && left)
     }
 
     /// The tone of the one among the agents that matters most, for the tab's dot.
     pub fn worst(&self) -> Tone {
         let own = self.members.iter().map(|m| self.tone(m));
-        let tones: Vec<Tone> = own.chain(self.split_tones()).collect();
+        let asks = self.asks().map(|_| Tone::Wait);
+        let tones: Vec<Tone> = own.chain(self.split_tones()).chain(asks).collect();
         let first = [Tone::Wait, Tone::Bad, Tone::Work];
         let found = first.into_iter().find(|tone| tones.contains(tone));
         found.unwrap_or(Tone::Plain)
@@ -563,6 +593,9 @@ impl Swarm {
     pub fn summary(&self) -> (String, Tone) {
         if self.closed() {
             return ("Closed".into(), Tone::Plain);
+        }
+        if self.builds() {
+            return self.build_summary();
         }
         if self.fruitless() {
             return ("No result".into(), Tone::Bad);
@@ -607,6 +640,9 @@ impl Swarm {
         let plain = |words: &str| (String::new(), words.to_owned(), Tone::Plain);
         if self.closed() {
             return plain("Closed.");
+        }
+        if self.builds() {
+            return self.build_headline();
         }
         if self.fruitless() {
             return plain(&match self.sent_back() {
@@ -662,6 +698,9 @@ impl Swarm {
     pub fn steps(&self) -> Vec<Step> {
         if self.grouped() {
             return self.split_steps();
+        }
+        if self.builds() {
+            return self.build_steps();
         }
         let phases = match self.follow_ups() {
             0 => &PHASES[..],
@@ -738,6 +777,9 @@ impl Swarm {
 
     /// The Inbox row, or its longer explanation when the row is selected.
     pub(crate) fn result_notice(&self, detail: bool) -> String {
+        if self.builds() {
+            return self.build_notice(detail);
+        }
         if self.fruitless() {
             return match detail {
                 true => format!("No result. {}", self.why_fruitless()),
@@ -787,6 +829,9 @@ impl Swarm {
 
     /// What closing it does, to be asked about before it is done.
     pub fn closes(&self) -> String {
+        if self.builds() {
+            return "Deletes their worktrees and branches, but nothing that isn’t in.".into();
+        }
         let kept = match self.paper() {
             Some(_) if self.grouped() => "The boards and conclusions are kept.",
             None if self.grouped() => "The boards are kept.",
@@ -874,6 +919,10 @@ impl Swarm {
         if let (Some((name, _)), false) = (stuck, self.lost()) {
             (talk.words, talk.tone) = (format!("{name} needs you"), Tone::Wait);
         }
+        if self.builds() {
+            (talk.words, talk.tone) = self.build_summary();
+            talk.needs = talk.tone == Tone::Wait;
+        }
         if let Some(Waits::User(_)) = self.waits() {
             (talk.words, talk.tone) = ("Has a question for you".into(), Tone::Wait);
         }
@@ -898,6 +947,8 @@ pub struct Talk {
     pub live: bool,
     /// What its time is counted from: when its round was started, or ended once it has.
     pub since: f64,
+    /// It is one that writes the task and waits for the user: so does the task (P5-274b).
+    pub needs: bool,
 }
 
 /// `ls`' line for a swarm, as far as paddock goes by it.
@@ -924,6 +975,19 @@ pub struct Listed {
     /// As in [`Swarm`].
     pub round: Option<usize>,
     pub round_started_at: Option<f64>,
+    /// As in [`Swarm`], for one that writes; the parts only how many there are, and how many of
+    /// them are in.
+    pub mode: Option<String>,
+    #[serde(deserialize_with = "swarm_build::soft")]
+    pub ask: Option<Ask>,
+    #[serde(rename = "agents", deserialize_with = "swarm_build::soft")]
+    pub most: usize,
+    #[serde(deserialize_with = "swarm_build::soft")]
+    pub minutes: f64,
+    #[serde(deserialize_with = "swarm_build::soft")]
+    pub parts: usize,
+    #[serde(deserialize_with = "swarm_build::soft")]
+    pub collected: usize,
 }
 
 impl Listed {
@@ -984,13 +1048,14 @@ impl Listed {
             false if closed => (self.end().0, Tone::Plain),
             false => ("No conclusion", Tone::Plain),
         };
-        let words = words.to_owned();
+        let (words, tone) = self.built().unwrap_or((words.to_owned(), tone));
         let ended = self.ended_at.filter(|_| !live);
         Some(Talk {
             id: self.id.clone(),
             task,
             cwd,
             started_at: self.started_at,
+            needs: self.mode.is_some() && live && tone == Tone::Wait,
             words,
             tone,
             live,
@@ -1480,9 +1545,11 @@ pub fn stop(program: &str, id: &str, cancel: &AtomicBool) -> Result<(), Refusal>
     call::<Value>(program, &["stop", id], TIMEOUT, cancel).map(|_| ())
 }
 
-/// Ends its agents. Those it could not end are in the refusal, and it can be asked again.
-pub fn close(program: &str, id: &str, cancel: &AtomicBool) -> Result<(), Refusal> {
-    call::<Value>(program, &["close", id], CLOSING, cancel).map(|_| ())
+/// Ends its agents. Those it could not end are in the refusal, and it can be asked again. What one
+/// that wrote leaves where it is comes back (P5-274b).
+pub fn close(program: &str, id: &str, cancel: &AtomicBool) -> Result<Kept, Refusal> {
+    let closed: Value = call(program, &["close", id], CLOSING, cancel)?;
+    Ok(serde_json::from_value(closed["kept"].clone()).unwrap_or_default())
 }
 
 #[cfg(test)]

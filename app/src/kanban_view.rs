@@ -916,6 +916,13 @@ impl KanbanView {
         }
         let talks = board.as_ref().map(|board| self.talks_of(&board.repo));
         let talks = talks.unwrap_or_default();
+        // Written by a swarm that waits for the user, it does not look as if it went on (P5-274b).
+        for card in board
+            .iter_mut()
+            .flat_map(|board| board.columns.iter_mut().flatten())
+        {
+            card.needs_you |= talks.get(&card.id).is_some_and(|(talk, _)| talk.needs);
+        }
         if board == self.board && talks == self.talks {
             return false;
         }
@@ -1058,6 +1065,16 @@ impl KanbanView {
     pub fn talk(&self, id: &str) -> Option<(&Talk, &str)> {
         let (talk, time) = self.talks.get(id)?;
         Some((talk, time))
+    }
+
+    /// Whether the card of the task `id` says that it needs the user.
+    #[cfg(test)]
+    pub fn needs_you(&self, id: &str) -> bool {
+        let board = self.board.as_ref();
+        let mut cards = board
+            .into_iter()
+            .flat_map(|board| board.columns.iter().flatten());
+        cards.any(|card| card.id == id && card.needs_you)
     }
 
     #[cfg(test)]
