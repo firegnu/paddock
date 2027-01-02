@@ -23,6 +23,11 @@ pub(super) struct Desk {
     /// The writer who is to be stopped, asked about once more.
     pub stopping: Option<String>,
     pub rows: ScrollHandle,
+    /// Whether it is known who wrote when: then there is a timeline, and the board is another (P5-283).
+    pub timed: bool,
+    /// The message that stands out on both, by its number, and those opened to their last line.
+    pub lit: Option<usize>,
+    pub whole: HashSet<usize>,
     /// Where what opens that panel was drawn.
     pub pill: Rc<Cell<Bounds<Pixels>>>,
     _typing: Subscription,
@@ -49,6 +54,9 @@ impl Desk {
             refused: None,
             stopping: None,
             rows: ScrollHandle::new(),
+            timed: false,
+            lit: None,
+            whole: HashSet::new(),
             pill: Rc::default(),
             _typing: typing,
         }
@@ -91,6 +99,23 @@ impl SwarmView {
     pub(super) fn unfold(&mut self, n: usize, cx: &mut Context<Self>) {
         self.desk.open = (self.desk.open != Some(n)).then_some(n);
         self.desk.stopping = None;
+        cx.notify();
+    }
+
+    /// The message `n` stands out with its arrow, or none does.
+    pub(super) fn light(&mut self, n: Option<usize>, cx: &mut Context<Self>) {
+        self.desk.lit = n;
+        cx.notify();
+    }
+
+    /// Shows all of the message `n` at the board's line `at`, or its beginning again.
+    pub(super) fn open_words(&mut self, n: usize, at: usize, cx: &mut Context<Self>) {
+        if !self.desk.whole.remove(&n) {
+            self.desk.whole.insert(n);
+        }
+        // What is over it stays where it is, at the board's end too.
+        self.list.pause_following_tail();
+        self.list.remeasure_items(at..at + 1);
         cx.notify();
     }
 

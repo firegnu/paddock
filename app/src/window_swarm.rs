@@ -5676,4 +5676,155 @@ case "$1" in ls|show) ;; *) echo '{"ok":true}' ;; esac
         });
         assert!(!needs(&root, cx));
     }
+
+    /// What [`writes`] wrote, begun at 1000 by claude and codex, with these messages: who said it,
+    /// how long after that, and what; and with how often claude's part was sent back, and when.
+    fn talks(said: &[(&str, f64, &str)], back: &[f64]) {
+        writes("building", json!({}));
+        let text = std::fs::read_to_string(home("after-0")).unwrap();
+        let mut swarm: Value = serde_json::from_str(&text).unwrap();
+        let run = |member: &str, from: f64, back: Option<f64>| {
+            json!({"member": member, "started_at": from, "submitted_at": back.map(|at| at - 1.0),
+                "ended_at": back, "result": back.map(|_| "returned")})
+        };
+        let mut runs = Vec::new();
+        let mut from = 1000.0;
+        for at in back {
+            runs.push(run("claude", from, Some(1000.0 + at)));
+            from = 1000.0 + at;
+        }
+        runs.push(run("claude", from, None));
+        swarm["parts"][0]["runs"] = json!(runs);
+        swarm["parts"][1]["runs"] = json!([run("codex", 1000.0, None)]);
+        swarm["parts"][2]["runs"] = json!([]);
+        swarm["parts"][2]["branch"] = Value::Null;
+        let messages = said.iter().enumerate().map(|(i, (from, at, text))| {
+            let role = if *from == swarm::LEADER {
+                "leader"
+            } else {
+                "member"
+            };
+            json!({"n": i + 1, "from": from, "role": role, "at": 1000.0 + at, "text": text})
+        });
+        swarm["messages"] = messages.collect();
+        write("after-0", &swarm);
+    }
+
+    fn at(cx: &mut VisualTestContext, what: &'static str) -> Bounds<Pixels> {
+        cx.debug_bounds(what).expect(what)
+    }
+
+    /// Selects the words of a message from its left end to well into them.
+    fn select(cx: &mut VisualTestContext, what: &'static str) -> String {
+        let words = at(cx, what);
+        let from = point(words.left() + px(16.0), words.top() + px(40.0));
+        let to = point(from.x + px(120.0), from.y);
+        cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        copied(cx)
+    }
+
+    fn copied(cx: &mut VisualTestContext) -> String {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(String::new()));
+        cx.simulate_keystrokes("cmd-c");
+        let item = cx.read_from_clipboard();
+        item.and_then(|item| item.text()).unwrap_or_default()
+    }
+
+    const LONG: &str = "@codex It keeps one page for each agent, by the machine, the name and the \
+        instance, and gives back an empty one where there is none. Ask it by page_of(agent). What \
+        is opened in the background is only told of, and never turned to. Once an agent is gone \
+        its page goes too, and one that is renamed keeps its own, for the instance stays the same.";
+
+    #[gpui::test]
+    fn an_arrow_and_its_message_light_each_other_up(cx: &mut gpui::TestAppContext) {
+        if !at_writer("an_arrow_and_its_message_light_each_other_up") {
+            return;
+        }
+        // Who wrote when is not known: as it was.
+        writes("building", json!({}));
+        let (root, cx) = open(cx);
+        table(cx);
+        assert!(there(cx, "swarm-who-codex") && !there(cx, "swarm-timeline"));
+        let said: Vec<_> = (0..12)
+            .map(|i| match i % 2 {
+                0 => ("claude", i as f64 * 1.5e8, LONG),
+                _ => (
+                    swarm::LEADER,
+                    i as f64 * 1.5e8,
+                    "@claude Fine, go on like that then.",
+                ),
+            })
+            .collect();
+        talks(&said, &[]);
+        until(cx, "a timeline", |cx| there(cx, "swarm-arrow-12"));
+        assert!(there(cx, "swarm-who-codex") && there(cx, "swarm-bar-2-0"));
+        let lit = |cx: &VisualTestContext| view(&root, cx).read_with(cx, |view, _| view.lit());
+        assert!(!there(cx, "swarm-message-2"), "the board is at its end");
+
+        // To its message.
+        click(cx, "swarm-arrow-2");
+        cx.run_until_parked();
+        assert_eq!(lit(cx), Some(2));
+        let board = at(cx, "swarm-board");
+        assert!(board.contains(&at(cx, "swarm-message-2").center()));
+        // To its arrow, and the board stays as it is.
+        let was = at(cx, "swarm-message-3");
+        click(cx, "swarm-message-3");
+        assert_eq!(lit(cx), Some(3));
+        assert_eq!(at(cx, "swarm-message-3"), was);
+        // What is selected is no click, and what is copied is what was selected.
+        let words = select(cx, "swarm-message-2");
+        assert!(
+            "@claude Fine, go on like that then.".contains(&words) && words.len() > 5,
+            "{words:?}"
+        );
+        assert_eq!(lit(cx), Some(3));
+        // Once more, and it is as any other.
+        click(cx, "swarm-arrow-3");
+        assert_eq!(lit(cx), None);
+
+        // A part's row and its bar are chosen together.
+        click(cx, "swarm-bar-2-0");
+        assert!(there(cx, "swarm-part-more"));
+        click(cx, "swarm-part-2");
+        assert!(!there(cx, "swarm-part-more"));
+    }
+
+    #[gpui::test]
+    fn the_board_stays_where_it_is_read_when_more_comes(cx: &mut gpui::TestAppContext) {
+        if !at_writer("the_board_stays_where_it_is_read_when_more_comes") {
+            return;
+        }
+        let mut said: Vec<_> = (0..12)
+            .map(|i| ("claude", 1e8 * (i + 1) as f64, LONG))
+            .collect();
+        talks(&said, &[]);
+        let (root, cx) = open(cx);
+        table(cx);
+        until(cx, "a timeline", |cx| there(cx, "swarm-arrow-12"));
+        click(cx, "swarm-arrow-4");
+        cx.run_until_parked();
+        let short = at(cx, "swarm-message-4").size.height;
+        click(cx, "swarm-more-4");
+        assert!(at(cx, "swarm-message-4").size.height > short);
+        click(cx, "swarm-part-2");
+        let words = select(cx, "swarm-message-4");
+        assert!(words.len() > 5);
+        let was = at(cx, "swarm-message-4");
+
+        // The lead sent a part back before all that was said and in the middle of it, which is only
+        // heard of now; and there is more at the end.
+        said.push((swarm::LEADER, 1.4e9, "@claude Once more."));
+        talks(&said, &[0.5e8, 2.5e8, 4.5e8]);
+        until(cx, "more", |cx| there(cx, "swarm-arrow-13"));
+        settle(cx, 1);
+        let lines = view(&root, cx).read_with(cx, |view, _| view.lines());
+        assert_eq!(lines, 13 + 3);
+        assert_eq!(at(cx, "swarm-message-4"), was);
+        assert_eq!(copied(cx), words);
+        assert!(there(cx, "swarm-part-more"), "the row is still open");
+    }
 }

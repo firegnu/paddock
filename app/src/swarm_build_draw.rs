@@ -9,6 +9,7 @@ use crate::swarm_build::{AGENTS, Ask, Bounds, Decision, Job, MINUTES, MINUTES_ST
 /// and the arrow at its end, and the panel with the limits.
 const RIGHT: f32 = 28.0;
 const NUMBER: f32 = 26.0;
+pub(super) const NUMBER_SMALL: f32 = 22.0;
 const ARROW: f32 = 15.0;
 const LIMITS: f32 = 300.0;
 /// A line of why the lead asks, and the most of them; more of them scroll.
@@ -17,15 +18,29 @@ const WHY_LINES: f32 = 6.0;
 
 impl SwarmView {
     /// All but the board: the stage of one that writes.
-    pub(super) fn build(&self, swarm: &Swarm, look: &Look, cx: &mut Context<Self>) -> Div {
+    pub(super) fn build(
+        &self,
+        swarm: &Swarm,
+        wide: f32,
+        look: &Look,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let ui = &look.ui;
+        let timed = self.desk.timed;
+        let wide = wide - SIDE - RIGHT;
         let asks = swarm.asks();
         let reading = swarm.live() && swarm.jobs.is_empty();
         let rows: Vec<_> = (swarm.jobs.iter())
-            .map(|job| self.part_row(swarm, job, look, cx))
+            .map(|job| match timed {
+                true => self.job_row(swarm, job, wide, look, cx),
+                false => self.part_row(swarm, job, look, cx),
+            })
             .collect();
         let under_way = (!swarm.planned() && !reading).then(|| self.under_way(swarm, look, cx));
-        let here = (!swarm.planned()).then(|| self.here(swarm, look, cx));
+        let here = (!swarm.planned()).then(|| match timed {
+            true => self.timeline(swarm, wide, look, cx),
+            false => self.here(swarm, look, cx),
+        });
         let asked = asks.map(|ask| match ask.kind.as_str() {
             "plan" => self.ask_plan(swarm, ask, look, cx),
             _ => self.ask_more(swarm, ask, look, cx),
@@ -50,7 +65,7 @@ impl SwarmView {
                     .pb(ui.px(20.0))
                     .flex()
                     .flex_col()
-                    .gap(ui.px(8.0))
+                    .gap(ui.px(if timed { 1.0 } else { 8.0 }))
                     .children(under_way)
                     .children(here)
                     .when(reading && asks.is_none(), |list| {
@@ -108,7 +123,21 @@ impl SwarmView {
             all => done as f32 / all as f32,
         };
         let gone = (swarm.elapsed / 60.0) as u64;
+        let wrote = swarm.wrote(self.facts.now).filter(|_| self.desk.timed);
+        let wrote = wrote.filter(|_| !swarm.live()).map(|wrote| {
+            let took = swarm.took();
+            let over = match swarm.end_reason.as_deref() {
+                Some("done") => format!("finished in {took}"),
+                Some("timeout") => format!("out of time after {}", swarm.minutes),
+                _ => format!("stopped after {took}"),
+            };
+            div()
+                .debug_selector(|| "swarm-wrote".into())
+                .min_w(px(0.0))
+                .child(format!("{wrote} min of writing, {over}"))
+        });
         let time = match swarm.live() {
+            false if wrote.is_some() => div().into_any_element(),
             false => div()
                 .flex_shrink_0()
                 .child(match swarm.end_reason.as_deref() {
@@ -174,8 +203,10 @@ impl SwarmView {
                     )
                     .child("done"),
             )
-            .child(
-                div()
+            .children(wrote)
+            .child(match self.desk.timed {
+                true => div().flex_1(),
+                false => div()
                     .flex_1()
                     .min_w(ui.px(20.0))
                     .h(ui.px(5.0))
@@ -188,13 +219,13 @@ impl SwarmView {
                             .rounded_full()
                             .bg(ink.green),
                     ),
-            )
+            })
             .child(time)
             .children(panel)
     }
 
     /// Whether the window of `member` can be shown.
-    fn there(swarm: &Swarm, member: &Member) -> bool {
+    pub(super) fn there(swarm: &Swarm, member: &Member) -> bool {
         Self::opens(swarm, member) && member.here() && !member.unborn()
     }
 
@@ -269,6 +300,41 @@ impl SwarmView {
             .children(chips)
     }
 
+    /// A part's number in the colour of how far it is, or that it is in.
+    pub(super) fn part_number(&self, job: &Job, tone: Tone, size: f32, look: &Look) -> Div {
+        let (ui, ink) = (&look.ui, look.ink);
+        let color = toned(tone, ink);
+        div()
+            .flex_shrink_0()
+            .size(ui.px(size))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_full()
+            .border(ui.px(1.5))
+            .border_color(ink.text.opacity(0.0))
+            .text_size(ui.px(SMALL))
+            .line_height(ui.px(16.0))
+            .font_weight(FontWeight::SEMIBOLD)
+            .map(|number| match tone {
+                _ if self.swarm().is_some_and(Swarm::planned) => {
+                    number.bg(ink.text.opacity(0.08)).text_color(ink.dim)
+                }
+                Tone::Plain => number.bg(ink.text.opacity(0.08)).text_color(ink.dim),
+                Tone::Work => number.border_color(ink.blue).text_color(ink.blue),
+                Tone::Wait => number.bg(ink.yellow).text_color(on(ink.yellow, ink)),
+                _ => number.bg(color.opacity(0.18)).text_color(color),
+            })
+            .map(|number| match job.collected() {
+                true => number.child(footer_icon::sized(
+                    Icon::Check,
+                    ink.green,
+                    ui.scale(size * 0.54),
+                )),
+                false => number.child(job.n.to_string()),
+            })
+    }
+
     /// One part: its number, what it is, who does it and how far that is; open, all there is.
     fn part_row(
         &self,
@@ -284,30 +350,7 @@ impl SwarmView {
         let open = self.desk.open == Some(job.n);
         let color = toned(tone, ink);
         let n = job.n;
-        let number = div()
-            .flex_shrink_0()
-            .mt(ui.px(7.0))
-            .size(ui.px(NUMBER))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded_full()
-            .border(ui.px(1.5))
-            .border_color(ink.text.opacity(0.0))
-            .text_size(ui.px(SMALL))
-            .line_height(ui.px(16.0))
-            .font_weight(FontWeight::SEMIBOLD)
-            .map(|number| match tone {
-                _ if planned => number.bg(ink.text.opacity(0.08)).text_color(ink.dim),
-                Tone::Plain => number.bg(ink.text.opacity(0.08)).text_color(ink.dim),
-                Tone::Work => number.border_color(ink.blue).text_color(ink.blue),
-                Tone::Wait => number.bg(ink.yellow).text_color(on(ink.yellow, ink)),
-                _ => number.bg(color.opacity(0.18)).text_color(color),
-            })
-            .map(|number| match job.collected() {
-                true => number.child(footer_icon::sized(Icon::Check, ink.green, ui.scale(14.0))),
-                false => number.child(n.to_string()),
-            });
+        let number = self.part_number(job, tone, NUMBER, look).mt(ui.px(7.0));
         let title = div()
             .text_size(ui.px(14.5))
             .line_height(ui.px(20.0))
@@ -471,7 +514,13 @@ impl SwarmView {
 
     /// What is to be known of a part without opening it: that it waits for the user, what is wrong
     /// with it, and where what was not finished is.
-    fn part_note(&self, swarm: &Swarm, job: &Job, open: bool, look: &Look) -> Option<Div> {
+    pub(super) fn part_note(
+        &self,
+        swarm: &Swarm,
+        job: &Job,
+        open: bool,
+        look: &Look,
+    ) -> Option<Div> {
         let (ui, ink) = (&look.ui, look.ink);
         let note = div()
             .mt(ui.px(5.0))
@@ -502,7 +551,13 @@ impl SwarmView {
     }
 
     /// The rest of a part, once its row is open, and what can be done about who does it.
-    fn part_more(&self, swarm: &Swarm, job: &Job, look: &Look, cx: &mut Context<Self>) -> Div {
+    pub(super) fn part_more(
+        &self,
+        swarm: &Swarm,
+        job: &Job,
+        look: &Look,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let (ui, ink) = (&look.ui, look.ink);
         let fact = |label: &str, words: String| {
             div()
@@ -563,6 +618,15 @@ impl SwarmView {
             .line_height(ui.px(20.0))
             .text_color(ink.text)
             .when(!detail.is_empty(), |more| more.child(detail.to_owned()))
+            .children(
+                (self.desk.timed)
+                    .then(|| job.sent_back())
+                    .flatten()
+                    .map(|back| {
+                        let back = back.replacen('s', "S", 1);
+                        div().text_color(ink.dim).child(back)
+                    }),
+            )
             .children(files("Likely files", &job.files_hint))
             .children(files("Changing now", &job.files))
             .children(job.branch.clone().map(|branch| fact("Branch", branch)))

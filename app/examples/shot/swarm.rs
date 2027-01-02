@@ -134,6 +134,9 @@ impl Scene {
             "writes-expired" => Scene::Writes(writes::Stage::Expired),
             "writes-lost" => Scene::Writes(writes::Stage::Lost),
             "writes-ten" => Scene::Writes(writes::Stage::Ten),
+            "writes-swapped" => Scene::Writes(writes::Stage::Swapped),
+            "writes-busy" => Scene::Writes(writes::Stage::Busy),
+            "writes-old" => Scene::Writes(writes::Stage::Old),
             "writes-past" => Scene::WritesPast,
             many => match many.parse() {
                 Ok(count @ 2..=60) => Scene::Many(count),
