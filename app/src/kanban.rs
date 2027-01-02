@@ -158,7 +158,7 @@ impl std::fmt::Display for Problem {
             Problem::Priorities => write!(f, "More than one 优先： line; the first one counts"),
             Problem::Doer(said) => write!(
                 f,
-                "\u{201c}执行：{said}\u{201d} isn't 主控 or 派出, so the controller decides"
+                "\u{201c}执行：{said}\u{201d} isn't 主控, 派出 or swarm, so the controller decides"
             ),
             Problem::Doers => write!(f, "More than one 执行： line; the first one counts"),
             Problem::NoPlan => write!(
@@ -2876,7 +2876,7 @@ mod tests {
         );
         assert_eq!(
             Problem::Doer("dev".into()).to_string(),
-            "\u{201c}执行：dev\u{201d} isn't 主控 or 派出, so the controller decides"
+            "\u{201c}执行：dev\u{201d} isn't 主控, 派出 or swarm, so the controller decides"
         );
         assert_eq!(
             Problem::Doers.to_string(),

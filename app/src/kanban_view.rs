@@ -1688,8 +1688,6 @@ impl KanbanView {
         tasks
     }
 
-    /// Edit on a card: the task dialog on its task file, or, when its head cannot be read there,
-    /// the file in the user's editor.
     /// The card of the task file `file` of `repo`, while the board shows that.
     fn card_of(&self, repo: &Path, file: &str) -> Option<&Card> {
         let board = self.board.as_ref().filter(|board| board.repo == repo)?;
@@ -1710,6 +1708,8 @@ impl KanbanView {
         }
     }
 
+    /// Edit on a card: the task dialog on its task file, or, when its head cannot be read there,
+    /// the file in the user's editor.
     fn edit(&self, card: &Card, cx: &mut Context<Self>) {
         let (Some(board), Some(folder)) = (&self.board, self.folder()) else {
             return;
