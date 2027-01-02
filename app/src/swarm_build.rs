@@ -84,6 +84,22 @@ pub struct Job {
     /// What its writer said when handing it in.
     #[serde(deserialize_with = "soft")]
     pub report: String,
+    /// Each time somebody wrote it, in order (R99); none with an older ranch.
+    #[serde(deserialize_with = "soft")]
+    pub runs: Option<Vec<Run>>,
+}
+
+/// A time somebody wrote a part, in Unix seconds.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Run {
+    pub member: String,
+    pub started_at: f64,
+    /// When it was handed in.
+    pub submitted_at: Option<f64>,
+    pub ended_at: Option<f64>,
+    /// How it ended: `collected`, `returned`, `conflict`, `dropped`, `left` or `stopped`.
+    pub result: Option<String>,
 }
 
 impl Job {
@@ -579,6 +595,12 @@ pub fn decide(
 /// Ends all of it. With the program behind it gone this takes a while.
 pub fn stop(program: &str, id: &str, cancel: &AtomicBool) -> Result<(), Refusal> {
     call::<Value>(program, &["stop", id], ENDING, cancel).map(|_| ())
+}
+
+/// Whether `message`, which ranch wrote down itself, says that the user started the plan; the rest of
+/// it is why the plan is as it is.
+pub fn starts(message: &Message) -> bool {
+    noted(message) && message.text.trim_end().ends_with("分法已通过，开始计时")
 }
 
 /// Whether the program wrote `message` down itself, of something that was done.

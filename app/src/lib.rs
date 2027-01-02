@@ -109,6 +109,7 @@ pub mod swarm_roster;
 pub mod swarm_send_view;
 pub mod swarm_suggest;
 mod swarm_table;
+mod swarm_time;
 pub mod swarm_view;
 pub mod tab_fit;
 pub mod tab_stack;

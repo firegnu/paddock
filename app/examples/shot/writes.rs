@@ -37,6 +37,12 @@ pub enum Stage {
     Lost,
     /// Ten parts, under way.
     Ten,
+    /// What codex wrote was sent back, and then pi took it over; part 4 did not merge at once.
+    Swapped,
+    /// Ten who write at sixteen parts, with much said (P5-283).
+    Busy,
+    /// As `Done`, from a ranch that did not write down who wrote when.
+    Old,
 }
 
 /// A part: its title, who does it, those before it, what it is, and the files it likely changes.
@@ -103,6 +109,39 @@ const PARTS: [Part; 10] = [
     ("说明文档", "pi", &[4], "", "docs/DESIGN.md"),
 ];
 
+/// Those of `Busy`, the writers and what they say.
+const MANY: [&str; 16] = [
+    "存储格式",
+    "网页按 agent 分开",
+    "切换时换过去",
+    "后台只提示",
+    "重开还在",
+    "结束后清掉",
+    "远端机器",
+    "测试用假网页",
+    "窄窗口",
+    "菜单和快捷键",
+    "查找栏",
+    "下载提示",
+    "确认框排队",
+    "内存收起",
+    "文字",
+    "说明文档",
+];
+const WRITERS: [&str; 10] = [
+    "codex", "codex-2", "codex-3", "claude", "claude-2", "agy", "pi", "omp", "canter", "pi-2",
+];
+const LINES: [&str; 6] = [
+    "@claude 字段名按机器、agent、实例三样，照这个取。",
+    "@组长 收到，我这边改好了。",
+    "@codex @组长 右侧栏窄了提示会被截断，要不要顺手改？",
+    "@pi 这件分给 codex-3，你接着写。",
+    "@agy window.rs 我用完了，你可以改了。",
+    "确认框我先排队，不抢键盘。",
+];
+/// How many minutes in it is.
+const BUSY: f64 = 17.0;
+
 const WHY: &str = "先定好怎么存，切换和重开都等它。假网页谁也不等，可以同时写。";
 const AGAIN: &str = "照你说的并成三件：切换和提示归一家，重开以后再说。";
 const ONE_MORE: &str =
@@ -142,7 +181,139 @@ fn far(stage: Stage) -> (&'static str, f64, &'static str) {
         Stage::Gone => ("closed", 60.0, "cxdcx"),
         Stage::Lost => ("building", 31.0, "ckckk"),
         Stage::Ten => ("building", 36.0, "ckcckkwwkw"),
+        Stage::Swapped => ("building", 33.0, "ckcck"),
+        Stage::Busy => ("building", BUSY, ""),
+        Stage::Old => ("ended", 47.0, "ccccc"),
     }
+}
+
+/// The runs of a part that is at `at` by then, in minutes: who wrote, from when, when it was handed in,
+/// and when and how that ended.
+type Run = (&'static str, f64, Option<f64>, Option<(f64, &'static str)>);
+
+fn runs(stage: Stage, n: usize, at: char, member: &'static str, gone: f64) -> Vec<Run> {
+    let (from, sent, taken) = match n {
+        1 => (10.5, 12.5, 13.5),
+        2 => (13.8, 40.0, 41.5),
+        3 => (0.2, 23.0, 25.0),
+        4 => (13.8, 32.0, 32.8),
+        5 => (20.5, 41.0, 42.5),
+        6 => (14.0, 38.0, 39.0),
+        _ => (26.0, 39.0, 40.0),
+    };
+    let sent_back = ("claude", 0.0, Some(9.0), Some((10.5, "returned")));
+    match (stage, n) {
+        (Stage::Swapped, 2) => {
+            return vec![
+                ("codex", 13.8, Some(20.0), Some((21.5, "returned"))),
+                ("codex", 21.5, None, Some((27.0, "left"))),
+                ("pi", 27.8, None, None),
+            ];
+        }
+        (Stage::Swapped, 4) => {
+            return vec![
+                ("claude", 13.8, Some(26.0), Some((26.4, "conflict"))),
+                ("claude", 26.4, Some(30.5), Some((31.5, "collected"))),
+            ];
+        }
+        (Stage::Writing, 1) => return vec![("claude", 0.0, None, None)],
+        _ => {}
+    }
+    let taken = f64::min(taken, gone - 0.2);
+    let sent = f64::min(sent, taken - 0.5);
+    let last = match at {
+        'k' | 'n' | 'h' | 'e' => (member, from, None, None),
+        's' => (member, from, Some(sent), None),
+        'c' => (member, from, Some(sent), Some((taken, "collected"))),
+        'x' => (member, from, None, Some((gone, "stopped"))),
+        'u' => (member, from, None, Some((gone, "left"))),
+        _ => return Vec::new(),
+    };
+    let first = (n == 1).then_some(sent_back);
+    first.into_iter().chain([last]).collect()
+}
+
+/// [`Run`]s as ranch writes them.
+fn told(runs: Vec<Run>, began: f64) -> Value {
+    let at = |minutes: f64| began + minutes * 60.0;
+    let runs = runs.into_iter().map(|(member, from, sent, ended)| {
+        json!({"member": member, "started_at": at(from), "submitted_at": sent.map(at),
+            "ended_at": ended.map(|(to, _)| at(to)), "result": ended.map(|(_, how)| how)})
+    });
+    runs.collect()
+}
+
+/// [`Stage::Swapped`]: part 2 is pi's now, and codex was let go.
+fn swapped(mut swarm: Value) -> Value {
+    swarm["parts"][1]["member"] = json!("pi");
+    for member in swarm["members"].as_array_mut().into_iter().flatten() {
+        let (state, part) = match member["id"].as_str() {
+            Some("codex") => ("dismissed", None),
+            Some("pi") => ("thinking", Some(2)),
+            _ => continue,
+        };
+        (member["state"], member["part"]) = (json!(state), json!(part));
+    }
+    swarm
+}
+
+/// [`Stage::Busy`]: each takes the next part once the one before is in.
+fn busy(mut swarm: Value, now: f64) -> Value {
+    let mut free: Vec<f64> = (0..WRITERS.len()).map(|i| 0.2 + i as f64 * 0.05).collect();
+    let began = now - BUSY * 60.0;
+    let (mut parts, mut hands) = (Vec::new(), vec![None; WRITERS.len()]);
+    for (i, title) in MANY.into_iter().enumerate() {
+        let who = (0..free.len()).min_by(|a, b| free[*a].total_cmp(&free[*b]));
+        let who = who.unwrap_or_default();
+        let (n, from) = (i + 1, free[who]);
+        let sent = from + 7.0 + (i * 197 % 560) as f64 / 60.0;
+        let taken = sent + 0.5 + (i * 13 % 40) as f64 / 30.0;
+        free[who] = taken + 0.1;
+        let begun = from < BUSY;
+        let run = (
+            WRITERS[who],
+            from,
+            (sent <= BUSY).then_some(sent),
+            (taken <= BUSY).then_some((taken, "collected")),
+        );
+        let state = match run {
+            _ if !begun => "waiting",
+            (_, _, None, _) => "working",
+            (_, _, _, None) => "submitted",
+            _ => "collected",
+        };
+        if matches!(state, "working" | "submitted") {
+            hands[who] = Some((n, state));
+        }
+        let held = state == "working" && hands[1].is_some_and(|(of, _)| of == n);
+        parts.push(
+            json!({"n": n, "title": title, "detail": "", "member": WRITERS[who],
+            "after": [], "files_hint": [format!("app/src/browser_{n}.rs")], "files": [],
+            "added_at": (n > 12).then_some(now), "state": state, "problem": null,
+            "waiting_for": if held { vec!["codex"] } else { vec![] }, "returns": 0,
+            "branch": begun.then(|| format!("{BRANCH}.{n}")), "report": null,
+            "runs": told(begun.then_some(run).into_iter().collect(), began)}),
+        );
+    }
+    let members = WRITERS
+        .iter()
+        .zip(&hands)
+        .enumerate()
+        .map(|(i, (id, hand))| {
+            let writes = hand.is_some_and(|(_, state)| state == "working") && i != 1;
+            json!({"id": id, "role": "member", "agent": format!("swarm/{ID}/{id}"), "instance": "i",
+            "kind": kind(id), "model": null, "effort": null,
+            "state": if writes { "thinking" } else { "waiting" }, "turns_left": null,
+            "part": hand.map(|(n, _)| n), "worktree": null, "problem": null})
+        });
+    let lead = swarm["members"]
+        .as_array()
+        .and_then(|all| all.last())
+        .cloned();
+    swarm["members"] = members.chain(lead).collect();
+    swarm["parts"] = json!(parts);
+    (swarm["agents"], swarm["agents_now"]) = (json!(10), json!(10));
+    swarm
 }
 
 /// What is on the board by then: who, how many minutes in, and what. The program's own are as ranch
@@ -151,7 +322,7 @@ fn said(stage: Stage) -> Vec<(&'static str, f64, &'static str)> {
     let agreed = (
         "用户",
         0.0,
-        "用户同意第 1 次请求，先定好怎么存，切换和重开都等它。分法已通过，开始计时",
+        "用户同意第 1 次请求，先定好怎么存，切换和重开都等它。假网页谁也不等，可以同时写。\n\n【共同约定，要改先 @组长】网页按机器、agent 名、实例三样存，都在 browser.rs。\n■ page_of(agent) 取一个 agent 的网页，没有就是空的。\n■ 后台打开的只提示，不抢过来。。分法已通过，开始计时",
     );
     let all = [
         agreed,
@@ -160,6 +331,11 @@ fn said(stage: Stage) -> Vec<(&'static str, f64, &'static str)> {
             "claude",
             2.0,
             "存的名字按机器、agent 名、实例三样。@codex 你切换时照这个取。",
+        ),
+        (
+            "codex",
+            12.0,
+            "@claude @组长 第 2 件会用 page_of(agent) 取网页，取不到就留空白页。有三处要你那边配合：一是切换时先存旧的再取新的，不然正在加载的那页会丢；二是 agent 改名以后按实例还能找到；三是后台打开的网页先放着，等切过去再加载，省得一下子起好几个。都不急，写完第 1 件再看也行，不同意请直接说。",
         ),
         (
             LEAD,
@@ -181,6 +357,18 @@ fn said(stage: Stage) -> Vec<(&'static str, f64, &'static str)> {
         (LEAD, 43.0, "都收进来了，在结果分支上跑一遍全套测试。"),
     ];
     let (_, gone, _) = far(stage);
+    if stage == Stage::Busy {
+        let many = (0..26).map(|i| {
+            let from = match i * 7 % 11 {
+                0 => LEAD,
+                who => WRITERS[who - 1],
+            };
+            (from, 0.6 + i as f64 * 0.61, LINES[i % 6])
+        });
+        let mut said: Vec<_> = [agreed].into_iter().chain(many).collect();
+        said.push(("用户", 16.6, "@codex-3 提示那句短一点"));
+        return said;
+    }
     let some = match stage {
         Stage::Reading | Stage::Plan => 0,
         Stage::Again => {
@@ -205,6 +393,16 @@ fn said(stage: Stage) -> Vec<(&'static str, f64, &'static str)> {
             "@codex 提示那句在 browser_view.rs，你占着，等你那件收下我再改。",
         )),
         Stage::Left => said.push(("用户", 33.0, "单独停止 codex")),
+        Stage::Swapped => said.extend([
+            (LEAD, 27.1, "请走 codex，第 2 件退回后还是抢前台，换个人写"),
+            (LEAD, 27.6, "把第 2 件派给 pi，他刚写完假网页，正好能测"),
+            (
+                LEAD,
+                28.2,
+                "@pi 后台打开的只提示，不要切过去。codex 写到一半的在 p5-263.2。",
+            ),
+            ("pi", 29.0, "@组长 明白，先看旧分支，能用的拿过来。"),
+        ]),
         _ => {}
     }
     said
@@ -241,7 +439,11 @@ fn swarm(stage: Stage, cwd: &Path, now: f64) -> Value {
                 "added_at": (n >= 5).then_some(now - 240.0), "state": state,
                 "problem": (!problem.is_empty()).then_some(problem), "waiting_for": if at == 'h' { vec![PARTS[1].1] } else { vec![] },
                 "returns": usize::from(n == 1 && at == 'c'),
-                "branch": begun.then(|| format!("{BRANCH}.{n}")), "report": null})
+                "branch": begun.then(|| format!("{BRANCH}.{n}")), "report": null,
+                "runs": match stage {
+                    Stage::Old => json!([]),
+                    _ => told(runs(stage, n, at, member, minutes), now - minutes * 60.0),
+                }})
         })
         .collect();
     let mut ids: Vec<&str> = Vec::new();
@@ -300,7 +502,7 @@ fn swarm(stage: Stage, cwd: &Path, now: f64) -> Value {
         _ => 4,
     };
     let reason = match stage {
-        Stage::Done => Some("done"),
+        Stage::Done | Stage::Old => Some("done"),
         Stage::Expired | Stage::Gone => Some("timeout"),
         Stage::Stopped => Some("stopped"),
         _ => None,
@@ -320,13 +522,18 @@ fn swarm(stage: Stage, cwd: &Path, now: f64) -> Value {
         _ if live => "running",
         _ => "exited",
     };
-    json!({"ok": true, "id": ID, "mode": "build", "topic": TOPIC, "task": "P1-2", "cwd": cwd,
+    let swarm = json!({"ok": true, "id": ID, "mode": "build", "topic": TOPIC, "task": "P1-2", "cwd": cwd,
         "repo": cwd, "branch": BRANCH, "phase": phase, "end_reason": reason, "postman": postman,
         "started_at": now - minutes * 60.0 - 120.0, "ended_at": (!live).then_some(now),
         "elapsed": minutes * 60.0, "minutes": 60, "turns": null, "agents": most,
         "agents_now": if planned { 0 } else { here }, "ask": ask, "parts": parts,
         "members": members, "repo_changes": changed, "questions": questions, "draft": null,
-        "conclusion": (stage == Stage::Done).then_some(DONE)})
+        "conclusion": (matches!(stage, Stage::Done | Stage::Old)).then_some(DONE)});
+    match stage {
+        Stage::Busy => busy(swarm, now),
+        Stage::Swapped => swapped(swarm),
+        _ => swarm,
+    }
 }
 
 /// Writes `stage` into `dir`: its `head` and its messages.

@@ -19,6 +19,7 @@ use crate::{
     swarm_build::{self, Decision},
     swarm_groups::{self, TOP, Waits},
     swarm_send_view::{How, Sent},
+    swarm_time::Line,
     text_input::{self, Changed, TextInput},
     theme::Theme,
     view::hsla,
@@ -228,8 +229,8 @@ pub struct SwarmView {
     /// The round whose conclusion the person turned to; by itself it is the newest.
     sheet: Option<usize>,
     list: ListState,
-    /// The messages the list has, and how many lines of who is thinking came with them.
-    listed: usize,
+    /// The lines the list has, and how many lines of who is thinking came with them.
+    listed: Vec<Line>,
     waits: usize,
     paper: ScrollHandle,
     /// The conclusion's or the draft's blocks, with the words they were made of, and its round.
@@ -335,7 +336,7 @@ impl SwarmView {
             page: None,
             sheet: None,
             list,
-            listed: 0,
+            listed: Vec::new(),
             waits: 0,
             paper: ScrollHandle::new(),
             blocks: Rc::default(),
@@ -371,6 +372,17 @@ impl SwarmView {
     #[cfg(test)]
     pub fn answer(&self, n: usize, cx: &gpui::App) -> Option<Entity<TextInput>> {
         self.asked.read(cx).input(n).cloned()
+    }
+
+    /// The message that stands out with its arrow, and how many lines the board has.
+    #[cfg(test)]
+    pub fn lit(&self) -> Option<usize> {
+        self.desk.lit
+    }
+
+    #[cfg(test)]
+    pub fn lines(&self) -> usize {
+        self.listed.len()
     }
 
     /// Whether the head lead's questions are on the page it is turned to.
@@ -668,13 +680,8 @@ impl SwarmView {
                 .update(cx, |input, cx| input.set_placeholder(words, cx));
             self.prompt = prompt;
         }
-        let count = self.messages().len();
-        if count != self.listed {
-            // They only ever come after the others.
-            let from = self.listed.min(count);
-            self.list.splice(from..self.listed, count - from);
-            self.listed = count;
-        }
+        self.list_lines();
+        let count = self.listed.len();
         let waits = self.waiting_lines();
         if waits != self.waits {
             self.list.splice(count..count + 1, 1);
@@ -692,6 +699,33 @@ impl SwarmView {
         }
         self.reach(cx);
         cx.notify();
+    }
+
+    /// Gives the list the lines there are now. Each that is new goes in where it belongs, which may
+    /// be before others, and those on show stay where they are.
+    fn list_lines(&mut self) {
+        let (now, timed) = match self.on_board() {
+            Some(board) => (board.lines(), board.timed()),
+            None => (Vec::new(), false),
+        };
+        if now != self.listed {
+            for at in (0..self.listed.len()).rev() {
+                if !now.contains(&self.listed[at]) {
+                    self.list.splice(at..at + 1, 0);
+                    self.listed.remove(at);
+                }
+            }
+            for (at, line) in now.into_iter().enumerate() {
+                if self.listed.get(at) != Some(&line) {
+                    self.list.splice(at..at, 1);
+                    self.listed.insert(at, line);
+                }
+            }
+        }
+        if timed != self.desk.timed {
+            self.desk.timed = timed;
+            self.list.remeasure();
+        }
     }
 
     /// The sheet on the conclusion's page: the one turned to, else the newest.
@@ -931,6 +965,8 @@ impl SwarmView {
             self.ask_one(None, cx);
         } else if self.desk.limits {
             self.hang_limits(false, cx);
+        } else if self.desk.lit.is_some() {
+            self.light(None, cx);
         }
     }
 
@@ -1000,20 +1036,37 @@ impl SwarmView {
 
     /// To the message `n`, which stands out for a moment.
     pub fn jump(&mut self, n: usize, cx: &mut Context<Self>) {
-        let Some(at) = self.messages().iter().position(|message| message.n == n) else {
+        let said = self.messages().iter().position(|message| message.n == n);
+        let line = |said| {
+            self.listed
+                .iter()
+                .position(|line| *line == Line::Said(said))
+        };
+        let Some(at) = said.and_then(line) else {
             return;
         };
-        // Beside the conclusion the board is on show already, where there is room for both.
-        if self.narrow(cx) {
+        // Beside the conclusion the board is on show already, where there is room for both; but the
+        // report of one that wrote is in its place.
+        let report = self.page() == Page::Paper && self.swarm().is_some_and(Swarm::builds);
+        if self.narrow(cx) || report {
             self.page = Some(Page::Board);
         }
-        self.list.scroll_to(ListOffset {
-            item_ix: at,
-            offset_in_item: px(0.0),
+        self.desk.lit = self.desk.timed.then_some(n);
+        let board = self.list.viewport_bounds();
+        let shown = self.list.bounds_for_item(at).is_some_and(|line| {
+            self.desk.timed && line.top() >= board.top() && line.bottom() <= board.bottom()
         });
-        // With some of what came before it.
-        self.list
-            .scroll_by(-self.list.viewport_bounds().size.height * 0.3);
+        if !shown {
+            self.list.scroll_to(ListOffset {
+                item_ix: at,
+                offset_in_item: px(0.0),
+            });
+        }
+        // With some of what came before it; how tall that is need not be known yet, and then it would
+        // go past it.
+        if !self.desk.timed {
+            self.list.scroll_by(-board.size.height * 0.3);
+        }
         self.jumps += 1;
         let jump = self.jumps;
         self.flash = Some((n, jump));

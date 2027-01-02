@@ -26,6 +26,8 @@ use std::time::Duration;
 mod build;
 #[path = "swarm_overview.rs"]
 mod overview;
+#[path = "swarm_time_draw.rs"]
+mod time;
 
 /// How many lines say who is thinking; more of them are counted in one.
 pub(super) const MOST_THINKING: usize = 5;
@@ -1449,7 +1451,7 @@ impl SwarmView {
     /// The board: how far it is, what was said, and where the person says something too.
     fn board(&self, swarm: &Swarm, over: bool, look: &Look, cx: &mut Context<Self>) -> Div {
         let (ui, ink) = (&look.ui, look.ink);
-        let lines = cx.processor(|this, at, _, cx| this.line(at, cx));
+        let lines = cx.processor(|this, at, window, cx| this.line(at, window, cx));
         // By itself it has no large words over it that say so.
         let stuck = match over {
             true => Vec::new(),
@@ -1594,7 +1596,7 @@ impl SwarmView {
     }
 
     /// The line `at` of the board: a message, or after them all who is thinking.
-    fn line(&mut self, at: usize, cx: &mut Context<Self>) -> AnyElement {
+    fn line(&mut self, at: usize, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(swarm) = self.on_board().cloned() else {
             return div().into_any_element();
         };
@@ -1603,11 +1605,21 @@ impl SwarmView {
         let line = div()
             .px(ui.px(20.0))
             .when(at == 0, |line| line.pt(ui.px(8.0)));
-        match swarm.messages.get(at) {
-            Some(message) if swarm.builds() && swarm_build::noted(message) => line
+        let what = self.listed.get(at).copied();
+        if let Some(what) = what.filter(|_| self.desk.timed) {
+            let line = line.px(ui.px(14.0));
+            let line = line.children(self.timed_line(&swarm, what, at, &look, window, cx));
+            return line.into_any_element();
+        }
+        let said = match what {
+            Some(Line::Said(said)) => swarm.messages.get(said).map(|message| (said, message)),
+            _ => None,
+        };
+        match said {
+            Some((_, message)) if swarm.builds() && swarm_build::noted(message) => line
                 .child(self.note_line(message, &look))
                 .into_any_element(),
-            Some(message) => line
+            Some((at, message)) => line
                 .children(self.round_line(&swarm, message, &look))
                 .child(self.message(message, at, &look, cx))
                 .into_any_element(),
@@ -1650,6 +1662,24 @@ impl SwarmView {
         )
     }
 
+    /// The words of a message in this size and colour, what is selected of them on its ground.
+    fn said(&self, message: &Message, at: usize, (size, color): (f32, Hsla), look: &Look) -> Words {
+        let set = Set {
+            size,
+            line: SAID_LINE,
+            color,
+            weight: FontWeight::NORMAL,
+        };
+        let text = message.text.clone();
+        let selected = self
+            .selection
+            .within((at, 0, text.len()), |id| self.place(id))
+            .map(|range| (range, look.ink.selected));
+        let runs = vec![look.run(text.len(), set)];
+        let runs = look.marked(&text, runs, self.scope(Some(message)));
+        look.words(text, runs, set).selected(selected)
+    }
+
     fn message(&self, message: &Message, at: usize, look: &Look, cx: &mut Context<Self>) -> Div {
         let (ui, ink) = (&look.ui, look.ink);
         let person = message.role == "user";
@@ -1657,20 +1687,8 @@ impl SwarmView {
         let board = self.on_board().and_then(|board| board.part());
         let visits = message.from == swarm_groups::HEAD && board != Some(swarm_groups::TOP);
         let leader = message.role == "leader" && !visits;
-        let set = Set {
-            size: SAID,
-            line: SAID_LINE,
-            color: if person { ink.bright } else { ink.text },
-            weight: FontWeight::NORMAL,
-        };
-        let text = message.text.clone();
-        let selected = self
-            .selection
-            .within((at, 0, text.len()), |id| self.place(id))
-            .map(|range| (range, ink.selected));
-        let runs = vec![look.run(text.len(), set)];
-        let runs = look.marked(&text, runs, self.scope(Some(message)));
-        let words = look.words(text, runs, set).selected(selected);
+        let color = if person { ink.bright } else { ink.text };
+        let words = self.said(message, at, (SAID, color), look);
         let words = self.drawn.words(&message.n.to_string(), 0, words);
         let small = |words: String| {
             div()
@@ -2206,7 +2224,7 @@ impl Render for SwarmView {
         // The table or the paper, in the room it has.
         let stage = |this: &mut Self, wide: f32, tall: f32, cx: &mut Context<Self>| {
             if swarm.builds() {
-                return this.build(&swarm, &look, cx);
+                return this.build(&swarm, wide, &look, cx);
             }
             let head = this.head(&swarm, &look, cx);
             if shown == Page::Paper {
