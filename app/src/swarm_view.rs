@@ -581,6 +581,7 @@ impl SwarmView {
         let board = self.on_board();
         let own = Scope {
             members: board.map_or(&[], |board| &board.members),
+            user: self.desk.timed,
             last: board.map_or(0, |board| board.read()),
             of: None,
             groups: &self.facts.lasts,

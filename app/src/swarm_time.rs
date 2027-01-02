@@ -3,7 +3,7 @@
 //! time somebody wrote a part, as ranch wrote them down (`parts[].runs`, R99), and an [`Arrow`] for
 //! each message. Where ranch wrote none down nothing is made up: [`Swarm::timed`] says so, and the
 //! page is as it was before. `swarm_time_draw.rs` draws it.
-use crate::swarm::{LEADER, Mark, Member, Message, Scope, Swarm, marks_in};
+use crate::swarm::{LEADER, Mark, Member, Message, Scope, Swarm, USER, marks_in};
 use crate::swarm_build::{Job, Run, noted};
 
 /// How a time somebody wrote a part stands, or ended.
@@ -34,7 +34,7 @@ pub struct Bar {
 pub struct Lane {
     /// As ranch calls them.
     pub id: String,
-    /// The user or who started it: they only speak.
+    /// The user or who started it: they only speak, or are spoken to.
     pub talks: bool,
     pub bars: Vec<Bar>,
 }
@@ -147,17 +147,21 @@ impl Swarm {
     pub fn whom(&self, message: &Message) -> Vec<&str> {
         let scope = Scope {
             members: &self.members,
+            user: true,
             ..Scope::default()
         };
         let mut whom: Vec<&str> = Vec::new();
         for (range, mark) in marks_in(&message.text, scope) {
             let name = &message.text[range.start + 1..range.end];
-            let found = self.member(name).filter(|_| mark == Mark::Name);
-            if let Some(member) = found
-                && member.id != message.from
-                && !whom.contains(&member.id.as_str())
+            let found = match name {
+                USER => Some(USER),
+                _ => self.member(name).map(|member| member.id.as_str()),
+            };
+            if let Some(id) = found.filter(|_| mark == Mark::Name)
+                && id != message.from
+                && !whom.contains(&id)
             {
-                whom.push(&member.id);
+                whom.push(id);
             }
         }
         whom
@@ -174,10 +178,14 @@ impl Swarm {
             bars: Vec::new(),
         };
         let mut lanes = vec![lane(LEADER, false)];
-        // Who is no member: the user, and who started it.
-        for message in said().filter(|message| self.member(&message.from).is_none()) {
-            if !lanes.iter().any(|lane| lane.id == message.from) {
-                lanes.push(lane(&message.from, true));
+        // Who is no member: the user, also where they are only spoken to, and who started it.
+        for message in said() {
+            let from = Some(message.from.as_str()).filter(|from| self.member(from).is_none());
+            let to = self.whom(message).into_iter().find(|id| *id == USER);
+            for id in from.into_iter().chain(to) {
+                if !lanes.iter().any(|lane| lane.id == id) {
+                    lanes.push(lane(id, true));
+                }
             }
         }
         // One who left stays for what they did.
@@ -393,5 +401,33 @@ mod tests {
             (both.jobs[0].wrote(1060.0), both.wrote(1060.0)),
             (None, None)
         );
+    }
+
+    #[test]
+    fn what_is_to_the_user_points_at_them_though_they_said_nothing() {
+        let ran = json!([run("pi", 1000.0, None, None)]);
+        let mut now = swarm("building", &[("b.1", ran)]);
+        let said = |n: usize, from: &str, text: &str| json!({"n": n, "from": from, "role": "member", "at": 1000.0 + n as f64, "text": text});
+        let mut lines = |said: Value| {
+            now.messages = serde_json::from_value(said).unwrap();
+            let line = now.timeline(1100.0);
+            let ids: Vec<_> = line.lanes.into_iter().map(|lane| lane.id).collect();
+            let to: Vec<_> = line.arrows.into_iter().map(|arrow| arrow.to).collect();
+            (ids, to)
+        };
+        let (ids, to) = lines(json!([
+            said(1, "pi", "@组长 好了"),
+            said(2, LEADER, "@用户 加了一个人，@pi 接着写"),
+        ]));
+        assert_eq!(ids, [LEADER, "用户", "pi"]);
+        assert_eq!(to, [vec![0], vec![1, 2]]);
+        // One line for them, however often they are named or speak; none when they are not.
+        let (ids, to) = lines(json!([
+            said(1, LEADER, "@用户 看一下"),
+            said(2, "用户", "@用户 是我，@组长 可以"),
+        ]));
+        assert_eq!((ids.len(), to), (3, vec![vec![1], vec![0]]));
+        let (ids, _) = lines(json!([said(1, LEADER, "用户要的是这个")]));
+        assert_eq!(ids, [LEADER, "pi"]);
     }
 }

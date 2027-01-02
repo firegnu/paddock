@@ -352,8 +352,14 @@ fn said(stage: Stage) -> Vec<(&'static str, f64, &'static str)> {
             20.0,
             "加人 codex-2，加活 第 5 件 窄窗口里提示看不全（codex-2），第 2 件里发现的，分出去不耽误切换",
         ),
+        (
+            LEAD,
+            21.5,
+            "@用户 加了一个人 codex-2，专门改窄窗口里的提示，切换那件不用等。",
+        ),
         ("用户", 27.0, "第 5 件别只改宽度，字也短一点"),
         (LEAD, 36.0, "先按普通终端合用一个网页写，等主控回话。"),
+        ("paddock/main", 37.0, "@组长 先合用一个，不用另做。"),
         (LEAD, 43.0, "都收进来了，在结果分支上跑一遍全套测试。"),
     ];
     let (_, gone, _) = far(stage);
@@ -366,6 +372,11 @@ fn said(stage: Stage) -> Vec<(&'static str, f64, &'static str)> {
             (from, 0.6 + i as f64 * 0.61, LINES[i % 6])
         });
         let mut said: Vec<_> = [agreed].into_iter().chain(many).collect();
+        said.push((
+            LEAD,
+            16.3,
+            "@codex @codex-2 @codex-3 @claude @claude-2 @agy @pi @omp @canter @pi-2 @用户 名字定了，都用 page_of。",
+        ));
         said.push(("用户", 16.6, "@codex-3 提示那句短一点"));
         return said;
     }
@@ -546,6 +557,7 @@ fn write_stage(stage: Stage, dir: &Path, cwd: &Path, now: f64) -> Result<Value> 
         let role = match from {
             LEAD => "leader",
             "用户" => "user",
+            "paddock/main" => "opener",
             _ => "member",
         };
         let message = json!({"n": i + 1, "from": from, "role": role,

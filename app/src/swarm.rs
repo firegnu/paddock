@@ -37,6 +37,8 @@ pub const LABEL: &str = "swarm";
 const GROUP: &str = "group";
 /// The one that runs it, as ranch names it: `@组长` reaches it.
 pub const LEADER: &str = "组长";
+/// How it names the user.
+pub const USER: &str = "用户";
 
 /// How long a call may take: reading or writing a small file, and one that ends its agents.
 pub(crate) const TIMEOUT: Duration = Duration::from_secs(15);
@@ -1134,6 +1136,8 @@ const SOURCES: [&str; 23] = [
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Scope<'a> {
     pub members: &'a [Member],
+    /// Whether `@用户` is a name too, as on the board of a swarm that writes (P5-284).
+    pub user: bool,
     /// The last message on the board `#7` is of, and the group whose board that is when it is not
     /// the one at hand.
     pub last: usize,
@@ -1166,7 +1170,8 @@ pub fn marks_in(text: &str, scope: Scope) -> Vec<(Range<usize>, Mark)> {
                     let ids = [Some(m.id.as_str()), group].into_iter().flatten();
                     ids.into_iter().find(|id| names(&rest[1..], id))
                 });
-                found.next().map(|id| (1 + id.len(), Mark::Name))
+                let user = Some(USER).filter(|id| scope.user && names(&rest[1..], id));
+                found.next().or(user).map(|id| (1 + id.len(), Mark::Name))
             }
             '#' => {
                 let digits = digits(&rest[1..]);

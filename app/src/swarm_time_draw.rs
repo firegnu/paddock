@@ -5,14 +5,11 @@
 use super::build::NUMBER_SMALL;
 use super::*;
 use crate::{
-    swarm::LEADER,
+    swarm::{LEADER, USER},
     swarm_build::{Job, noted},
     swarm_time::{Arrow, Bar, How, Lane, Timeline, axis},
 };
 use gpui::{PathBuilder, fill, linear_color_stop, linear_gradient, size};
-
-/// How ranch calls the user on the board.
-const USER: &str = "用户";
 
 /// Sizes at the base interface size: the line with the minutes over the lanes, a lane and a bar on
 /// it, and the same with more than so many lanes; who it is of, in a narrow stage less; and what is
@@ -42,8 +39,16 @@ const NEAR: f32 = 6.0;
 const FRESH: usize = 6;
 /// A message's lines before `Show more`.
 const SHOWN: usize = 4;
-/// What is beside a message's words on the board: of the line, and of the message's own.
-const BESIDE: f32 = 2.0 * 14.0 + 3.0 + 2.0 * 10.0;
+/// A message on the board: what is left free at its sides, the room for who says it, and what is
+/// between them and the words; from where on the words are, and all there is beside them, with what
+/// the line leaves free.
+const SIDE: f32 = 8.0;
+const SAYS: f32 = 28.0;
+const SAYS_GAP: f32 = 10.0;
+const INSET: f32 = SIDE + SAYS + SAYS_GAP;
+const BESIDE: f32 = 2.0 * 14.0 + INSET + SIDE;
+/// How strongly the one that is lit has the colour of who says it.
+const LIT: f32 = 0.17;
 /// How long what is being written takes to glow and fade.
 const GLOW: Duration = Duration::from_millis(3200);
 
@@ -107,23 +112,61 @@ fn called(id: &str) -> &str {
     }
 }
 
+/// An arrow as on the timeline, lying, between who says something and whom it is to.
+fn arrow(color: Hsla, ui: &UiFont) -> Div {
+    let head = canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let mut head = PathBuilder::fill();
+            head.move_to(bounds.origin);
+            head.line_to(point(bounds.right(), bounds.center().y));
+            head.line_to(bounds.bottom_left());
+            head.close();
+            if let Ok(head) = head.build() {
+                window.paint_path(head, color);
+            }
+        },
+    );
+    div()
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .child(
+            div()
+                .size(ui.px(7.5))
+                .rounded_full()
+                .border(ui.px(1.7))
+                .border_color(color),
+        )
+        .child(div().w(ui.px(11.0)).h(ui.px(1.6)).bg(color))
+        .child(head.w(ui.px(7.0)).h(ui.px(9.0)))
+}
+
 /// How wide a part's number is in a bar.
 fn digits(n: usize) -> f32 {
     n.to_string().len() as f32 * 7.5
 }
 
 impl SwarmView {
-    /// The colour of who speaks: an agent's is its kind's.
+    /// The colour of who speaks: an agent's is its kind's, and the lead has one of its own.
     fn speaks(&self, swarm: &Swarm, id: &str, ink: Ink) -> Hsla {
         if id == LEADER {
-            return ink.accent;
+            return self.lead_color(ink);
         }
         if id == USER || swarm.member(id).is_none() {
             return ink.bright;
         }
-        let own: Pick = card::brand(swarm::kind(id)).color;
-        let own = palette::legible(self.theme.fg(own), rgb(ink.ground), 3.0);
-        hsla(own, 1.0)
+        self.seen(card::brand(swarm::kind(id)).color, ink)
+    }
+
+    fn lead_color(&self, ink: Ink) -> Hsla {
+        self.seen(|theme| theme.agents_purple, ink)
+    }
+
+    /// The theme's colour, moved as far as it has to be to be told from the ground.
+    fn seen(&self, color: Pick, ink: Ink) -> Hsla {
+        let color = palette::legible(self.theme.fg(color), rgb(ink.ground), 3.0);
+        hsla(color, 1.0)
     }
 
     /// Who wrote what at the same time, and who said something to whom meanwhile.
@@ -548,7 +591,7 @@ impl SwarmView {
             None => format!("Lead checking it all\n{hours}"),
         };
         let tip = Tip::new(words, &self.theme, ui);
-        let ground = ink.ground.blend(ink.accent.opacity(0.6));
+        let ground = ink.ground.blend(self.lead_color(ink).opacity(0.6));
         div()
             .id(SharedString::from(format!("swarm-check-{n}-{}", bar.run)))
             .flex()
@@ -648,7 +691,11 @@ impl SwarmView {
                 let edge = ink.text.opacity(0.28);
                 legend.child(mark(solid(ink.text, 0.05), edge, "Sent back or left"))
             })
-            .child(mark(solid(ink.accent, 0.6), none, "Lead checking"))
+            .child(mark(
+                solid(self.lead_color(ink), 0.6),
+                none,
+                "Lead checking",
+            ))
             .when(!line.arrows.is_empty(), |legend| {
                 legend.child("○→ A message, in its sender’s color")
             })
@@ -839,7 +886,7 @@ impl SwarmView {
             .done_line(message.at, look)
             .rounded(look.ui.px(9.0))
             .when(self.desk.lit == Some(n), |line| {
-                line.bg(ink.accent.opacity(0.16))
+                line.bg(self.speaks(swarm, &message.from, ink).opacity(LIT))
             })
             .debug_selector(move || format!("swarm-message-{n}"));
         if !swarm_build::starts(message) {
@@ -855,19 +902,24 @@ impl SwarmView {
         let words = whole.then(|| {
             let words = self.said(message, place, (13.0, ink.dim), look);
             let words = self.drawn.words(&n.to_string(), 0, words);
-            div().px(look.ui.px(10.0)).pb(look.ui.px(8.0)).child(words)
+            div()
+                .pl(look.ui.px(INSET))
+                .pr(look.ui.px(SIDE))
+                .pb(look.ui.px(8.0))
+                .child(words)
         });
         Some(div().child(line).children(words).into_any_element())
     }
 
-    /// Something that was done, in small, with when it was.
+    /// Something that was done, in small, with when it was, from where the words of a message are.
     fn done_line(&self, at: f64, look: &Look) -> Div {
         let (ui, ink) = (&look.ui, look.ink);
         div()
             .flex()
             .items_start()
             .gap(ui.px(8.0))
-            .px(ui.px(10.0))
+            .pl(ui.px(INSET))
+            .pr(ui.px(SIDE))
             .py(ui.px(4.0))
             .text_size(ui.px(SMALL))
             .line_height(ui.px(18.0))
@@ -909,6 +961,40 @@ impl SwarmView {
             .child(if whole { less } else { more })
     }
 
+    /// Who says something, large at its left: their icon, or a round with their first letter for
+    /// one without.
+    fn portrait(&self, id: &str, color: Hsla, look: &Look) -> Div {
+        let (ui, ink) = (&look.ui, look.ink);
+        let face = match kind_icon::of(swarm::kind(id)) {
+            Some(_) => look.icon(id, FACE, &self.theme, Some(color)),
+            None => div()
+                .size(ui.px(23.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .bg(color)
+                .text_size(ui.px(12.0))
+                .line_height(ui.px(14.0))
+                .font_weight(FontWeight::BOLD)
+                .text_color(on(color, ink))
+                .children(
+                    called(id)
+                        .chars()
+                        .next()
+                        .map(|c| c.to_uppercase().to_string()),
+                )
+                .into_any_element(),
+        };
+        div()
+            .flex_shrink_0()
+            .size(ui.px(SAYS))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(face)
+    }
+
     /// A message: who said it to whom, and the first of its lines. A click lights its arrow.
     fn timed_message(
         &self,
@@ -930,47 +1016,42 @@ impl SwarmView {
             false => words,
         };
         let words = self.drawn.words(&n.to_string(), 0, words);
-        let one = |id: &str, size: f32, more: bool| {
-            let own = id == LEADER || id == USER || swarm.member(id).is_none();
-            let own = own.then(|| self.speaks(swarm, id, ink));
-            div()
-                .flex()
-                .items_center()
-                .gap(ui.px(5.0))
-                .child(look.icon(id, size, &self.theme, own))
-                .child(format!("{}{}", called(id), if more { "," } else { "" }))
-        };
-        let whom = swarm.whom(message);
-        let last = whom.len().saturating_sub(1);
+        let whom: Vec<_> = swarm.whom(message).into_iter().map(called).collect();
         let heads = div()
             .flex_1()
             .min_w(px(0.0))
             .flex()
-            .flex_wrap()
-            .items_center()
-            .gap_x(ui.px(6.0))
+            .items_start()
+            .gap(ui.px(6.0))
             .text_size(ui.px(13.0))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(ink.bright)
-            .child(one(&message.from, 15.0, false))
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .child(called(&message.from).to_owned()),
+            )
             .when(!whom.is_empty(), |heads| {
-                let arrow = div().text_color(ink.dimmer).child("→");
-                let whom = whom.iter().enumerate();
-                let whom = whom.map(|(i, id)| one(id, 13.0, i < last));
-                heads.child(arrow).children(whom)
+                let whom = div()
+                    .min_w(px(0.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(ink.dim)
+                    .child(whom.join(", "));
+                heads.child(arrow(color, ui).h(ui.px(20.0))).child(whom)
             });
         let lit = self.desk.lit == Some(n);
         div()
             .id(("swarm-said", n))
             .debug_selector(move || format!("swarm-message-{n}"))
-            .my(ui.px(3.0))
-            .px(ui.px(10.0))
-            .py(ui.px(8.0))
-            .rounded(ui.px(9.0))
-            .border_l(ui.px(3.0))
-            .border_color(color)
+            .my(ui.px(2.0))
+            .px(ui.px(SIDE))
+            .py(ui.px(9.0))
+            .rounded(ui.px(10.0))
+            .flex()
+            .items_start()
+            .gap(ui.px(SAYS_GAP))
             .map(|said| match lit {
-                true => said.bg(ink.accent.opacity(0.16)),
+                true => said.bg(color.opacity(LIT)),
                 false => said.hover(|said| said.bg(ink.text.opacity(0.05))),
             })
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -980,27 +1061,33 @@ impl SwarmView {
                     this.light((!lit).then_some(n), cx);
                 }
             }))
+            .child(self.portrait(&message.from, color, look))
             .child(
                 div()
-                    .flex()
-                    .items_start()
-                    .gap(ui.px(8.0))
-                    .mb(ui.px(2.0))
-                    .line_height(ui.px(20.0))
-                    .child(heads)
+                    .flex_1()
+                    .min_w(px(0.0))
                     .child(
                         div()
-                            .flex_shrink_0()
-                            .text_size(ui.px(TINY))
-                            .text_color(ink.dimmer)
-                            .child(format!("#{n} {}", clock(message.at))),
-                    ),
+                            .flex()
+                            .items_start()
+                            .gap(ui.px(8.0))
+                            .mb(ui.px(2.0))
+                            .line_height(ui.px(20.0))
+                            .child(heads)
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_size(ui.px(TINY))
+                                    .text_color(ink.dimmer)
+                                    .child(format!("#{n} {}", clock(message.at))),
+                            ),
+                    )
+                    .child(words)
+                    .when(long, |said| {
+                        let more = self.more((n, at), ["Show more", "Show less"], look, cx);
+                        said.child(div().flex().child(more.mt(ui.px(2.0))))
+                    }),
             )
-            .child(words)
-            .when(long, |said| {
-                let more = self.more((n, at), ["Show more", "Show less"], look, cx);
-                said.child(div().flex().child(more.mt(ui.px(2.0))))
-            })
     }
 
     /// How wide a message's words are on the board.
