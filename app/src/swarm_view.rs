@@ -804,12 +804,15 @@ impl SwarmView {
         if let Some(why) = self.facts.unclosed.as_ref().filter(|_| !swarm.closed()) {
             return (why.clone(), String::new(), Tone::Bad);
         }
+        let clock = |at: f64| {
+            let at = at as i64;
+            let local = at + activity::local_offset(at);
+            past_swarms_view::clock(local.rem_euclid(86_400))
+        };
         if let Some(Sent { to, at, how }) = &self.facts.sent {
-            return match how {
+            let (strong, rest, tone) = match how {
                 How::Taken => {
-                    let at = *at as i64;
-                    let local = at + activity::local_offset(at);
-                    let time = past_swarms_view::clock(local.rem_euclid(86_400));
+                    let time = clock(*at);
                     (format!("Sent to {to}"), format!(" {time}"), Tone::Good)
                 }
                 How::Unsure => {
@@ -818,6 +821,19 @@ impl SwarmView {
                 }
                 How::Not(why) => (format!("Not sent to {to}."), format!(" {why}"), Tone::Bad),
             };
+            // To whom one that wrote went is still of use once it is closed.
+            let rest = match swarm.builds() && swarm.closed() {
+                true => format!("{}. The swarm is closed.", rest.trim_end_matches('.')),
+                false => rest,
+            };
+            return (strong, rest, tone);
+        }
+        if swarm.builds() {
+            let (strong, mut rest, tone) = swarm.goes_on(clock);
+            if swarm.closed() {
+                rest += " The swarm is closed.";
+            }
+            return (strong, rest, tone);
         }
         if swarm.closed() {
             let rest = match self.closed_here {

@@ -43,7 +43,7 @@ paddock 与 Saddle 在代码上完全分开：用到的 Saddle 代码迁入 padd
   | --- | --- | --- |
   | `corral` 命令（`ls`/`status`/`attach`/`start`/`stop`/`reply`/`send` 等）及其 JSON 输出 | ranch（迁入前随 Saddle 安装） | 照公开格式调用，格式变化时 paddock 跟进。收件箱用 `send` 送用户打的字（§13 P5-87），干活中支持插话的 agent 用 `--steer`（P5-199）。总览页读 `ls`／`status` 的 `started_by`、`questions`、`command`，开着时一分钟读一次 `history`（ranch R61，旧版没有就不画以前的；§13 P5-216）。agent 窗格的聊天读 `transcript`，能不能读只看 `status` 的 `supports.transcript`（ranch R71，没有这个字段就当不支持），`Stop` 用 `keys <名字> esc`（§13 P5-230），模型和强度也从 `transcript` 来（ranch R83，旧版没有就用标签；§13 P5-241）。Voice 只在本机大主控空闲时送转写原文（P5-205b） |
   | `corral integration status`、`corral integration install\|uninstall --agent <种类> [--dry-run \| --yes]`（R6）、`corral install-skills --target <位置> --yes`、`ranch dispatch install-skills [--dry-run \| --target <位置> --yes]` 及其 JSON 输出 | ranch（R4 起，约定在 ranch `docs/CONTRACT.md`） | 只有 Settings › Agents › Integrations 用（§13 P5-94）：打开那一页、点 Refresh、装完后读；装技能、装／卸插件只在用户在确认框里点了之后跑（§13 P5-98）。不认识的 `hooks` 值照原样显示，不认识的技能状态当作没事可做 |
-  | `ranch swarm start\|ls\|show\|tell\|ask\|answer\|approve\|reject\|limit\|stop\|close\|kinds\|models\|plan` 及其 JSON 输出（R86、R91、R95、R97、R97b、R98） | ranch（约定在 ranch `docs/CONTRACT.md`） | 圆桌页面用（§13 P5-265、P5-271）：读只用 `ls` 和 `show --after`，其余只在用户点了之后跑；打开开场窗口时问一次 `kinds`，点开某一种的模型选单时才问 `models`（P5-275）；主控交建议时也问一次 `kinds`，只为查名单写得对不对（P5-277）；`kinds` 有 `grouped_max`、选到超过 `max` 个时才问 `plan`，分了组的场另用 `<场号>/g1`、`<场号>/top` 读和说（P5-279），总组长的问题用 `answer` 答，`kinds` 的 `advisor` 是 `true` 时才给 `start` 带 `--advisor`（P5-279b）；任务弹框打开时问一次 `kinds`，有 `build`（R98）才能选 Swarm，不开场（P5-274）；几家一起写的场（`show`、`ls` 的 `mode` 是 `build`）另用 `approve`、`reject`、`limit` 和 `stop <场>/<成员>`，读 `close` 返回的 `kept`（P5-274b）。看分法时第一次点开换人的菜单，也问一次 `kinds`（P5-285）。不认识的取值照原文显示，多出来的字段不理。哪些 agent 是哪一场的，看 `corral status` 的 `swarm` 标签 |
+  | `ranch swarm start\|ls\|show\|tell\|ask\|answer\|approve\|reject\|limit\|stop\|close\|kinds\|models\|plan` 及其 JSON 输出（R86、R91、R95、R97、R97b、R98） | ranch（约定在 ranch `docs/CONTRACT.md`） | 圆桌页面用（§13 P5-265、P5-271）：读只用 `ls` 和 `show --after`，其余只在用户点了之后跑；打开开场窗口时问一次 `kinds`，点开某一种的模型选单时才问 `models`（P5-275）；主控交建议时也问一次 `kinds`，只为查名单写得对不对（P5-277）；`kinds` 有 `grouped_max`、选到超过 `max` 个时才问 `plan`，分了组的场另用 `<场号>/g1`、`<场号>/top` 读和说（P5-279），总组长的问题用 `answer` 答，`kinds` 的 `advisor` 是 `true` 时才给 `start` 带 `--advisor`（P5-279b）；任务弹框打开时问一次 `kinds`，有 `build`（R98）才能选 Swarm，不开场（P5-274）；几家一起写的场（`show`、`ls` 的 `mode` 是 `build`）另用 `approve`、`reject`、`limit` 和 `stop <场>/<成员>`，读 `close` 返回的 `kept`（P5-274b）、`show` 的 `notice` 和 `opened_by`（R101，P5-286）。看分法时第一次点开换人的菜单，也问一次 `kinds`（P5-285）。不认识的取值照原文显示，多出来的字段不理。哪些 agent 是哪一场的，看 `corral status` 的 `swarm` 标签 |
   | `~/.claude/settings.json` 的 `model`、`effortLevel`，`~/.codex/config.toml` 的 `model`、`model_reasoning_effort` | Claude Code、Codex（不是给 paddock 的约定，随时可能变） | 只读这四项，只给 swarm 的开场窗口显示默认是什么（§13 P5-275），每次打开读一次。不写、不存、不传给 ranch；读不到或读不懂就只写 `Default model`、`Default` |
   | 插件协议 | ranch（迁入前在 Saddle） | paddock 做自己的插件系统：进程、命令、生命周期部分沿用这份协议，界面部分 paddock 自定（下文“插件”） |
   | 遥测命令（迁入前是 `saddle telemetry …`）、Drover 的公开命令 | 遥测归 ranch；Drover 在 Saddle（第 8 步再定） | 需要时照公开命令调用 |
@@ -1342,7 +1342,7 @@ paddock 与 Saddle 在代码上完全分开：用到的 Saddle 代码迁入 padd
   - 圆桌下面固定一条，谈完才有，看圆桌、留言板还是结论都在：左边写现在怎样，右边是 `Close swarm` 和 `Send to…`。右上角只剩讨论中的 `Stop`，留言板底下谈完后不再有话（P5-271 起，有结论、没解散时是追问的输入框）。窄得放不下时按钮折到第二行。
   - `Send to…`（`swarm_send_view.rs`）从那一条往上弹，不变暗。列本机在跑的 agent，这一场自己的不列，正在干活的标 `working`。默认选中这一场目录所在仓库的主控，worktree 里开的场按 Git 自己的文件找到主仓库；没有主控、或有好几个时不预选。选的人没了就写明，不换成别人。
   - 送出去的依次是 `From swarm <场号> in <目录>, “<题目>”:`（目录 P5-273：结论里的文件是相对路径；不知道目录时不写）、整篇结论原文、一行怎么查完整讨论（`To read the whole discussion, run: ranch swarm show <场号>`，P5-272：留言不送，结论里却常写“见 #7”）、用户的话；没写话时末尾是 `Just read it for now. I’ll tell you what to do next.`。只有初稿时按钮是 `Send draft to…`，开头写明是没谈完的初稿；都没有时没有这个按钮。用公开的 `corral send`，整段作为一个参数传，不经 shell。终端选中文字的 `Send to…`（P5-148c）没有动：它总是预选第一个，这里不能。
-  - 没送成时写原因，选的人和写的话留到送成为止，关掉面板再打开也在（paddock 退出就没了）。送到后那一条写送给谁、几点，还能再送给别人；解散以后照样能送。只是送到：不改任务文件，不派活，不解散。
+  - 没送成时写原因，选的人和写的话留到送成为止，关掉面板再打开也在（paddock 退出就没了）。送到后那一条写送给谁、几点，还能再送给别人；解散以后照样能送。只是送到：不改任务文件，不派活，不解散。几家一起写的场也用这一条和这个面板，写的话不同，见 P5-286。
   - 解散都要再确认一次，写明关掉几个 agent、留下什么。左侧栏谈完的那一行，鼠标移上去时间换成 `×`，在那一行里确认，不打开圆桌。没全关掉时，圆桌和那一行都写是哪几个，能再点。解散后圆桌还开着，写 `Closed. You can find it again in Past Swarms.`；从往期打开的写 `You can still read everything here.`。
 - **swarm 谁参加由用户排名单（P5-275，样稿 `docs/设计稿/P5-275-swarm名单/swarm.html` 的甲）**：种类、模型、强度、几个都由用户定，同一种可以有好几行。
   - 一行一种配法，组长单独一行，只选模型和强度，固定是 Claude Code。`Add agents` 选种类，加在最后。能用哪几种、各有哪些强度、最少最多几个，都以 `ranch swarm kinds` 为准，paddock 不写死；到了上限不能再加，个数不对不能开，都写明。
@@ -1418,7 +1418,7 @@ paddock 与 Saddle 在代码上完全分开：用到的 Saddle 代码迁入 padd
   - 点的都是眼前那一版：命令带着看到的编号，ranch 说编号过期就重新读，显示新的，写明刚才没有生效，不替用户再点。
   - 写的时候：上面是收了几件、人数和时间（点它随时调上限），再是一排人，下面一行一件活；后加的写 `added later`，放弃的划掉、不算在总数里。点人去他的窗格；点开一行能单独停写它的人，停之前再问一次。写的人停下来等别人放开文件或回话时（ranch R98b），行上写 `Waiting for codex`，不黄不红，没有小马和用时，也不算在写；一边等一边写别的照旧写 `Writing`。组长要超上限时黄框写要加到多少、为什么；不答应就送「先不加」。
   - 颜色：等用户（`ask`、`needs_you`）是黄的；出错停下的（`stuck`）和没人做的写原因，是红的，不是黄的。组长问主控的用 P5-279b 的答题框，不黄、不响，用户也能答。
-  - 结束后右边是 `Report`：结果在哪个分支、收了几件、没收的留在哪个分支、主仓库里多出来的改动（写明可能是用户自己改的）、组长的结论。没有追问框。关场后写出哪些目录和分支没删；这份只在这次运行里有，ranch 只在 `close` 时说一次。
+  - 结束后右边是 `Report`：结果在哪个分支、收了几件、没收的留在哪个分支、主仓库里多出来的改动（写明可能是用户自己改的）、组长的结论。关场和往下送在圆桌下面那一条（P5-286）。没有追问框。关场后写出哪些目录和分支没删；这份只在这次运行里有，ranch 只在 `close` 时说一次。
   - 侧栏、看板卡片、往期列表写等你看分法、写到几件、收了几件或为什么停了。等用户时卡片写 `Needs you`，不像在写。
   - 铃铛只响三种，各一次：有 `ask`（按场号加编号）、有 agent 在等用户、整场结束；用户自己在这里点停的不响。写的人出错不响，组长会处理。
 - **圆桌上看得出几家在同时写、谁跟谁说了什么（P5-283）**：开工以后的圆桌换成时间线（样稿 `docs/设计稿/P5-283-圆桌看得出并行和交流/swarm.html` 的甲，用户看图选的；围着桌子坐的乙不做）。只对 `mode` 是 `build`、已经开工、ranch 记了时间（R99 的 `parts[].runs`）的场；看分法、点 `Start` 和讨论场不变。数据在 `swarm_time.rs`，画面在 `swarm_time_draw.rs`。
@@ -1439,3 +1439,8 @@ paddock 与 Saddle 在代码上完全分开：用到的 Saddle 代码迁入 padd
   - 能选的几家来自 `ranch swarm kinds`，第一次点开时问一次，不轮询；问不到就在菜单里写原因，下次点开再问，`Start` 照样能点。
   - 选完不送。黄框改成一条条列出改动，可以补一句话，有 `Undo` 和 `Send changes`，没有 `Start`。送出去是一句中文，走 `reject`，和 `Split it another way…` 同一条路；只换一件的，写明交给场上已有的同一家还是新开一个由组长定。没送成，选的和补的话都还在。
   - 选择只对眼前这一版分法：组长重报了，或者这次请求已经有了结果，就作废，补的那句也清掉。
+- **几家一起写完以后，看得出下文，也能自己送一次（P5-286）**：塔防那一场写完时，用户：“等一下，这个塔防写完就是写完了。主控得不到任何通知之类的？”“我的意思是，kanban任务使用swarm做完之后，不想头脑风暴那样有一个send之类的？”。ranch 本来就会通知开场的主控，只是页面上看不出来。样稿 `docs/设计稿/P5-286-写完以后看得出下文/done.html` 的甲（放在下面）。只改 `mode` 是 `build` 的场结束以后；头脑风暴和写到一半的圆桌不变。
+  - 圆桌下面和头脑风暴一样有一条（P5-268）：左边一行下文，右边 `Close swarm` 和 `Send to…`。报告上面不再有 `Close swarm`，也不再写“还要照常审查、合并”。
+  - 下文读 `show` 的 `notice` 和 `opened_by`（ranch R101），话在 `swarm_build.rs` 的 `goes_on`：通知到了写谁接着审、几点通知的；还在等、没确认收到、不在了、没通知到、没有 agent 可通知，各有一句；没有 `notice` 或不认识的值，只写谁开的场，不猜。有没收的份时带一句几份没收，并改说“接手”，不说“审”。用户自己送过，就写送给谁、几点。关了场，后面加 `The swarm is closed.`。
+  - `Send to…` 默认选开场的 agent，不要求它是主控；它不在了、或是用户开的场，照 P5-268 的办法选。送的话：`From swarm <场号>, task <编号>, on branch <分支>:`、报告全文（没有就写 `The lead wrote no report.`）、怎么查完整记录、用户的话。没写话时，开场的 agent 和这一场所在仓库的主控收到 `Please review it as usual.`，不管 `notice` 是什么；别人照旧是 `Just read it for now. …`（用户看图后定）。谁是仓库的主控在后台查，没查到以前照当时知道的送，面板上写的和送出去的总是同一句。不在了、没通知到、没有 agent 可通知时按钮才醒目。paddock 不自动重送。
+  - 读取：还在等通知时照平常的间隔接着读，有了结果就不再读。之后在别处被解散，靠本来就在读的 `ranch swarm ls` 看出来，再读一次。

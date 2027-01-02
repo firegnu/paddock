@@ -7,7 +7,9 @@
 //!
 //! In ranch's words a part is `parts[]`. Here it is a [`Job`], for a part of a swarm already is
 //! one of the groups of a split one ([`crate::swarm_groups`]).
-use crate::swarm::{Listed, Member, Message, Refusal, Step, Swarm, TIMEOUT, Tone, call, name};
+use crate::swarm::{
+    Listed, Member, Message, Refusal, Step, Swarm, TIMEOUT, Tone, USER, call, name,
+};
 use serde::{Deserialize, Deserializer, de::DeserializeOwned};
 use serde_json::Value;
 use std::{ops::RangeInclusive, sync::atomic::AtomicBool, time::Duration};
@@ -155,6 +157,17 @@ pub struct KeptTree {
 pub struct KeptBranch {
     pub n: usize,
     pub name: String,
+}
+
+/// What became of telling the agent that opened a swarm that it is over.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Notice {
+    /// `waiting`, `sent`, `unconfirmed`, `gone`, `lost` or `none`.
+    pub state: String,
+    /// In Unix seconds.
+    #[serde(deserialize_with = "soft")]
+    pub at: Option<f64>,
 }
 
 /// The limits that are to be others than they are.
@@ -420,6 +433,91 @@ impl Swarm {
             (done, all) if done == all && all > 0 => format!("All {all} parts are in"),
             (done, all) => format!("{done} of {all} parts are in"),
         }
+    }
+
+    /// The agent that opened it, by its name in corral; none when the user did.
+    pub fn opener(&self) -> Option<&str> {
+        let by = self.opened_by.trim();
+        (!by.is_empty() && by != USER).then_some(by)
+    }
+
+    fn noticed(&self) -> &str {
+        self.notice.as_ref().map_or("", |notice| &notice.state)
+    }
+
+    /// Whether who opened it is still to be told that it is over.
+    pub fn telling(&self) -> bool {
+        self.noticed() == "waiting"
+    }
+
+    /// Whether nobody was told, nor will be: it is the user's to send.
+    pub fn untold(&self) -> bool {
+        matches!(self.noticed(), "gone" | "lost" | "none")
+    }
+
+    /// The agent that opened it, unless that has ended since.
+    pub fn reviewer(&self) -> Option<&str> {
+        self.opener().filter(|_| self.noticed() != "gone")
+    }
+
+    /// Who goes on with it once it is over, and whether they know (P5-286): the first words, the
+    /// rest, and the tone of the first. `clock` is how a time is written.
+    pub fn goes_on(&self, clock: impl Fn(f64) -> String) -> (String, String, Tone) {
+        let (done, all) = self.done_of();
+        let at = self.notice.as_ref().and_then(|notice| notice.at);
+        let (strong, mut rest, tone) = match (self.noticed(), self.opener()) {
+            ("none", _) => (
+                "Nobody has been told.".into(),
+                " Send it to an agent to review.".into(),
+                Tone::Plain,
+            ),
+            ("sent", Some(by)) => {
+                let strong = match done == all && all > 0 {
+                    true => format!("{by} reviews it next."),
+                    false => format!("{by} takes it from here."),
+                };
+                let told = at.map(|at| format!(" Told at {}.", clock(at)));
+                (strong, told.unwrap_or_default(), Tone::Plain)
+            }
+            ("waiting", Some(by)) => (
+                format!("Waiting to tell {by}."),
+                " It’s busy. It reviews this next.".into(),
+                Tone::Plain,
+            ),
+            ("unconfirmed", Some(by)) => (
+                format!("{by} may not have been told."),
+                " ranch can’t tell if it arrived. Check its pane.".into(),
+                Tone::Wait,
+            ),
+            ("gone", Some(by)) => (
+                format!("{by} wasn’t told."),
+                " It’s no longer running. Send this to another agent.".into(),
+                Tone::Wait,
+            ),
+            ("lost", Some(by)) => (
+                format!("{by} wasn’t told."),
+                " Send this to it yourself.".into(),
+                Tone::Wait,
+            ),
+            (_, by) => {
+                let by = match by {
+                    Some(by) => by,
+                    None if self.opened_by.trim().is_empty() => "Someone",
+                    None => "You",
+                };
+                (
+                    format!("{by} opened this swarm."),
+                    String::new(),
+                    Tone::Plain,
+                )
+            }
+        };
+        match all - done {
+            0 => {}
+            1 => rest += " 1 part isn’t in.",
+            left => rest += &format!(" {left} parts aren’t in."),
+        }
+        (strong, rest, tone)
     }
 
     pub(crate) fn build_notice(&self, detail: bool) -> String {

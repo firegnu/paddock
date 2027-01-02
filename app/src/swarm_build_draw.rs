@@ -1102,16 +1102,11 @@ impl SwarmView {
                         .child(strong),
                 )
         };
-        let (done, all) = swarm.done_of();
         let parts = swarm.came_in();
         let left = swarm.unfinished();
-        let came = match (done == all && all > 0, left.is_empty()) {
-            (true, _) => {
-                let next = "It still goes through review and merging, as any task does.";
-                format!("{parts}. {next}")
-            }
-            (_, true) => format!("{parts}."),
-            (_, false) => format!("{parts}. The rest is kept: {}", left.join(", ")),
+        let came = match left.is_empty() {
+            true => format!("{parts}."),
+            false => format!("{parts}. The rest is kept: {}", left.join(", ")),
         };
         let out = (!swarm.branch.is_empty()).then(|| {
             box_of(ink.text, format!("On branch {}.", swarm.branch))
@@ -1216,42 +1211,6 @@ impl SwarmView {
             ),
             None => none.to_owned(),
         }
-    }
-
-    /// What ends one that is over, beside the switch over its report: `Close swarm`, asked about
-    /// once more in its place.
-    pub(super) fn act_over(
-        &self,
-        swarm: &Swarm,
-        look: &Look,
-        cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
-        let (ui, ink) = (&look.ui, look.ink);
-        let small = |words: &str| {
-            div()
-                .text_size(ui.px(SMALL))
-                .line_height(ui.px(16.0))
-                .text_color(ink.dim)
-                .child(words.to_owned())
-        };
-        if swarm.closed() {
-            return vec![small("Closed").into_any_element()];
-        }
-        if self.facts.closing {
-            let words = small("Closing…").debug_selector(|| "swarm-ending".into());
-            return vec![words.into_any_element()];
-        }
-        if self.asking != Some(Ending::Close) {
-            let close = button("swarm-close", "Close swarm", ui, ink).on_click(
-                cx.listener(|this, _: &ClickEvent, _, cx| this.ask(Some(Ending::Close), cx)),
-            );
-            return vec![close.into_any_element()];
-        }
-        let words = small(&swarm.closes()).flex_1().min_w(px(0.0));
-        let asked = self.asked(Ending::Close, ("Close it", "Cancel"), look, cx);
-        let asked = asked.into_iter().map(IntoElement::into_any_element);
-        let words = [words.into_any_element()];
-        words.into_iter().chain(asked).collect()
     }
 
     /// What the program wrote down of something that was done: small, with dots before and after.
