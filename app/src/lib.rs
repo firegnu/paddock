@@ -105,6 +105,7 @@ pub mod sunk;
 pub mod swarm;
 pub mod swarm_build;
 pub mod swarm_groups;
+pub mod swarm_pick;
 pub mod swarm_roster;
 pub mod swarm_send_view;
 pub mod swarm_suggest;

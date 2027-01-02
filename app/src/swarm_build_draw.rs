@@ -22,6 +22,7 @@ impl SwarmView {
         &self,
         swarm: &Swarm,
         wide: f32,
+        window: Size<Pixels>,
         look: &Look,
         cx: &mut Context<Self>,
     ) -> Div {
@@ -37,14 +38,18 @@ impl SwarmView {
             })
             .collect();
         let under_way = (!swarm.planned() && !reading).then(|| self.under_way(swarm, look, cx));
+        let writers = (swarm.planned()).then(|| self.writers(swarm, look, cx));
         let here = (!swarm.planned()).then(|| match timed {
             true => self.timeline(swarm, wide, look, cx),
             false => self.here(swarm, look, cx),
         });
         let asked = asks.map(|ask| match ask.kind.as_str() {
+            "plan" if self.picked() => self.ask_picks(swarm, ask, look, cx),
             "plan" => self.ask_plan(swarm, ask, look, cx),
             _ => self.ask_more(swarm, ask, look, cx),
         });
+        let menu = (self.desk.picking.as_ref().filter(|_| swarm.planned()))
+            .map(|whose| self.pick_menu(swarm, whose, window, look, cx));
         div()
             .debug_selector(|| "swarm-table".into())
             .relative()
@@ -66,6 +71,7 @@ impl SwarmView {
                     .flex()
                     .flex_col()
                     .gap(ui.px(if timed { 1.0 } else { 8.0 }))
+                    .children(writers)
                     .children(under_way)
                     .children(here)
                     .when(reading && asks.is_none(), |list| {
@@ -74,6 +80,7 @@ impl SwarmView {
                     .children(rows),
             )
             .children(asked)
+            .children(menu)
     }
 
     /// Before there is a plan.
@@ -449,7 +456,7 @@ impl SwarmView {
                                         .child(title)
                                         .children(later),
                                 )
-                                .child(self.part_by(swarm, job, look)),
+                                .child(self.part_by(swarm, job, look, cx)),
                         )
                         .child(
                             div()
@@ -478,7 +485,7 @@ impl SwarmView {
     }
 
     /// Under a part's title: who does it, and in the plan what they run on.
-    fn part_by(&self, swarm: &Swarm, job: &Job, look: &Look) -> Div {
+    fn part_by(&self, swarm: &Swarm, job: &Job, look: &Look, cx: &mut Context<Self>) -> Div {
         let (ui, ink) = (&look.ui, look.ink);
         let line = div()
             .flex()
@@ -493,23 +500,11 @@ impl SwarmView {
                 false => "Nobody yet",
             });
         };
-        let runs = swarm.member(id).filter(|_| swarm.planned()).map(|member| {
-            let set = [&member.model, &member.effort].into_iter().flatten();
-            let set: Vec<&str> = set.map(String::as_str).collect();
-            div()
-                .min_w(px(0.0))
-                .text_color(ink.dimmer)
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .child(match set.is_empty() {
-                    true => "Default model".to_owned(),
-                    false => set.join(" · "),
-                })
-        });
+        if swarm.planned() {
+            return line.child(self.part_writer(swarm, job, id, look, cx));
+        }
         line.child(look.icon(id, 13.0, &self.theme, None))
             .child(div().flex_shrink_0().child(swarm::name(id).to_owned()))
-            .children(runs)
     }
 
     /// What is to be known of a part without opening it: that it waits for the user, what is wrong
@@ -675,7 +670,7 @@ impl SwarmView {
     }
 
     /// The box under the parts with what the lead waits for.
-    fn ask_box(&self, n: usize, look: &Look) -> Div {
+    pub(super) fn ask_box(&self, n: usize, look: &Look) -> Div {
         let (ui, ink) = (&look.ui, look.ink);
         div()
             .debug_selector(move || format!("swarm-plan-{n}"))
@@ -710,7 +705,7 @@ impl SwarmView {
     }
 
     /// What is under its buttons' left: what happened to the last answer, else `words`.
-    fn beside_acts(&self, n: usize, words: (String, Hsla), look: &Look) -> Div {
+    pub(super) fn beside_acts(&self, n: usize, words: (String, Hsla), look: &Look) -> Div {
         let (ui, ink) = (&look.ui, look.ink);
         let undecided = self.undecided(n);
         let refused = undecided.is_some();
@@ -785,19 +780,10 @@ impl SwarmView {
             .child(acts)
     }
 
-    /// Where it is typed what should be different about the plan `n`.
-    fn split_field(&self, n: usize, look: &Look, cx: &mut Context<Self>) -> Div {
+    /// The box with what is typed about the plan.
+    pub(super) fn words_field(&self, look: &Look, cx: &App) -> Div {
         let (ui, ink) = (&look.ui, look.ink);
-        let words = self.desk.words.read(cx);
-        let ready = !words.text().trim().is_empty() && self.desk.sending.is_none();
-        let keys = words.focus_handle(cx);
-        let send = match ready {
-            true => chief("swarm-split-send", "Send", ui, ink)
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.send_split(n, cx))),
-            false => button("swarm-split-send", "Send", ui, ink)
-                .text_color(ink.dimmer)
-                .cursor_default(),
-        };
+        let keys = self.desk.words.focus_handle(cx);
         div()
             .flex()
             .items_end()
@@ -814,14 +800,6 @@ impl SwarmView {
                 cx.stop_propagation();
                 window.focus(&keys, cx);
             })
-            .on_action(
-                cx.listener(move |this, _: &chat_view::SendMessage, _, cx| this.send_split(n, cx)),
-            )
-            .on_action(cx.listener(|this, _: &chat_view::Escape, window, cx| {
-                if !this.desk.words.read(cx).composing() {
-                    this.split_anew(false, window, cx);
-                }
-            }))
             .child(
                 div()
                     .id("swarm-split-words")
@@ -835,6 +813,29 @@ impl SwarmView {
                     .cursor_text()
                     .child(self.desk.words.clone()),
             )
+    }
+
+    /// Where it is typed what should be different about the plan `n`.
+    fn split_field(&self, n: usize, look: &Look, cx: &mut Context<Self>) -> Div {
+        let (ui, ink) = (&look.ui, look.ink);
+        let words = self.desk.words.read(cx);
+        let ready = !words.text().trim().is_empty() && self.desk.sending.is_none();
+        let send = match ready {
+            true => chief("swarm-split-send", "Send", ui, ink)
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.send_split(n, cx))),
+            false => button("swarm-split-send", "Send", ui, ink)
+                .text_color(ink.dimmer)
+                .cursor_default(),
+        };
+        self.words_field(look, cx)
+            .on_action(
+                cx.listener(move |this, _: &chat_view::SendMessage, _, cx| this.send_split(n, cx)),
+            )
+            .on_action(cx.listener(|this, _: &chat_view::Escape, window, cx| {
+                if !this.desk.words.read(cx).composing() {
+                    this.split_anew(false, window, cx);
+                }
+            }))
             .child(button("swarm-split-cancel", "Cancel", ui, ink).on_click(
                 cx.listener(|this, _: &ClickEvent, window, cx| this.split_anew(false, window, cx)),
             ))
@@ -1287,7 +1288,7 @@ impl SwarmView {
 }
 
 /// A button for what waits for the user.
-fn amber(
+pub(super) fn amber(
     id: impl Into<SharedString>,
     words: impl Into<SharedString>,
     ui: &UiFont,

@@ -121,6 +121,7 @@ impl Scene {
             "groups-answered" => Scene::Groups(groups::Stage::Answered, 15),
             "writes-reading" => Scene::Writes(writes::Stage::Reading),
             "writes-plan" => Scene::Writes(writes::Stage::Plan),
+            "writes-plan-ten" => Scene::Writes(writes::Stage::PlanTen),
             "writes" => Scene::Writes(writes::Stage::Writing),
             "writes-checking" => Scene::Writes(writes::Stage::Checking),
             "writes-limit" => Scene::Writes(writes::Stage::Limit),

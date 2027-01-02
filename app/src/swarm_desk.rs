@@ -6,6 +6,8 @@ use crate::swarm_build;
 
 /// What the box for another plan says while it is empty.
 const DIFFERENT: &str = "What should be different?";
+/// And once others were picked to write.
+const BESIDES: &str = "Anything else to change? Optional";
 
 pub(super) struct Desk {
     /// The part whose row shows all there is of it.
@@ -17,6 +19,14 @@ pub(super) struct Desk {
     /// Whether it is being typed what should be different about the plan, and what is.
     pub splitting: bool,
     pub words: Entity<TextInput>,
+    /// Who is to write instead of whom in the plan, and whose menu for that is open (P5-285).
+    pub picks: Picks,
+    pub picking: Option<Whose>,
+    /// The kinds to pick from, or why ranch did not say; none until it was asked and answered.
+    pub kinds: Option<Result<Vec<String>, String>>,
+    pub asking: bool,
+    /// Where what opens those menus was last drawn.
+    pub spots: Rc<RefCell<HashMap<Whose, Bounds<Pixels>>>>,
     /// What was decided and is on its way; what was last not taken, and why.
     pub sending: Option<Decision>,
     pub refused: Option<(Decision, String)>,
@@ -50,6 +60,11 @@ impl Desk {
             limits: false,
             splitting: false,
             words,
+            picks: Picks::default(),
+            picking: None,
+            kinds: None,
+            asking: false,
+            spots: Rc::default(),
             sending: None,
             refused: None,
             stopping: None,
@@ -172,6 +187,79 @@ impl SwarmView {
     fn leave_split(&mut self, cx: &mut Context<Self>) {
         self.desk.splitting = false;
         (self.desk.words).update(cx, |words, cx| words.set_text("", cx));
+        self.forget_picks(cx);
+    }
+
+    /// The menu of kinds under what shows `whose` writer, or none. Ranch is asked for them the first
+    /// time, and again only after it could not say.
+    pub(super) fn hang_kinds(&mut self, whose: Option<Whose>, cx: &mut Context<Self>) {
+        let known = matches!(self.desk.kinds, Some(Ok(_)));
+        if whose.is_some() && !known && !self.desk.asking {
+            (self.desk.kinds, self.desk.asking) = (None, true);
+            cx.emit(SwarmEvent::Kinds);
+        }
+        self.desk.picking = whose;
+        cx.notify();
+    }
+
+    /// What ranch said of its kinds.
+    pub fn offered(&mut self, said: Result<Kinds, String>, cx: &mut Context<Self>) {
+        let names = |kinds: Kinds| kinds.kinds.into_iter().map(|kind| kind.kind).collect();
+        (self.desk.kinds, self.desk.asking) = (Some(said.map(names)), false);
+        cx.notify();
+    }
+
+    /// `kind` is to write what `whose` does; nothing is sent yet.
+    pub(super) fn pick(&mut self, whose: &Whose, kind: &str, cx: &mut Context<Self>) {
+        let Some(swarm) = self.facts.swarm.clone() else {
+            return;
+        };
+        self.desk.picks.pick(&swarm, whose, kind);
+        (self.desk.picking, self.desk.refused) = (None, None);
+        self.ask_besides(cx);
+        cx.notify();
+    }
+
+    /// The plan as it was, without what was said along with the picks.
+    pub(super) fn undo_picks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.drop_picks(cx);
+        self.desk.refused = None;
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    /// The picks and what was said along with them, on their way to the lead as another `reject`.
+    pub(super) fn send_picks(&mut self, n: usize, cx: &mut Context<Self>) {
+        let words = self.desk.words.read(cx);
+        let Some(swarm) = self.swarm().filter(|_| !words.composing()) else {
+            return;
+        };
+        let text = self.desk.picks.words(swarm, words.text().trim());
+        self.desk.picking = None;
+        self.decide(Decision::Reject(n, text), cx);
+    }
+
+    /// Whether others are to write than the plan says.
+    pub(super) fn picked(&self) -> bool {
+        (self.swarm()).is_some_and(|swarm| !self.desk.picks.changes(swarm).is_empty())
+    }
+
+    fn drop_picks(&mut self, cx: &mut Context<Self>) {
+        // What was typed for another split before any pick is that box's.
+        if self.picked() && !self.desk.splitting {
+            (self.desk.words).update(cx, |words, cx| words.set_text("", cx));
+        }
+        self.forget_picks(cx);
+    }
+
+    fn forget_picks(&mut self, cx: &mut Context<Self>) {
+        (self.desk.picks, self.desk.picking) = (Picks::default(), None);
+        self.ask_besides(cx);
+    }
+
+    fn ask_besides(&mut self, cx: &mut Context<Self>) {
+        let prompt = if self.picked() { BESIDES } else { DIFFERENT };
+        (self.desk.words).update(cx, |words, cx| words.set_placeholder(prompt, cx));
     }
 
     /// What was set and typed here was about what the lead waited for then: with something else
@@ -189,6 +277,8 @@ impl SwarmView {
         if is.is_none() {
             self.leave_split(cx);
         }
+        // Who was picked was for the plan there was.
+        self.drop_picks(cx);
     }
 
     /// Why what was decided about the ask `n`, on show now, did not happen.
