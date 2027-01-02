@@ -8,7 +8,7 @@
 依赖：P5-279b
 提示：围绕已确认的使用目标完成变更，优先沿用现有机制。
 
-需要 ranch：是，R92。装到本机后才派，派之前照 ranch `docs/CONTRACT.md` 再对一遍格式。
+需要 ranch：是，R92。本机已装 `7169b02`，2027-01-02 派之前对过格式，下面的例子 `--check` 通过。
 
 ## 用户定的
 - 用不用由主控写任务时决定，用户能改（“我觉得还是要主控来决定这个任务是否使用swarm，但是我可以改变”）。
@@ -25,7 +25,7 @@
 - `docs/DESIGN.md` §13 的 P5-60b、P5-67、P5-69（任务弹框和 `执行：`）、P5-275（名单）。
 
 ## 在哪里干活
-- worktree：`/Users/firegnu/Developer/personal_projs/paddock-worktrees/p5-274-task-swarm`，分支 `p5-274-task-swarm`（派的时候从 main 建）。
+- worktree：`/Users/firegnu/Developer/personal_projs/paddock-worktrees/p5-274-task-swarm`，分支 `p5-274-task-swarm`（已从 main 建好）。
 - 编译目录：命令前加 `CARGO_TARGET_DIR=$HOME/Developer/personal_projs/paddock-worktrees/.target/p5-274-task-swarm`。
 
 ## 拆法在任务文件里怎么写
@@ -57,7 +57,8 @@
 7. **本仓库的约定**：改 `CLAUDE.md` 看板约定里 `执行：` 那一条，加上第三个值和「拆法」一节怎么写，写明什么时候用看派活技能，三五行说完。
 
 ## 容易错的
-- JSON 读不懂、或者 ranch 以后多了不认识的字段：不能丢、不能改坏。读不懂时 Swarm 标签写原因，那一节在 Write 里照原样露出来让人改；多的字段原样留着。
+- JSON 读不懂、或者 ranch 以后多了不认识的字段：不能丢、不能改坏。读不懂时 Swarm 标签写原因，那一节在 Write 里照原样露出来让人改；多的字段原样留着。现在装的 ranch 遇到不认识的字段会拒收（`unknown field`，退出 2）：照样原样交给它查，拒收就显示它的原因，不要自己先删掉字段。
+- `--check` 一次只报一对撞文件的（`clash` 是一个对象，不是数组）；修好一对再查，可能报出下一对。别的错没有 `clash`，只有 `message`。
 - 只改一处时，文件别的地方一个字都不动；「拆法」前后的节、代码块里像标题的行不能认错。
 - ranch 没有 `build_max`（旧版）：`Swarm` 灰掉并写原因；文件里已经写了拆法的照样看得到，存别的改动时原样留着。
 - 每秒刷新时正在打的字和光标不能动；中文输入法回车选字不能当成确认。
