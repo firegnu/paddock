@@ -28,12 +28,10 @@ use crate::{
     kanban_loop::{self, Delivery, Doing, Loop, Loops, Stand, Timing, Top},
     kanban_private::{self, Choice, Found, Private, Said, Tasks},
     kanban_repos::{self, Looking, Row},
-    kind_icon, markdown, markdown_view, menu, new_swarm_view, pony, popover, raised,
+    kind_icon, markdown, markdown_view, menu, new_swarm_view, popover, raised,
     right_panel::Tip,
     swarm::{self, Talk},
     swarm_roster,
-    task_plan::{self, Held},
-    task_plan_view::{PlanEvent, PlanView, Started},
     text_input::{self, Changed, TextInput},
     theme::Theme,
     view::hsla,
@@ -1686,26 +1684,6 @@ impl KanbanView {
             .collect();
         tasks.sort_by(|a, b| kanban::natural(&b.id, &a.id));
         tasks
-    }
-
-    /// The card of the task file `file` of `repo`, while the board shows that.
-    fn card_of(&self, repo: &Path, file: &str) -> Option<&Card> {
-        let board = self.board.as_ref().filter(|board| board.repo == repo)?;
-        let mut cards = board.columns.iter().flatten();
-        cards.find(|card| card.file == file)
-    }
-
-    /// Opens the task dialog on how `card`'s task is split: to change it, or only to read it once
-    /// the work has started (P5-274).
-    fn open_plan(&self, card: &Card, cx: &mut Context<Self>) {
-        if let Some(board) = &self.board {
-            cx.emit(KanbanEvent::EditTask {
-                repo: board.repo.clone(),
-                file: card.file.clone(),
-                draft: card.draft,
-                private: None,
-            });
-        }
     }
 
     /// Edit on a card: the task dialog on its task file, or, when its head cannot be read there,
@@ -3990,7 +3968,7 @@ impl KanbanView {
                     .map(IntoElement::into_any_element),
                 self.footer(card, place, hovered, under, ring, fit, ui, cx)
                     .map(IntoElement::into_any_element),
-                self.split(card, place, ui, cx)
+                self.for_swarm(card, place, ui, cx)
                     .map(IntoElement::into_any_element),
                 self.talking(card, false, place, under, fit, ui, cx)
                     .map(IntoElement::into_any_element),
@@ -4494,21 +4472,22 @@ impl KanbanView {
         Some(div().flex().child(line))
     }
 
-    /// Under the title of a queued task several agents are to write together: how many, a click on
-    /// it showing how it is split (P5-274).
-    fn split(&self, card: &Card, place: Place, ui: &UiFont, cx: &mut Context<Self>) -> Option<Div> {
-        let parts = card.parts.filter(|_| card.column == Column::Queued)?;
+    /// Under the title of a queued task several agents are to write together: that they are, a
+    /// click on it opening the task (P5-274).
+    fn for_swarm(
+        &self,
+        card: &Card,
+        place: Place,
+        ui: &UiFont,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let card = Some(card).filter(|card| card.swarm)?.clone();
         let c = self.colors;
         let (size, hive) = match place {
             Place::List => (UNDER_SIZE, HIVE),
             Place::Tile => (TILE_FOOT_SIZE, TILE_HIVE),
         };
-        let id = SharedString::from(format!("kanban-split-{}", card.file));
-        let words = match parts {
-            1 => "Swarm · 1 agent".to_owned(),
-            parts => format!("Swarm · {parts} agents"),
-        };
-        let card = card.clone();
+        let id = SharedString::from(format!("kanban-build-{}", card.file));
         let line = div()
             .id(id.clone())
             .group(id.clone())
@@ -4528,11 +4507,11 @@ impl KanbanView {
             .child(
                 div()
                     .group_hover(id, |words| words.underline())
-                    .child(words),
+                    .child(Doer::Swarm.label()),
             )
             .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
                 cx.stop_propagation();
-                view.open_plan(&card, cx);
+                view.edit(&card, cx);
             }));
         // As wide as its words, as the line of a discussion is.
         Some(div().flex().child(line))
@@ -5125,19 +5104,6 @@ impl KanbanView {
                     .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
                         cx.stop_propagation();
                         view.edit(&card, cx);
-                    })),
-            );
-        }
-
-        // Under way, how it is split can still be read (P5-274).
-        if card.parts.is_some() && card.column != Column::Queued {
-            let card = card.clone();
-            bar = bar.child(
-                button("kanban-plan", Icon::Queue, "See how it\u{2019}s split")
-                    .debug_selector(|| "kanban-plan".into())
-                    .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
-                        cx.stop_propagation();
-                        view.open_plan(&card, cx);
                     })),
             );
         }
@@ -5868,6 +5834,11 @@ pub struct TaskDialog {
     body: Entity<TextInput>,
     priority: Priority,
     doer: Doer,
+    /// It was for a swarm when the dialog opened, and can go back to that whatever ranch says.
+    was_swarm: bool,
+    /// Whether ranch can have a swarm write it, or why not (P5-274); none until it answered, and
+    /// for a private task.
+    can_swarm: Option<Result<(), String>>,
     depends: Option<String>,
     /// What Waits for offers.
     tasks: Vec<TaskChoice>,
@@ -5876,14 +5847,8 @@ pub struct TaskDialog {
     /// Where a press outside the Waits for list just closed it, so the same press on its button
     /// does not open it again.
     dismissed: Option<Point<Pixels>>,
-    tab: TaskTab,
-    /// How it is split among several agents, for the Swarm tab; none for a private task, which
-    /// does not say who does it. Filled in or not, it is there until the dialog closes (P5-274).
-    plan: Option<Entity<PlanView>>,
-    /// The body's section with the plan, while it is out of the body.
-    held: Option<Held>,
-    /// Why the section cannot be read, which then stays in the body.
-    unread: Option<String>,
+    /// Preview shows in place of Write.
+    preview: bool,
     /// The file's head shows under the body.
     show_head: bool,
     /// Today, for a new task's head.
@@ -5894,14 +5859,6 @@ pub struct TaskDialog {
     _subscriptions: Vec<Subscription>,
     /// How far below its place the panel is drawn, as it comes in; the window says (P5-148a).
     rise: f32,
-}
-
-/// What the body's box shows.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum TaskTab {
-    Plan,
-    Write,
-    Preview,
 }
 
 /// A task file the dialog edits.
@@ -5923,13 +5880,11 @@ struct Waits {
 }
 
 /// What the task dialog tells the window.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TaskDialogEvent {
     /// The task file was written: close, and read the board again.
     Written,
     Cancel,
-    /// Close, and show the swarm of this number.
-    Swarm(String),
 }
 
 impl EventEmitter<TaskDialogEvent> for TaskDialog {}
@@ -5956,9 +5911,6 @@ impl TaskDialog {
         let colors = input_colors(&theme);
         for input in [&self.id, &self.title, &self.body] {
             input.update(cx, |input, cx| input.set_colors(colors, cx));
-        }
-        if let Some(plan) = &self.plan {
-            plan.update(cx, |plan, cx| plan.restyle(theme.clone(), cx));
         }
         self.theme = theme;
         cx.notify();
@@ -6025,7 +5977,7 @@ impl TaskDialog {
         let id = cx.new(|cx| TextInput::new(id, "ID", colors, cx));
         let title = cx.new(|cx| TextInput::new(fields.title, "Short title", colors, cx));
         let body = cx.new(|cx| TextInput::new(fields.body, "Markdown", colors, cx).wrapping(true));
-        let mut subscriptions: Vec<Subscription> = [&id, &title, &body]
+        let subscriptions = [&id, &title, &body]
             .into_iter()
             .map(|input| {
                 cx.subscribe(input, |this, _, _: &Changed, cx| {
@@ -6058,19 +6010,21 @@ impl TaskDialog {
             })
             .detach();
         }
-        let plan = (private.is_none()).then(|| {
-            let plan = cx.new(|cx| PlanView::new(theme.clone(), mono.clone(), cx));
-            subscriptions.push(
-                cx.subscribe(&plan, |this, _, event: &PlanEvent, cx| match event {
-                    PlanEvent::Changed => this.refused = None,
-                    PlanEvent::Open(id) => cx.emit(TaskDialogEvent::Swarm(id.clone())),
-                }),
-            );
-            subscriptions.push(cx.observe(&plan, |_, _, cx| cx.notify()));
-            plan
-        });
+        if private.is_none() {
+            let kinds = cx.background_spawn(async {
+                swarm_roster::kinds(swarm::PROGRAM, &AtomicBool::new(false))
+            });
+            cx.spawn(async move |this, cx| {
+                let can = swarm_roster::builds(kinds.await);
+                let _ = this.update(cx, |this, cx| {
+                    this.can_swarm = Some(can);
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
         let (year, month, day) = activity::date(activity::today());
-        let mut this = TaskDialog {
+        TaskDialog {
             repo,
             board,
             suggested,
@@ -6084,26 +6038,20 @@ impl TaskDialog {
             body,
             priority: fields.priority,
             doer: fields.doer,
+            was_swarm: fields.doer == Doer::Swarm,
+            can_swarm: None,
             depends: fields.depends,
             tasks,
             waits: None,
             dismissed: None,
-            tab: TaskTab::Write,
-            plan,
-            held: None,
-            unread: None,
+            preview: false,
             show_head: false,
             date: format!("{year:04}-{month:02}-{day:02}"),
             refused: None,
             writing: false,
             _subscriptions: subscriptions,
             rise: 0.0,
-        };
-        if this.splits() {
-            this.take_plan(cx);
-            this.show_plan(window, cx);
         }
-        this
     }
 
     #[cfg(test)]
@@ -6112,127 +6060,14 @@ impl TaskDialog {
         self.title.update(cx, |input, cx| input.set_text(title, cx));
     }
 
-    /// Several agents are to write it together.
-    fn splits(&self) -> bool {
-        self.plan.is_some() && self.doer == Doer::Swarm
-    }
-
-    /// Takes the plan out of the body, for the Swarm tab alone to show; one that cannot be read
-    /// stays there, to be put right. Without one there are two parts to fill in.
-    fn take_plan(&mut self, cx: &mut Context<Self>) {
-        let (Some(view), None) = (&self.plan, &self.held) else {
-            return;
-        };
-        self.unread = None;
-        match task_plan::take(self.body.read(cx).text()) {
-            None => self.held = Some(Held::default()),
-            Some((rest, held, Ok(plan))) => {
-                view.update(cx, |view, cx| view.set_plan(plan, held.why.clone(), cx));
-                self.body.update(cx, |body, cx| body.set_text(rest, cx));
-                self.held = Some(held);
-            }
-            Some((_, _, Err(why))) => self.unread = Some(why),
-        }
-    }
-
-    /// The Swarm tab. A plan put right in Write is read there now.
-    fn show_plan(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.take_plan(cx);
-        self.tab = TaskTab::Plan;
-        window.focus(&self.focus, cx);
-        cx.notify();
-    }
-
-    /// Who does it. The plan is kept while the dialog is open, whoever that is, but only shows and
-    /// is only saved with Swarm.
-    fn set_doer(&mut self, doer: Doer, window: &mut Window, cx: &mut Context<Self>) {
-        let was = std::mem::replace(&mut self.doer, doer);
-        self.refused = None;
-        if was == doer || self.plan.is_none() {
-            return cx.notify();
-        }
-        let body = self.body.read(cx).text().to_owned();
-        if doer == Doer::Swarm {
-            // One that could not be read goes back to where it can be put right.
-            if let Some(held) = self.held.take_if(|held| !held.read()) {
-                match held.put(&body, None) {
-                    Ok(body) => self.body.update(cx, |input, cx| input.set_text(body, cx)),
-                    Err(_) => self.held = Some(held),
-                }
-            }
-            self.show_plan(window, cx);
-            let shown = self.plan.as_ref().filter(|_| self.unread.is_none());
-            let first = shown.and_then(|plan| {
-                let plan = plan.read(cx);
-                let blank = plan.plan().title(0).is_empty();
-                plan.inputs().into_iter().next().filter(|_| blank)
-            });
-            if let Some(first) = first {
-                window.focus(&first.focus_handle(cx), cx);
-            }
-        } else if was == Doer::Swarm {
-            if self.held.is_none()
-                && let Some((rest, held, _)) = task_plan::take(&body)
-            {
-                self.body.update(cx, |input, cx| input.set_text(rest, cx));
-                self.held = Some(held);
-            }
-            self.unread = None;
-            if self.tab == TaskTab::Plan {
-                self.tab = TaskTab::Write;
-                window.focus(&self.body.focus_handle(cx), cx);
-            }
-        }
-        cx.notify();
-    }
-
-    /// The body as it is to be written: with the plan back in it, or without, when it is not to
-    /// have one any more.
-    fn whole(&self, cx: &App) -> Result<String, String> {
-        let body = self.body.read(cx).text();
-        match (&self.held, &self.plan) {
-            (Some(held), Some(plan)) if self.doer == Doer::Swarm => {
-                let plan = plan.read(cx).plan();
-                held.put(body, Some(plan).filter(|_| held.read()))
-            }
-            (Some(held), _) => Ok(held.gone(body)),
-            (None, _) => Ok(body.to_owned()),
-        }
-    }
-
-    /// The work on the task opened has started, as the board has it, with its swarm if there is
-    /// one: what was split cannot change any more.
-    fn started(&self, cx: &App) -> Option<Started> {
-        let was = self.opened.as_ref()?;
-        let split = was.text.as_deref().and_then(kanban::editable);
-        if self.plan.is_none() || split?.doer != Doer::Swarm {
-            return None;
-        }
-        let board = self.board.read(cx);
-        let card = board.card_of(&self.repo, &was.file)?;
-        if card.column == Column::Queued {
-            return None;
-        }
-        let talk = board.talk(&card.id).map(|(talk, _)| talk);
-        let talk = talk.filter(|talk| talk.build);
-        Some(Started {
-            swarm: talk.map(|talk| {
-                let ago = card::short_time(Some(pony::now() - talk.started_at));
-                (talk.id.clone(), ago)
-            }),
-            live: talk.is_some_and(|talk| talk.live),
-        })
-    }
-
     /// What the fields say now.
     fn fields(&self, cx: &App) -> kanban::Fields {
-        let whole = self.whole(cx);
         kanban::Fields {
             title: self.title.read(cx).text().to_owned(),
             depends: self.depends.clone(),
             doer: self.doer,
             priority: self.priority,
-            body: whole.unwrap_or_else(|_| self.body.read(cx).text().to_owned()),
+            body: self.body.read(cx).text().to_owned(),
         }
     }
 
@@ -6309,13 +6144,6 @@ impl TaskDialog {
         if self.writing {
             return;
         }
-        if self.started(cx).is_some() {
-            return;
-        }
-        if let Err(why) = self.whole(cx) {
-            self.refused = Some(why);
-            return cx.notify();
-        }
         let fields = self.fields(cx);
         let repo = self.repo.clone();
         if let Some(folder) = &self.private {
@@ -6371,80 +6199,12 @@ impl TaskDialog {
         cx.notify();
     }
 
-    /// ⌘↩ and Save: [`Self::write`], once ranch would take the plan if there is one (P5-274). With
-    /// a ranch that cannot run one, a plan left as it was goes back as it was.
-    fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(view) = self.plan.clone().filter(|_| self.splits()) else {
-            return self.write(cx);
-        };
-        // A model or a file half typed is taken first, to be seen.
-        if view.update(cx, |view, cx| view.take_typed(window, cx)) {
-            return;
-        }
-        if self.writing || self.started(cx).is_some() {
-            return;
-        }
-        let whole = self.whole(cx);
-        let plan = (whole.as_deref()).map_err(Clone::clone);
-        let plan = match plan.and_then(task_plan::json_in) {
-            Ok(plan) => plan.to_owned(),
-            Err(why) => {
-                self.refused = Some(why);
-                return cx.notify();
-            }
-        };
-        let was = (self.opened.as_ref()).and_then(|opened| opened.text.as_deref());
-        let was = was.and_then(kanban::editable);
-        let same = was.is_some_and(|was| task_plan::json_in(&was.body) == Ok(plan.as_str()));
-        let checked = cx.background_spawn(async move {
-            let never = AtomicBool::new(false);
-            // Asked anew: a ranch put in meanwhile counts.
-            match swarm_roster::kinds(swarm::PROGRAM, &never) {
-                Ok(kinds) if kinds.build_max.is_some() => {
-                    swarm::check_build(swarm::PROGRAM, &plan, &never)
-                }
-                _ if same => Ok(()),
-                Ok(_) => Err(swarm::Refusal {
-                    message: "This ranch can\u{2019}t split a task yet. Install a newer ranch."
-                        .into(),
-                    ..swarm::Refusal::default()
-                }),
-                Err(refusal) => Err(refusal),
-            }
-        });
-        self.writing = true;
-        self.refused = None;
-        cx.spawn(async move |this, cx| {
-            let checked = checked.await;
-            let _ = this.update(cx, |this, cx| {
-                this.writing = false;
-                match checked {
-                    Ok(()) => this.write(cx),
-                    Err(refusal) => {
-                        view.update(cx, |view, cx| view.take_check(Err(&refusal), cx));
-                        // The Swarm tab says it where the plan is.
-                        if !(view.read(cx).refused() && this.tab == TaskTab::Plan) {
-                            this.refused = Some(refusal.message);
-                        }
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-        cx.notify();
-    }
-
     /// The field `step` on from the one with the keys: the id (for a new task), the title, the
     /// body, round again.
     fn step(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
-        let mut fields = vec![self.title.clone()];
-        match &self.plan {
-            Some(plan) if self.tab == TaskTab::Plan => fields.extend(plan.read(cx).inputs()),
-            _ => fields.push(self.body.clone()),
-        }
+        let mut fields = vec![&self.title, &self.body];
         if self.opened.is_none() {
-            fields.insert(0, self.id.clone());
+            fields.insert(0, &self.id);
         }
         // ↩ picks a word of an input method's.
         if fields.iter().any(|input| input.read(cx).composing()) {
@@ -6573,16 +6333,9 @@ impl Render for TaskDialog {
         let viewport = window.viewport_size();
         let (room_x, room_y) = (f32::from(viewport.width), f32::from(viewport.height));
         let margin = ui.scale(DIALOG_MARGIN);
-        let started = self.started(cx);
-        let locked = started.is_some();
-        if let Some(plan) = &self.plan {
-            plan.update(cx, |plan, cx| plan.set_started(started, cx));
-        }
-        let splits = self.splits();
-        let wide = if self.plan.is_some() {
-            DIALOG_WIDE
-        } else {
-            DIALOG_WIDTH
+        let wide = match self.private {
+            None => DIALOG_WIDE,
+            Some(_) => DIALOG_WIDTH,
         };
         let width = ui.scale(wide).min(room_x - 2.0 * margin).max(0.0);
         let top = (room_y * DIALOG_TOP).round();
@@ -6594,7 +6347,6 @@ impl Render for TaskDialog {
         let heading = match &self.opened {
             None => "New task".to_owned(),
             Some(opened) => match kanban_private::task_id(&opened.file) {
-                Some(id) if locked => id,
                 Some(id) => format!("Edit {id}"),
                 None => "Edit draft".to_owned(),
             },
@@ -6698,20 +6450,6 @@ impl Render for TaskDialog {
                 })
                 .child(input.clone())
         };
-        // What cannot be changed any more, in the same place.
-        let fixed = |words: String| {
-            div()
-                .h(ui.px(32.0))
-                .flex()
-                .items_center()
-                .text_size(ui.px(12.5))
-                .text_color(text)
-                .whitespace_nowrap()
-                .overflow_hidden()
-                .text_ellipsis()
-                .child(words)
-                .into_any_element()
-        };
         let id = if editing {
             // Locked: the file is named by it.
             div()
@@ -6743,15 +6481,9 @@ impl Render for TaskDialog {
                     .flex_shrink_0(),
             )
             .child(
-                labelled(
-                    "Title",
-                    match locked {
-                        true => fixed(self.title.read(cx).text().to_owned()),
-                        false => field(&self.title).into_any_element(),
-                    },
-                )
-                .flex_1()
-                .min_w(px(0.0)),
+                labelled("Title", field(&self.title).into_any_element())
+                    .flex_1()
+                    .min_w(px(0.0)),
             );
 
         // Priority, the task this one waits for, and who does it.
@@ -6773,11 +6505,16 @@ impl Render for TaskDialog {
             );
         }
         let mut doers = popover::choices(&theme, &ui).items_center().h(ui.px(32.0));
-        // One that was Swarm already can go back to it.
-        let cannot = self.plan.as_ref().and_then(|plan| plan.read(cx).cannot());
-        let asked = self.plan.as_ref().is_some_and(|plan| plan.read(cx).can());
-        let back = self.held.as_ref().is_some_and(Held::was_there);
         for (n, doer) in Doer::ALL.into_iter().enumerate() {
+            // Faint when ranch cannot run one, with the reason over it, chosen or not.
+            let off = match &self.can_swarm {
+                _ if doer != Doer::Swarm => false,
+                Some(can) => can.is_err(),
+                None => !self.was_swarm,
+            };
+            let why = self.can_swarm.as_ref().filter(|_| off);
+            let why = why.and_then(|can| can.as_ref().err());
+            let tip = why.map(|why| Tip::new(why.clone(), &theme, &ui));
             let choice = popover::choice(
                 &theme,
                 &ui,
@@ -6785,23 +6522,28 @@ impl Render for TaskDialog {
                 doer.label(),
                 self.doer == doer,
             )
-            .debug_selector(move || format!("task-doer-{n}"));
-            let off = doer == Doer::Swarm && !asked && !back && self.doer != doer;
-            doers = doers.child(match off {
-                true => {
-                    let tip = cannot.clone().map(|why| Tip::new(why, &theme, &ui));
-                    choice
-                        .cursor_default()
-                        .opacity(0.4)
-                        .when_some(tip, |choice, tip| {
-                            choice.tooltip(move |_, cx| cx.new(|_| tip.clone()).into())
-                        })
-                }
-                false => choice.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                    this.set_doer(doer, window, cx)
+            .debug_selector(move || format!("task-doer-{n}"))
+            .when(off, |choice| choice.opacity(0.4))
+            .when_some(tip, |choice, tip| {
+                choice.tooltip(move |_, cx| cx.new(|_| tip.clone()).into())
+            });
+            doers = doers.child(match off && !self.was_swarm {
+                true => choice.cursor_default(),
+                false => choice.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.doer = doer;
+                    this.refused = None;
+                    cx.notify();
                 })),
             });
         }
+        let swarm_note = (self.doer == Doer::Swarm).then(|| {
+            div()
+                .debug_selector(|| "task-swarm-note".into())
+                .text_size(ui.px(11.0))
+                .text_color(dim)
+                .whitespace_nowrap()
+                .child("The lead splits the work and asks you before anyone writes.")
+        });
         let open = self.waits.is_some();
         let waited = match &self.depends {
             None => "None".to_owned(),
@@ -6810,7 +6552,6 @@ impl Render for TaskDialog {
                 None => id.clone(),
             },
         };
-        let fixed_waits = fixed(waited.clone());
         let waits_button = div()
             .id("task-waits")
             .h(ui.px(32.0))
@@ -6864,33 +6605,27 @@ impl Render for TaskDialog {
                     )),
                 )
             });
-        let choices =
-            div()
-                .flex_shrink_0()
-                .flex()
-                .items_end()
-                .gap(ui.px(18.0))
-                .pt(ui.px(14.0))
-                .px(ui.px(20.0))
-                .map(|choices| match locked {
-                    true => choices
-                        .child(labelled("Priority", fixed(self.priority.label().into())))
-                        .child(labelled("Waits for", fixed_waits).min_w(px(0.0)))
-                        .child(labelled("Done by", fixed(self.doer.label().into()))),
-                    false => choices
-                        .child(labelled("Priority", priorities.into_any_element()).flex_shrink_0())
-                        .child(labelled("Waits for", waits.into_any_element()).min_w(px(0.0)))
-                        .children(self.private.is_none().then(|| {
-                            labelled("Done by", doers.into_any_element()).flex_shrink_0()
-                        })),
-                });
+        let choices = div()
+            .flex_shrink_0()
+            .flex()
+            .items_start()
+            .gap(ui.px(18.0))
+            .pt(ui.px(14.0))
+            .px(ui.px(20.0))
+            .child(labelled("Priority", priorities.into_any_element()).flex_shrink_0())
+            .child(labelled("Waits for", waits.into_any_element()).min_w(px(0.0)))
+            .children(self.private.is_none().then(|| {
+                // The choices no wider than they are, whatever is under them.
+                let doers = div().flex().child(doers);
+                labelled("Done by", doers.into_any_element())
+                    .flex_shrink_0()
+                    .children(swarm_note)
+            }));
 
-        // The body: Write or Preview, and the plan of one that is split.
-        let tab = |id: &'static str, label: &'static str, shows: TaskTab| {
-            let on = self.tab == shows;
+        // The body: Write or Preview.
+        let tab = |id: &'static str, label: &'static str, on: bool, preview: bool| {
             div()
                 .id(id)
-                .debug_selector(move || id.into())
                 .px(ui.px(12.0))
                 .pt(ui.px(6.0))
                 .pb(ui.px(8.0))
@@ -6905,27 +6640,11 @@ impl Render for TaskDialog {
                 .when(on, |tab| tab.font_weight(FontWeight::SEMIBOLD))
                 .cursor_pointer()
                 .child(label)
-                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                    match shows {
-                        TaskTab::Plan => this.show_plan(window, cx),
-                        _ => this.tab = shows,
-                    }
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.preview = preview;
                     cx.notify();
                 }))
         };
-        let parts = self.plan.as_ref().map(|plan| plan.read(cx).plan().count());
-        let parts = parts.filter(|_| splits && self.unread.is_none());
-        let plan_tab = splits.then(|| {
-            tab("task-plan-tab", "Swarm", TaskTab::Plan)
-                .flex()
-                .gap(ui.px(5.0))
-                .children(parts.map(|count| {
-                    div()
-                        .font_weight(FontWeight::NORMAL)
-                        .opacity(0.6)
-                        .child(count.to_string())
-                }))
-        });
         let tabs = div()
             .flex_shrink_0()
             .flex()
@@ -6939,9 +6658,8 @@ impl Render for TaskDialog {
                 div()
                     .flex()
                     .gap(ui.px(2.0))
-                    .children(plan_tab)
-                    .child(tab("task-write-tab", "Write", TaskTab::Write))
-                    .child(tab("task-preview-tab", "Preview", TaskTab::Preview)),
+                    .child(tab("task-write-tab", "Write", !self.preview, false))
+                    .child(tab("task-preview-tab", "Preview", self.preview, true)),
             )
             .child(
                 div()
@@ -6949,24 +6667,14 @@ impl Render for TaskDialog {
                     .pr(ui.px(6.0))
                     .text_size(ui.px(11.0))
                     .text_color(dimmer)
-                    .child(match parts.filter(|_| self.tab == TaskTab::Plan) {
-                        Some(1) => "1 agent and a lead".to_owned(),
-                        Some(count) => format!("{count} agents and a lead"),
-                        None if self.tab == TaskTab::Plan => String::new(),
-                        None if editing => "Markdown · the rest of the file, as it is".to_owned(),
-                        None => "Markdown".to_owned(),
+                    .child(if editing {
+                        "Markdown · the rest of the file, as it is"
+                    } else {
+                        "Markdown"
                     }),
             );
-        let content = if self.tab == TaskTab::Preview {
+        let content = if self.preview {
             self.preview(&ui, cx).into_any_element()
-        } else if locked {
-            div()
-                .font(mono.clone())
-                .text_size(ui.px(12.5))
-                .line_height(relative(1.6))
-                .text_color(branch)
-                .child(self.body.read(cx).text().to_owned())
-                .into_any_element()
         } else {
             div()
                 .font(mono.clone())
@@ -6977,29 +6685,7 @@ impl Render for TaskDialog {
                 .into_any_element()
         };
         let body_focus = self.body.focus_handle(cx);
-        let writing_body = self.tab == TaskTab::Write && !locked;
-        let plan = (self.plan.clone()).filter(|_| splits && self.tab == TaskTab::Plan);
-        // Why there is nothing to show of a plan, and where it can be put right.
-        let unread = self.unread.as_ref().map(|why| {
-            div()
-                .debug_selector(|| "task-plan-unread".into())
-                .px(ui.px(14.0))
-                .py(ui.px(12.0))
-                .flex()
-                .flex_col()
-                .gap(ui.px(4.0))
-                .whitespace_normal()
-                .child(
-                    div()
-                        .text_color(red)
-                        .child(format!("The plan can\u{2019}t be read. {why}")),
-                )
-                .child(
-                    div()
-                        .text_color(dim)
-                        .child("It is in Write as it stands in the file. Put it right there."),
-                )
-        });
+        let writing_body = !self.preview;
         let body = div()
             .flex_shrink(1.0)
             .min_h(ui.px(100.0))
@@ -7012,10 +6698,8 @@ impl Render for TaskDialog {
             .border_1()
             .border_color(rule)
             .child(tabs)
-            .child(match (plan, unread) {
-                (Some(_), Some(unread)) => unread.into_any_element(),
-                (Some(plan), None) => plan.into_any_element(),
-                (None, _) => div()
+            .child(
+                div()
                     .id("task-body")
                     .h(ui.px(BODY_HEIGHT))
                     .flex_shrink(1.0)
@@ -7029,9 +6713,8 @@ impl Render for TaskDialog {
                             window.focus(&body_focus, cx);
                         }
                     })
-                    .child(content)
-                    .into_any_element(),
-            });
+                    .child(content),
+            );
 
         // What paddock writes at the head of the file.
         let head = self.show_head.then(|| self.head(cx)).flatten().map(|head| {
@@ -7081,7 +6764,7 @@ impl Render for TaskDialog {
             &self.opened,
         ) {
             (Some(why), _) => Some((why, red)),
-            _ if self.private.is_some() || locked => None,
+            _ if self.private.is_some() => None,
             (None, Some(opened)) if opened.draft => {
                 Some(("Saves the draft · not committed".to_owned(), dim))
             }
@@ -7140,7 +6823,6 @@ impl Render for TaskDialog {
             .hover(move |style| style.bg(text.opacity(0.08)))
             .child("Cancel")
             .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(TaskDialogEvent::Cancel)));
-        let clashes = (self.plan.as_ref()).is_some_and(|plan| splits && plan.read(cx).refused());
         let primary = div()
             .id("task-write")
             .debug_selector(|| "task-write".into())
@@ -7155,7 +6837,6 @@ impl Render for TaskDialog {
             .text_size(ui.px(12.5))
             .font_weight(FontWeight::SEMIBOLD)
             .child(match (editing, self.writing) {
-                _ if locked => "Close",
                 (false, false) if self.private.is_some() => "Add task",
                 (false, true) if self.private.is_some() => "Adding\u{2026}",
                 (false, false) => "Create draft",
@@ -7163,25 +6844,20 @@ impl Render for TaskDialog {
                 (true, false) => "Save",
                 (true, true) => "Saving\u{2026}",
             })
-            .children((!locked).then(|| {
+            .child(
                 div()
                     .font(mono.clone())
                     .text_size(ui.px(11.0))
                     .opacity(0.7)
-                    .child("⌘↩")
-            }));
-        let primary = if locked {
-            primary
-                .cursor_pointer()
-                .hover(move |style| style.bg(accent.opacity(0.9)))
-                .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(TaskDialogEvent::Cancel)))
-        } else if self.writing || clashes || self.unreadable().is_some() {
+                    .child("⌘↩"),
+            );
+        let primary = if self.writing || self.unreadable().is_some() {
             primary.opacity(0.5)
         } else {
             primary
                 .cursor_pointer()
                 .hover(move |style| style.bg(accent.opacity(0.9)))
-                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.save(window, cx)))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.write(cx)))
         };
         let foot = div()
             .flex_shrink_0()
@@ -7198,7 +6874,7 @@ impl Render for TaskDialog {
                     .flex()
                     .items_center()
                     .gap(ui.px(8.0))
-                    .children((!locked).then_some(cancel))
+                    .child(cancel)
                     .child(primary),
             );
 
@@ -7229,8 +6905,6 @@ impl Render for TaskDialog {
             .children(head)
             .children(note)
             .child(foot);
-        let menu = self.plan.as_ref().filter(|_| splits);
-        let menu = menu.and_then(|plan| plan.update(cx, |plan, cx| plan.menu(window, cx)));
         // Only the panel takes clicks while it is open; a click on the dimmed window does nothing,
         // so what is typed is not lost to a stray click.
         ui.apply(div())
@@ -7251,14 +6925,8 @@ impl Render for TaskDialog {
             .on_action(
                 cx.listener(|this, _: &menu::OpenSelected, window, cx| this.step(1, window, cx)),
             )
-            .on_action(cx.listener(|this, _: &menu::Cancel, window, cx| {
-                // An open menu of the plan's first.
-                let plan = this.plan.clone();
-                if !plan.is_some_and(|plan| plan.update(cx, |plan, cx| plan.shut(window, cx))) {
-                    cx.emit(TaskDialogEvent::Cancel);
-                }
-            }))
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+            .on_action(cx.listener(|_, _: &menu::Cancel, _, cx| cx.emit(TaskDialogEvent::Cancel)))
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                 let keys = &event.keystroke;
                 let only_cmd = keys.modifiers.platform
                     && !keys.modifiers.control
@@ -7266,7 +6934,7 @@ impl Render for TaskDialog {
                     && !keys.modifiers.shift;
                 if only_cmd && keys.key == "enter" {
                     cx.stop_propagation();
-                    this.save(window, cx);
+                    this.write(cx);
                 }
             }))
             .flex()
@@ -7275,7 +6943,6 @@ impl Render for TaskDialog {
             .pt(px(top + self.rise))
             .px(px(margin))
             .child(panel)
-            .children(menu)
             // It dims the whole window, the Browser's page and all.
             .child(crate::browser::cover())
     }

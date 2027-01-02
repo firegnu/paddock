@@ -111,8 +111,6 @@ mod swarm_table;
 pub mod swarm_view;
 pub mod tab_fit;
 pub mod tab_stack;
-pub mod task_plan;
-pub mod task_plan_view;
 pub mod terminal;
 pub mod text_input;
 pub mod theme;

@@ -5187,46 +5187,36 @@ tell | stop | close)"#;
         assert!(!written("started").contains("--advisor"));
     }
 
-    /// A ranch that takes a plan unless its second part is to change a file of the first without
-    /// waiting for it, and says so as ranch does; `old` is one that knows nothing of that.
-    fn builds(old: bool) {
-        let most = if old { "" } else { r#""build_max":10,"# };
+    /// A ranch that says in `kinds` what it can do for those who write a task together; whatever
+    /// else it is asked to do for one is written down.
+    fn builds(said: &str) {
         let script = format!(
             r#"#!/bin/sh
 case "$2" in
-kinds) echo '{{"ok":true,{most}"min":2,"max":10,"kinds":[{{"kind":"claude","efforts":["low","high"]}},{{"kind":"codex","efforts":["low","high"]}},{{"kind":"agy","efforts":null}}]}}' ;;
-build)
-    /bin/cat > "$HOME/plan"
-    echo "$3 $4" >> "$HOME/checks"
-    if grep -q '"parts": \[$' "$HOME/plan" && grep -q colour "$HOME/plan"; then
-        echo '{{"ok":false,"error":"usage","message":"unknown field `colour`"}}'
-        exit 2
-    fi
-    if grep -q 'b.rs", "a.rs' "$HOME/plan" && ! grep -q '"after"' "$HOME/plan"; then
-        echo '{{"ok":false,"error":"usage","message":"overlap","clash":{{"parts":[1,2],"files":["a.rs"]}}}}'
-        exit 2
-    fi
-    echo '{{"ok":true,"parts":2,"agents":3}}' ;;
+kinds) echo '{{"ok":true,{said}"min":2,"max":10,"kinds":[{{"kind":"claude","efforts":["low","high"]}}]}}' ;;
 ls) echo '{{"ok":true,"swarms":[]}}' ;;
+*) echo "$*" >> "$HOME/others" ;;
 esac
 "#
         );
         std::fs::write(home("ranch"), script).unwrap();
     }
 
-    /// A task file with the plan `json`, no line's end after its last.
-    fn split(json: &str) -> String {
-        format!(
-            "# 任务：Split\n\n依据：样例\n执行：swarm\n\n## 要做的\n```\n## 拆法\n```\n\n## 拆法\n因为。\n\n```json\n{json}\n```\n\n## 不做\n- 无"
-        )
+    const BUILDS: &str = r#""build":{"agents_max":10,"agents":4,"minutes":60},"#;
+    /// What ranch said while a task had to be split before (R92).
+    const BUILT: &str = r#""build_max":10,"#;
+
+    /// A task file, no line's end after its last; `doer` is its line for who does it.
+    fn for_swarm(doer: &str, more: &str) -> String {
+        format!("# 任务：Split\n\n依据：样例\n{doer}\n## 要做的\n- 样例\n{more}\n## 不做\n- 无")
     }
 
-    const PARTS: &str = r#"{"minutes": 60, "parts": [
-  {"title": "One",   "kind": "claude", "files": ["a.rs"]},
-  {"title": "Two", "kind": "codex", "files": ["b.rs", "a.rs"], "after": [1]}]}"#;
+    /// How a task was split in its file before.
+    const WAS_SPLIT: &str = "\n## 拆法\n因为。\n\n```json\n{\"minutes\": 60, \"parts\": [\n  \
+        {\"title\": \"One\",   \"kind\": \"claude\", \"files\": [\"a.rs\"]}]}\n```\n";
 
-    /// The draft P9-6 of `repo` saying `text`, its dialog opened from its card.
-    fn open_split(
+    /// The draft P9-6 of `repo` saying `text`, its dialog opened from `card`.
+    fn open_task(
         root: &Entity<PaddockWindow>,
         repo: &std::path::Path,
         text: &str,
@@ -5238,6 +5228,11 @@ esac
         root.update(cx, |root, cx| {
             root.kanban.update(cx, |board, _| board.read_again())
         });
+        reopen(card, cx);
+        file
+    }
+
+    fn reopen(card: &'static str, cx: &mut VisualTestContext) {
         until(cx, "a card", |cx| there(cx, card));
         if card.starts_with("kanban-card") {
             over_card(card, cx);
@@ -5246,7 +5241,6 @@ esac
             click(cx, card);
         }
         until(cx, "a dialog", |cx| there(cx, "task-write"));
-        file
     }
 
     /// Saved, the dialog gone.
@@ -5259,137 +5253,96 @@ esac
         });
     }
 
-    fn close_task(root: &Entity<PaddockWindow>, cx: &mut VisualTestContext) {
+    /// Swarm chosen, once ranch has said that it can be.
+    fn choose_swarm(cx: &mut VisualTestContext) {
+        until(cx, "Swarm chosen", |cx| {
+            click(cx, "task-doer-3");
+            there(cx, "task-swarm-note")
+        });
+    }
+
+    const TASK_CARD: &str = "kanban-card-P9-6-a.md";
+    const SWARM_LINE: &str = "kanban-build-P9-6-a.md";
+
+    #[gpui::test]
+    fn a_task_for_a_swarm_is_one_line_more(cx: &mut gpui::TestAppContext) {
+        if !at_home("a_task_for_a_swarm_is_one_line_more") {
+            return;
+        }
+        let repo = tasks("repo");
+        builds(BUILDS);
+        let (root, cx) = open(cx);
+        board(&root, &repo, cx);
+        let text = for_swarm("", "");
+        let file = open_task(&root, &repo, &text, TASK_CARD, cx);
+        assert!(!there(cx, "task-swarm-note") && !there(cx, SWARM_LINE));
+        choose_swarm(cx);
+        save_task(&root, cx);
+        let now = std::fs::read_to_string(&file).unwrap();
+        assert_eq!(now, for_swarm("执行：swarm\n", ""));
+
+        // Its card says so, and opens it as it is.
+        reopen(SWARM_LINE, cx);
+        assert!(there(cx, "task-swarm-note"));
+        save_task(&root, cx);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), now);
+        assert_eq!(written("others"), "");
+    }
+
+    #[gpui::test]
+    fn how_a_task_was_split_before_stays_in_it(cx: &mut gpui::TestAppContext) {
+        if !at_home("how_a_task_was_split_before_stays_in_it") {
+            return;
+        }
+        let repo = tasks("repo");
+        builds(BUILDS);
+        let (root, cx) = open(cx);
+        board(&root, &repo, cx);
+        let text = for_swarm("执行：swarm\n", WAS_SPLIT);
+        let file = open_task(&root, &repo, &text, SWARM_LINE, cx);
+        click(cx, "task-doer-2");
+        assert!(!there(cx, "task-swarm-note"));
+        save_task(&root, cx);
+        let read = || std::fs::read_to_string(&file).unwrap();
+        assert_eq!(read(), for_swarm("执行：派出\n", WAS_SPLIT));
+        until(cx, "another card", |cx| !there(cx, SWARM_LINE));
+        reopen(TASK_CARD, cx);
+        choose_swarm(cx);
+        save_task(&root, cx);
+        assert_eq!(read(), text);
+        assert_eq!(written("others"), "");
+    }
+
+    #[gpui::test]
+    fn a_ranch_that_cannot_build_leaves_swarm_as_it_is(cx: &mut gpui::TestAppContext) {
+        if !at_home("a_ranch_that_cannot_build_leaves_swarm_as_it_is") {
+            return;
+        }
+        let repo = tasks("repo");
+        builds(BUILT);
+        let (root, cx) = open(cx);
+        board(&root, &repo, cx);
+        // Nothing can be made one.
+        reopen("kanban-card-P9-1-a.md", cx);
+        settle(cx, 2);
+        click(cx, "task-doer-3");
+        assert!(!there(cx, "task-swarm-note"));
         cx.simulate_keystrokes("escape");
         until(cx, "closed", |cx| {
             cx.update(|window, _| window.refresh());
             cx.run_until_parked();
-            popup(root, cx).is_none() && !there(cx, "task-write")
+            popup(&root, cx).is_none() && !there(cx, "task-write")
         });
-    }
 
-    const SPLIT_CARD: &str = "kanban-split-P9-6-a.md";
-
-    #[gpui::test]
-    fn a_split_task_is_saved_as_it_was_but_for_what_changed(cx: &mut gpui::TestAppContext) {
-        if !at_home("a_split_task_is_saved_as_it_was_but_for_what_changed") {
-            return;
-        }
-        let repo = tasks("repo");
-        builds(false);
-        let (root, cx) = open(cx);
-        board(&root, &repo, cx);
-        let text = split(PARTS);
-        let file = open_split(&root, &repo, &text, SPLIT_CARD, cx);
-        until(cx, "what can be chosen", |cx| there(cx, "plan-add"));
-        save_task(&root, cx);
-        let read = || std::fs::read_to_string(&file).unwrap();
-        assert_eq!(read(), text);
-        assert_eq!(written("checks").lines().last(), Some("--check -"));
-
-        // One part's kind: nothing before the section or after it changes.
-        click(cx, SPLIT_CARD);
-        until(cx, "what can be chosen", |cx| there(cx, "plan-add"));
-        click(cx, "plan-0-kind");
-        click(cx, "plan-pick-agy");
-        save_task(&root, cx);
-        let (before, rest) = text.split_once("{\"minutes").unwrap();
-        let after = &rest[rest.find("\n```\n\n## 不做").unwrap()..];
-        let now = read();
-        assert!(now.starts_with(before) && now.ends_with(after), "{now}");
-        assert!(now.contains(r#"{"title": "One","#) && now.contains(r#""kind": "agy""#));
-
-        // Given to one agent, it has no plan any more, and the sections around it stay.
-        click(cx, SPLIT_CARD);
-        until(cx, "a tab", |cx| there(cx, "task-plan-tab"));
-        click(cx, "task-doer-2");
-        assert!(!there(cx, "task-plan-tab"));
-        save_task(&root, cx);
-        let (head, tail) = text.split_once("## 拆法\n因为").unwrap();
-        let tail = &tail[tail.find("## 不做").unwrap()..];
-        let head = head.replace("执行：swarm", "执行：派出");
-        assert_eq!(read(), format!("{head}{tail}"));
-    }
-
-    #[gpui::test]
-    fn a_plan_paddock_cannot_read_is_not_lost(cx: &mut gpui::TestAppContext) {
-        if !at_home("a_plan_paddock_cannot_read_is_not_lost") {
-            return;
-        }
-        let repo = tasks("repo");
-        builds(false);
-        let (root, cx) = open(cx);
-        board(&root, &repo, cx);
-        let card = "kanban-card-P9-6-a.md";
-        let text = split("{\"parts\": [");
-        let file = open_split(&root, &repo, &text, card, cx);
-        until(cx, "why", |cx| there(cx, "task-plan-unread"));
-        // Another way and back: it is in Write still.
-        for doer in ["task-doer-1", "task-doer-3"] {
-            click(cx, doer);
-        }
-        assert!(there(cx, "task-plan-unread"));
-        close_task(&root, cx);
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
-
-        // A field only a later ranch knows is handed on as it is, and what ranch says is said.
-        let later = PARTS.replace("\"title\": \"One\",", "\"title\": \"One\", \"colour\": 1,");
-        let text = split(&later);
-        open_split(&root, &repo, &text, SPLIT_CARD, cx);
-        until(cx, "ranch's reason", |cx| there(cx, "plan-alert"));
-        cx.simulate_keystrokes("cmd-enter");
-        settle(cx, 1);
-        assert!(there(cx, "plan-alert") && written("plan").contains("\"colour\": 1"));
-        close_task(&root, cx);
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
-    }
-
-    #[gpui::test]
-    fn parts_that_clash_are_not_saved_until_one_waits(cx: &mut gpui::TestAppContext) {
-        if !at_home("parts_that_clash_are_not_saved_until_one_waits") {
-            return;
-        }
-        let repo = tasks("repo");
-        builds(false);
-        let (root, cx) = open(cx);
-        board(&root, &repo, cx);
-        let text = split(&PARTS.replace(", \"after\": [1]", ""));
-        let file = open_split(&root, &repo, &text, SPLIT_CARD, cx);
-        until(cx, "the clash", |cx| there(cx, "plan-fix"));
-        for _ in 0..2 {
-            click(cx, "task-write");
-            settle(cx, 1);
-            cx.simulate_keystrokes("cmd-enter");
-            settle(cx, 1);
-        }
-        assert!(there(cx, "plan-fix"));
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
-        click(cx, "plan-fix");
-        until(cx, "no clash", |cx| !there(cx, "plan-alert"));
-        save_task(&root, cx);
-        let now = std::fs::read_to_string(&file).unwrap();
-        assert!(
-            now.contains(r#""files": ["b.rs", "a.rs"], "after": [1]}"#),
-            "{now}"
-        );
-    }
-
-    #[gpui::test]
-    fn an_older_ranch_leaves_a_plan_as_it_is(cx: &mut gpui::TestAppContext) {
-        if !at_home("an_older_ranch_leaves_a_plan_as_it_is") {
-            return;
-        }
-        let repo = tasks("repo");
-        builds(true);
-        let (root, cx) = open(cx);
-        board(&root, &repo, cx);
-        // Its plan shows, and is kept when something else changes.
-        let text = split(PARTS);
-        let file = open_split(&root, &repo, &text, SPLIT_CARD, cx);
-        until(cx, "why not", |cx| there(cx, "plan-cannot"));
-        assert!(there(cx, "plan-1-files") && !there(cx, "plan-add"));
-        click(cx, "plan-0-kind");
-        assert!(!there(cx, "plan-menu"));
+        // What is one shows so, and stays one when something else changes, or is put back.
+        let text = for_swarm("执行：swarm\n", WAS_SPLIT);
+        let file = open_task(&root, &repo, &text, SWARM_LINE, cx);
+        settle(cx, 2);
+        assert!(there(cx, "task-swarm-note"));
+        click(cx, "task-doer-1");
+        assert!(!there(cx, "task-swarm-note"));
+        click(cx, "task-doer-3");
+        assert!(there(cx, "task-swarm-note"));
         root.update(cx, |root, cx| {
             let dialog = root.new_task.clone().unwrap();
             dialog.update(cx, |dialog, cx| dialog.retitle("Another", cx));
@@ -5397,14 +5350,5 @@ esac
         save_task(&root, cx);
         let now = std::fs::read_to_string(&file).unwrap();
         assert_eq!(now, text.replace("任务：Split", "任务：Another"));
-        assert_eq!(written("checks"), "");
-
-        // Another task cannot be split.
-        over_card("kanban-card-P9-1-a.md", cx);
-        click(cx, "kanban-edit");
-        until(cx, "a dialog", |cx| there(cx, "task-write"));
-        settle(cx, 2);
-        click(cx, "task-doer-3");
-        assert!(!there(cx, "task-plan-tab"));
     }
 }
